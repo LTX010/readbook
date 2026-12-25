@@ -21,9 +21,9 @@ FILLER = re.compile(
 )
 
 
-def topic_words(question, term):
+def topic_words(question, term=None):
     """Ignore the anchor and quantifiers as relevance signals, e.g. 两个 + 人名."""
-    parts = FILLER.split(question.replace(term, " "))
+    parts = FILLER.split(question.replace(term, " ") if term else question)
     return {part[i : i + 2] for part in parts for i in range(len(part) - 1)}
 
 

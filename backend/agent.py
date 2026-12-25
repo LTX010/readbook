@@ -9,6 +9,7 @@ import logging
 
 import httpx
 
+from .comparison import compare_times, time_sources
 from .evidence import select_evidence
 from .inference import Action, Answer
 from .planning import Rejected, Session, Span, needs_planning, route, trace_relations
@@ -178,6 +179,8 @@ class ReadingAgent:
             return []
         if intent == "chain":
             return trace_relations(session)
+        if intent == "search" and (sources := time_sources(session.question)):
+            return compare_times(session, *sources)
         step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
         if intent == "search":
             quotes = {eid: session.quote(eid) for eid in step["ids"]}

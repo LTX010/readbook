@@ -115,3 +115,52 @@ def test_multiple_statements_keep_dialogue_and_remove_duplicates(ask):
     second = "苏远说：“拿根蜡烛来。”"
     result = ask(f"{first}\n苏远回过头。\n{second}\n{first}", "苏远", "苏远都说了什么？")
     assert [i["text"] for i in result["items"]] == [first, second]
+
+
+def test_time_comparison_follows_a_cited_object(ask):
+    reading = "登山队长的怀表停在了06:12。"
+    report = "方圆说：“听说怀表停在山顶升旗的那一刻。”"
+    record = "值班簿记载山顶升旗在六点二十。"
+    question = "方圆关于怀表停走时间的说法和值班簿记载的升旗时间一致吗？"
+    text = reading + "\n" + "雪落在山路上。\n" * 200 + report + "\n" + record
+    result = ask(text, "方圆", question)
+    assert [i["text"] for i in result["items"]] == [reading, report, record]
+    assert [i["kind"] for i in result["items"]] == ["QUOTE", "REPORTED", "QUOTE"]
+    first, second = result["steps"]
+    assert second["tool"] == "search" and second["source"] in first["ids"]
+    # Moving the cutoff into the last quote removes the comparison.
+    assert ask(text, "方圆", question, cursor=len(text) - 2)["status"] == "INSUFFICIENT"
+
+
+@pytest.mark.parametrize(
+    "reading,record",
+    [
+        ("清洁工在六点到岗。", "日志记载大桥通车时间为八点。"),
+        ("挂钟指着六点。", "日志记载隧道开工时间为八点。"),
+        ("挂钟指着六点。", "日报记载大桥通车时间为八点。"),
+        ("挂钟指着六点。", "日志记载大桥通车的盛况。"),
+        ("挂钟旁的客人七点离开。", "日志记载大桥通车时间为八点。"),
+    ],
+)
+def test_unrelated_times_cannot_complete_a_comparison(ask, reading, record):
+    report = "徐安说：“听说挂钟停在大桥通车的那一刻。”"
+    text = f"{reading}\n{report}\n{record}"
+    q = "徐安的挂钟停走时刻和日志记载的大桥通车时间相符吗？"
+    assert ask(text, "徐安", q)["items"] == []
+
+
+def test_two_observations_from_one_source_do_not_count_as_two_sources(ask):
+    text = "车票上写着列车八点到站。\n另一张车票上写着列车九点到站。"
+    q = "车票和时刻表上列车到站时间一致吗？"
+    assert ask(text, "列车", q)["items"] == []
+
+
+def test_time_comparison_matches_event_not_just_the_name(ask):
+    first = "车票写着列车八点到站。"
+    other = "时刻表上列车七点发车。"
+    last = "时刻表上列车八点到站。"
+    q = "车票和时刻表上列车到站时间一致吗？"
+    assert ask(f"{first}\n{other}", "列车", q)["items"] == []
+    for term in ("车票", "时刻表", "列车"):
+        result = ask(f"{first}\n{other}\n{last}", term, q)
+        assert [item["text"] for item in result["items"]] == [first, last]
