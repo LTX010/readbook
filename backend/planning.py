@@ -68,10 +68,19 @@ def relation_filter(term, question):
         return "WITH", None
     before, after = question[: verb.start()], question[verb.end() :]
     if "被" in before:
-        patient, _, actor = before.partition("被")
-        incoming = term in patient or "谁" in actor
+        patient, _, actor = before.rpartition("被")
+        incoming = (
+            term in patient
+            or "谁" in actor
+            or (term not in actor and bool(re.search("他|她|它|此人|对方", patient)))
+        )
+    elif term in before or term in after:
+        # In “谁是陆桥帮助过的人”, the named subject outranks the opening 谁.
+        incoming = term in after
     else:
-        incoming = term in after or "谁" in before
+        incoming = "谁" in before.removeprefix("谁是") or bool(
+            re.match("(?:了|过)?(?:他|她|它|此人|对方)", after)
+        )
     return verb.lastgroup, incoming
 
 
