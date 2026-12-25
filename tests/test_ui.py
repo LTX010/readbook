@@ -48,7 +48,7 @@ def run_reader(tmp_path, scenario):
                 time.sleep(0.05)
             assert server.started
             subprocess.run(
-                ["node", "test-dom.mjs", origin, scenario], cwd=FRONTEND, check=True, timeout=25
+                ["node", "tests/run.mjs", origin, scenario], cwd=FRONTEND, check=True, timeout=25
             )
         finally:
             server.should_exit = True
@@ -69,7 +69,7 @@ def test_reader_agent_flow(tmp_path):
     run_reader(tmp_path, "agent")
 
 
-def test_at02_resume_after_confirmation_and_cancel(tmp_path):
+def test_resume_after_confirmation_and_cancel(tmp_path):
     seed_story(tmp_path)
     # Each run reopens the same database in a fresh app and browser context.
     run_reader(tmp_path, "mark")
@@ -77,12 +77,12 @@ def test_at02_resume_after_confirmation_and_cancel(tmp_path):
     run_reader(tmp_path, "reopen")
 
 
-def test_at02_flush_pending_scroll_on_exit(tmp_path):
+def test_flush_pending_scroll_on_exit(tmp_path):
     seed_story(tmp_path)
     run_reader(tmp_path, "exit")
 
 
-def test_at03_mentions_card(tmp_path):
+def test_mentions_card(tmp_path):
     seed_story(tmp_path, read=True)
     run_reader(tmp_path, "mentions")
 
@@ -106,7 +106,7 @@ def two_books(tmp_path):
     return tmp_path
 
 
-def test_at05_card_answer_and_relation_sources(two_books):
+def test_card_answer_and_relation_sources(two_books):
     run_reader(two_books, "sources")
 
 
@@ -124,5 +124,5 @@ def test_at05_card_answer_and_relation_sources(two_books):
         "staleErrors",
     ],
 )
-def test_at07_delayed_responses(two_books, scenario):
+def test_assistant_delayed_responses(two_books, scenario):
     run_reader(two_books, scenario)

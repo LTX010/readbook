@@ -76,9 +76,14 @@ uv run --frozen python scripts/eval_semantic.py --suite v2
 
 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
-测试使用临时数据目录。安装前端依赖并构建后，pytest 还会用 jsdom 驱动编译后的 React 组件和临时 HTTP 服务。长文测试生成 500 万字文本，测存储、首屏数据与检索，不包含真实浏览器渲染和模型时间。
+### 前端回归测试
 
-修改前端后先运行 `npm run build --prefix frontend`，再运行 `uv run --frozen python -m pytest -q -rs tests/test_ui.py -k "at05 or at07"`。AT-05 检查人物卡、问答和关系三个入口的高亮、上下文边界及关闭后的阅读状态。AT-07 使用两本含同名人物的临时书，在发送请求前或收到响应后暂停，等回退、切书或切换选区后再放行。若缺少 Node、jsdom 或构建产物，pytest 会显示跳过原因。
+[前端测试](frontend/tests/)使用 jsdom 驱动编译后的 React 页面，由 `tests/test_ui.py` 启动临时 HTTP 服务和数据库。修改前端后先重新构建。缺少 Node.js、jsdom 或构建产物时，pytest 会跳过相关用例并显示原因。
+
+```sh
+npm run build --prefix frontend
+uv run --frozen python -m pytest -q -rs tests/test_ui.py
+```
 
 ### 长文性能测试
 

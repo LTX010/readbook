@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { setImmediate as nextTurn } from "node:timers/promises";
+
+import { q, click, wait, select, line, book, scrollToRow } from "./dom.mjs";
+
+const first = "林安在河滩捡到纸舟。";
+const transfer = "林安把纸舟交给苏禾。";
+const home = "林安沿河回家。";
+const other = "林安在山顶修路。";
+const question = "第一次出现在哪里？";
+
+// The server completes each real request. Hold its decoded body until the
+// test has changed the current book, revision or selection.
+function holdNext(endpoint, { beforeSend = false } = {}) {
+  const fetch = globalThis.fetch;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const held = {
+    async deliver() {
+      release();
+      // Run the async fetch continuation and the resulting React render.
+      await nextTurn();
+      await nextTurn();
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (!url.split("?")[0].endsWith("/" + endpoint)) return fetch(url, init);
+    held.requested = true;
+    globalThis.fetch = fetch;
+    if (beforeSend) await gate;
+    const response = await fetch(url, init);
+    const json = response.json.bind(response);
+    response.json = async () => {
+      held.body = await json();
+      await gate;
+      return held.body;
+    };
+    return response;
+  };
+  return held;
+}
+
+const card = async (rowText, name = "林安") => {
+  select(line(rowText), name);
+  await wait(() => q(".term")?.textContent === name, "Card " + name);
+};
+const openOtherBook = async () => {
+  await click("书架");
+  const button = await wait(
+    () =>
+      [...document.querySelectorAll(".shelfItem button")].find((el) =>
+        el.textContent.includes("山路"),
+      ),
+    "Second book",
+  );
+  button.click();
+  await wait(() => q("h1").textContent === "山路", "Book change");
+  assert(!q(".term") && !q(".edge") && !q(".excerpt"));
+  await card(other);
+  await click("问前文");
+  await click(question);
+  await wait(
+    () => q(".excerpt")?.textContent.includes("山顶"),
+    "New book answer",
+  );
+};
+const checkOther = () => {
+  assert.equal(q("h1").textContent, "山路");
+  assert.match(q(".excerpt").textContent, /山顶/);
+  assert.doesNotMatch(q(".assistant").textContent, /纸舟|河滩|苏禾/);
+  assert(!q("dialog") && !q("[role=alert]"));
+};
+const startRollback = async () => {
+  line(first).parentElement.querySelector(".markLine").click();
+  await wait(
+    () => q('dialog[aria-label="回退已读位置？"]'),
+    "Rollback confirmation",
+  );
+};
+const confirmRollback = async (keepAnchor = false) => {
+  await startRollback();
+  await click("确认回退");
+  await wait(
+    () => q(".bounds").textContent.includes("第 2 段"),
+    "Reduced scope",
+  );
+  assert(!q(".edge") && !q(".toolTrace") && !q("dialog"));
+  if (!keepAnchor) assert(!q(".term") && !q(".excerpt"));
+};
+const holdPreview = async () => {
+  const old = holdNext("source");
+  q(".excerpt").click();
+  await wait(() => old.body, "First book source");
+  assert.match(old.body.right, /苏禾/);
+  return old;
+};
+
+export async function sources() {
+  scrollToRow(line(transfer));
+  await wait(
+    async () =>
+      (await book()).view_offset === Number(line(transfer).dataset.pos),
+    "Saved paragraph",
+  );
+  await card(transfer);
+  const before = await book();
+  const prefix = [
+    "第一章 纸舟",
+    first,
+    "苏禾在桥边等船。",
+    transfer,
+    home,
+  ].join("\n");
+  const preview = async (button, paragraph, highlight) => {
+    const state = q(".results").textContent;
+    button.click();
+    const original = await wait(() => q("dialog .original"), "Source dialog");
+    assert.equal(
+      q("dialog h2").textContent,
+      "第 1 章 · 第 " + paragraph + " 段",
+    );
+    assert.equal(original.textContent, prefix);
+    assert.equal(original.querySelector("mark").textContent, highlight);
+    assert.equal(
+      original.querySelector("mark").previousSibling.textContent.length,
+      prefix.indexOf(highlight),
+    );
+    q("dialog button").click();
+    await wait(() => !q("dialog"), "Close source");
+    assert.equal(q(".results").textContent, state);
+    assert.equal(q(".term").textContent, "林安");
+    assert.equal(q(".prose .selected").textContent, "林安");
+    assert.equal(q(".prose .selected").closest("p"), line(transfer));
+    assert.deepEqual(await book(), before);
+  };
+  await preview(q(".excerpt"), 2, "林安");
+  await click("问前文");
+  await click(question);
+  await preview(await wait(() => q(".excerpt"), "Answer"), 2, first);
+  assert.equal(q(".question input").value, question);
+  await click("关系");
+  await preview(await wait(() => q(".edge"), "Relation"), 4, transfer);
+  await click("问前文");
+  assert.equal(q(".question input").value, question);
+}
+
+export async function switchPeople() {
+  const old = holdNext("mentions");
+  select(line(first), "林安");
+  await wait(() => old.body, "First card");
+  assert.equal(old.body.term, "林安");
+  await card("苏禾在桥边等船。", "苏禾");
+  await old.deliver();
+  assert.equal(q(".term").textContent, "苏禾");
+  assert.equal(q(".excerpt mark").textContent, "苏禾");
+}
+
+export async function cachedResults() {
+  // The selection remains authorized. Its later references no longer are.
+  await card(first);
+  await click("问前文");
+  await click("和谁有关系？");
+  await wait(() => q(".excerpt")?.textContent.includes(transfer), "Old answer");
+  await click("关系");
+  await wait(() => q(".edge")?.textContent.includes("苏禾"), "Old relation");
+  await confirmRollback(true);
+  await wait(() => q(".term")?.textContent === "林安", "Refreshed card");
+  assert.equal(document.querySelectorAll(".excerpt").length, 1);
+  assert.doesNotMatch(q(".assistant").textContent, /苏禾|回家|地图/);
+  q(".excerpt").click();
+  const source = await wait(() => q("dialog .original"), "Clipped source");
+  assert.equal(source.textContent, "第一章 纸舟\n" + first);
+  q("dialog button").click();
+  await click("问前文");
+  assert.equal(q(".question input").value, "");
+  assert(!q(".excerpt") && !q(".toolTrace"));
+}
+
+export async function latePreview() {
+  await card(transfer);
+  const old = await holdPreview();
+  await card("苏禾在桥边等船。", "苏禾");
+  await old.deliver();
+  assert(!q("dialog"), "Source from the previous selection reopened");
+}
+
+export async function previewDuringMark() {
+  await card(transfer);
+  const old = await holdPreview();
+  await startRollback();
+  await old.deliver();
+  assert.equal(q("dialog h2").textContent, "回退已读位置？");
+}
+
+export async function staleErrors() {
+  await card(transfer);
+  // These reach the server only after rollback; 409 is correct, a reload is not.
+  let reloads = 0;
+  globalThis.location = { reload: () => reloads++ };
+  const source = holdNext("source", { beforeSend: true });
+  q(".excerpt").click();
+  await wait(() => source.requested, "Source request");
+  const find = holdNext("find", { beforeSend: true });
+  await click("查找");
+  await wait(() => find.requested, "Find request");
+  await confirmRollback();
+  await openOtherBook();
+  for (const held of [source, find]) {
+    await held.deliver();
+    await wait(() => held.body, "Old scope response");
+    assert.equal(held.body.code, "SCOPE_CHANGED");
+    await nextTurn();
+  }
+  assert.equal(reloads, 0, "Old errors should not reload a different book");
+  checkOther();
+}
+
+export async function lateProgress() {
+  await card(transfer);
+  await startRollback();
+  const progress = holdNext("progress");
+  await click("确认回退");
+  await wait(() => progress.body, "Stored rollback");
+  assert.equal(progress.body.revision, 2);
+  await openOtherBook();
+  const unexpected = holdNext("page");
+  await progress.deliver();
+  assert(
+    !unexpected.requested,
+    "Late progress initiated navigation back to old book",
+  );
+  checkOther();
+}
+
+async function delayedResults({ rollback, switchBook }) {
+  await card(transfer);
+  const preview = await holdPreview();
+  await click("问前文");
+  const answer = holdNext("ask");
+  await click("和谁有关系？");
+  await wait(() => answer.body, "Delayed answer");
+  assert.equal(answer.body.items[0].text, transfer);
+  const links = holdNext("relations");
+  await click("关系");
+  await wait(() => links.body, "Delayed relations");
+  assert.equal(links.body.items[0].object, "苏禾");
+  if (rollback) await confirmRollback();
+  if (!switchBook) {
+    await card(first);
+    await click("问前文");
+    await click("和谁有关系？");
+    await wait(() => q(".toolTrace"), "Answer in reduced scope");
+    assert(!q(".excerpt"));
+  } else await openOtherBook();
+  await links.deliver();
+  await answer.deliver();
+  await preview.deliver();
+  if (!switchBook) {
+    assert(!q(".excerpt") && !q("dialog"));
+    assert.match(q(".results").textContent, /未找到足够依据/);
+  } else checkOther();
+  const current = holdNext("relations");
+  await click("关系");
+  await wait(() => current.body, "Current relations");
+  await current.deliver();
+  if (!switchBook) {
+    assert.deepEqual(current.body.items, []);
+    assert(!q(".edge"));
+  } else {
+    await wait(
+      () => q(".edge")?.textContent.includes("程青"),
+      "New book relation",
+    );
+  }
+  assert.doesNotMatch(q(".assistant").textContent, /苏禾/);
+}
+
+export const rollback = () =>
+  delayedResults({ rollback: true, switchBook: false });
+export const rollbackThenSwitch = () =>
+  delayedResults({ rollback: true, switchBook: true });
+export const switchBooks = () =>
+  delayedResults({ rollback: false, switchBook: true });
