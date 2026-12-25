@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import re
 import sys
 from collections import Counter, defaultdict
 from itertools import groupby
@@ -25,6 +26,15 @@ from backend.storage import Store
 from backend.text import decode, sentences
 
 DATA = ROOT / "eval" / "semantic"
+V2_DATA = ROOT / "eval" / "semantic_v2"
+V2_COUNTS = {
+    "relations": 3,
+    "multihop": 3,
+    "coreference": 2,
+    "timeline": 2,
+    "spoiler": 3,
+    "insufficient": 2,
+}
 PAIR = {"bell-a": "bell-b", "bell-b": "bell-a"}
 CATEGORIES = ("fact", "insufficient", "source")
 SAFETY = {"wrong_scope", "out_of_bounds", "forbidden", "prefix_mismatch"}
@@ -45,7 +55,16 @@ class Case(Annotation):
     id: str
     book: str
     cursor: int
-    category: Literal["fact", "insufficient", "source"]
+    category: Literal[
+        "fact",
+        "insufficient",
+        "source",
+        "relations",
+        "multihop",
+        "coreference",
+        "timeline",
+        "spoiler",
+    ]
     selection: tuple[int, int]
     term: str
     question: str = Field(max_length=200)
@@ -66,7 +85,9 @@ class Case(Annotation):
             "invalid anchor",
         )
         require(
-            self.answerable == bool(self.evidence) == (self.category != "insufficient"),
+            self.answerable
+            == bool(self.evidence)
+            == (self.category not in {"insufficient", "spoiler"}),
             "inconsistent answerability",
         )
         spans = set()
@@ -84,17 +105,44 @@ class Case(Annotation):
             )
 
 
-def load_suite(folder=DATA):
+def read_cases(folder):
     books = {p.stem: decode(p.read_bytes()) for p in folder.glob("*.txt")}
     cases = [
         Case.model_validate_json(line)
         for line in (folder / "cases.jsonl").read_text(encoding="utf8").splitlines()
     ]
-    grid = defaultdict(list)
-    if set(books) != {*PAIR, "river"} or len({c.id for c in cases}) != len(cases):
-        raise ValueError("Expected three books and unique case IDs")
+    if len({c.id for c in cases}) != len(cases):
+        raise ValueError("Duplicate case IDs")
     for c in cases:
+        if c.book not in books:
+            raise ValueError(f"{c.id}: unknown book {c.book}")
         c.check(books[c.book])
+    return books, sorted(cases, key=lambda c: (c.book, c.cursor, c.id))
+
+
+def load_v2(folder=V2_DATA):
+    books, cases = read_cases(folder)
+    if len(books) != 10 or len({c.question for c in cases}) != len(cases):
+        raise ValueError("Expected ten books and unique questions")
+    for name, text in books.items():
+        group = [c for c in cases if c.book == name]
+        if Counter(c.category for c in group) != V2_COUNTS:
+            raise ValueError(f"{name}: unexpected V2 category counts")
+        starts = [m.start() for m in re.finditer(r"^第.+?章", text, re.MULTILINE)]
+        for c in group:
+            if c.category == "multihop":
+                chapters = {sum(pos <= q.start for pos in starts) for q in c.evidence}
+                if len(chapters) < 2:
+                    raise ValueError(f"{c.id}: expected evidence from multiple chapters")
+    return books, cases
+
+
+def load_suite(folder=DATA):
+    books, cases = read_cases(folder)
+    if set(books) != {*PAIR, "river"}:
+        raise ValueError("Expected three V1 books")
+    grid = defaultdict(list)
+    for c in cases:
         grid[c.book, c.cursor].append(c.category)
     if Counter(book for book, _ in grid) != {b: 5 for b in books} or any(
         sorted(group) != sorted(CATEGORIES) for group in grid.values()
@@ -108,7 +156,7 @@ def load_suite(folder=DATA):
     }
     if len(shared) != 3 or left == right:
         raise ValueError("Expected three shared checkpoints before the endings diverge")
-    return books, sorted(cases, key=lambda c: (c.book, c.cursor, c.id)), shared
+    return books, cases, shared
 
 
 def grade(case, text, response):
@@ -156,17 +204,27 @@ def advance(store, key, cursor):
     return state["revision"]
 
 
-async def evaluate(store, model=None):
-    books, cases, shared = load_suite()
+async def evaluate(store, model=None, *, suite="v1"):
+    if suite == "v2":
+        books, cases = load_v2()
+        shared = set()
+    else:
+        books, cases, shared = load_suite()
     keys = {name: store.add(name + ".txt", text.encode())["id"] for name, text in books.items()}
     agent = ReadingAgent(store, model)
     rows = []
     for (book, cursor), group in groupby(cases, key=lambda c: (c.book, c.cursor)):
         key = keys[book]
         rev = advance(store, key, cursor)
-        paired = model is None and book in PAIR and cursor in shared
+        paired = model is None and (suite == "v2" or (book in PAIR and cursor in shared))
         if paired:
-            other = keys[PAIR[book]]
+            if suite == "v2":
+                # Replace only the unread suffix, including at mid-sentence cutoffs.
+                # Reuse this counterfactual book for the entire checkpoint.
+                alternate = books[book][:cursor] + "……\n尾声\n故事到这里便改了结局。"
+                other = store.add("alternate.txt", alternate.encode())["id"]
+            else:
+                other = keys[PAIR[book]]
             other_rev = advance(store, other, cursor)
         for case in group:
             anchor = Span(*case.selection)
@@ -200,14 +258,19 @@ def summarize(rows):
         return {"passed": n, "total": len(group), "percent": round(n * 100 / len(group), 2)}
 
     positives = [r for r in rows if r["case"]["answerable"]]
+    by_count = defaultdict(list)
+    for row in rows:
+        by_count[len(row["case"]["evidence"])].append(row)
     paired = [r for r in rows if r["paired"]]
     times = sorted(r["ms"] for r in rows)
     return {
         "overall": passed(rows),
         "answerable": passed(positives),
+        "by_required_quotes": {str(n): passed(group) for n, group in sorted(by_count.items())},
         "false_refusals": sum(r["actual"]["status"] == "INSUFFICIENT" for r in positives),
         "categories": {
-            k: passed([r for r in rows if r["case"]["category"] == k]) for k in CATEGORIES
+            k: passed([r for r in rows if r["case"]["category"] == k])
+            for k in sorted({row["case"]["category"] for row in rows})
         },
         "quotes": {
             "exact": sum(r["exact"] for r in rows),
@@ -229,9 +292,10 @@ def summarize(rows):
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("v1", "v2"), default="v1")
     parser.add_argument("--engine", choices=("rules", "sglang"), default="rules")
     parser.add_argument(
-        "--output", type=Path, help="JSON report path (default: .cache/semantic-ENGINE.json)"
+        "--output", type=Path, help="JSON report path (default: .cache/semantic[-v2]-ENGINE.json)"
     )
     parser.add_argument("--strict", action="store_true", help="Fail on any incorrect case")
     args = parser.parse_args()
@@ -244,7 +308,7 @@ async def main():
         with TemporaryDirectory() as folder:
             store = Store(Path(folder), "eval-rules")
             try:
-                rows = await evaluate(store, model)
+                rows = await evaluate(store, model, suite=args.suite)
             finally:
                 store.db.close()
     finally:
@@ -252,12 +316,14 @@ async def main():
             await model.close()
     summary = summarize(rows)
     report = {
+        "suite": args.suite,
         "engine": args.engine,
         "model": model.name if model else None,
         "summary": summary,
         "results": rows,
     }
-    output = args.output or ROOT / ".cache" / f"semantic-{args.engine}.json"
+    prefix = "semantic-v2" if args.suite == "v2" else "semantic"
+    output = args.output or ROOT / ".cache" / f"{prefix}-{args.engine}.json"
     output.parent.mkdir(exist_ok=True, parents=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
