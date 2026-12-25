@@ -80,4 +80,14 @@ uv run --frozen python scripts/eval_semantic.py --suite v2
 
 修改前端后先运行 `npm run build --prefix frontend`，再运行 `uv run --frozen python -m pytest -q -rs tests/test_ui.py -k "at05 or at07"`。AT-05 检查人物卡、问答和关系三个入口的高亮、上下文边界及关闭后的阅读状态。AT-07 使用两本含同名人物的临时书，在发送请求前或收到响应后暂停，等回退、切书或切换选区后再放行。若缺少 Node、jsdom 或构建产物，pytest 会显示跳过原因。
 
+### 长文性能测试
+
+`scripts/bench.py` 测量后端存储和检索。要测试真实页面，构建前端后使用已安装的 Chrome 运行以下命令。
+
+```sh
+uv run --frozen --with playwright==1.56.0 python scripts/bench_long_text.py
+```
+
+脚本在临时目录生成 500 万字符的 TXT，执行 3 次独立导入和 100 次查询，检查重启恢复、删除及迟到任务写回。结果仅保存在本地 `.cache/bench_long_text.json`。
+
 [产品需求](docs/PRD.md) · [技术设计](docs/TECH_DESIGN.md) · [MVP 计划](docs/MVP_PLAN.md)
