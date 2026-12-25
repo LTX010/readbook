@@ -1,0 +1,117 @@
+"""End-to-end offline queries on texts independent of the evaluation corpus."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from backend.agent import ReadingAgent, Span
+from backend.main import Change
+from backend.storage import Store
+
+
+@pytest.fixture
+def ask(tmp_path):
+    store = Store(tmp_path, "rules")
+
+    def run(text, term, question, *, cursor=None, model=None):
+        key = store.add("story.txt", text.encode())["id"]
+        start = text.index(term)
+        anchor = Span(start, start + len(term))
+        store.progress(key, Change(revision=0, cursor=cursor or len(text), confirm=True))
+        return asyncio.run(ReadingAgent(store, model).run(key, 1, anchor, question))
+
+    try:
+        yield run
+    finally:
+        store.db.close()
+
+
+@pytest.mark.parametrize(
+    "term,question,distractor,support",
+    [
+        ("名册", "名册有多少页？", "桌上摊着三本名册。", "名册共有四十二页。"),
+        ("白帆", "白帆敲了几次门？", "白帆买了五张票。", "白帆敲了两次门。"),
+        ("方宁", "方宁为什么赶路？", "方宁在雨中赶路。", "方宁赶路是为了赴约。"),
+        ("木箱", "木箱是谁制作的？", "赵刚搬走了木箱。", "木箱是由木匠制作的。"),
+        ("守卫", "守卫自称什么身份？", "守卫翻开了册子。", "守卫自称向导。"),
+        ("齐原", "齐原说了什么？", "朋友说：“齐原过来了。”", "齐原说：“先别出门。”"),
+        ("花盆", "花盆是什么颜色？", "花盆摔碎了。", "花盆是淡黄色的。"),
+        ("石青", "石青的住址是什么？", "石青正在吃饭。", "石青的住址是石桥巷五号。"),
+    ],
+)
+def test_require_question_specific_evidence(ask, term, question, distractor, support):
+    text = distractor + "\n" + support
+    early = ask(text, term, question, cursor=len(distractor))
+    assert early["status"] == "INSUFFICIENT" and early["items"] == []
+    result = ask(text, term, question)
+    assert result["status"] == "RAW_ONLY"
+    assert [i["text"] for i in result["items"]] == [support]
+
+
+def test_distinguish_attributions_and_do_not_repeat_quotes(ask):
+    guess = "管家说：“我猜这幅画是学徒画的。”"
+    claim = "秦山说：“这幅画是我画的。”"
+    text = f"{guess}\n秦山收起这幅画。\n{claim}\n{claim}"
+    result = ask(text, "这幅画", "这幅画是谁画的？")
+    assert [(i["text"], i["kind"]) for i in result["items"]] == [
+        (guess, "GUESS"),
+        (claim, "SELF_REPORT"),
+    ]
+
+
+def test_offline_fallback_uses_same_evidence_gate(ask):
+    async def timeout(data):
+        raise TimeoutError
+
+    result = ask(
+        "三个人都去看了戏。",
+        "戏",
+        "戏演了几场？",
+        model=SimpleNamespace(ready=True, choose=timeout),
+    )
+    assert result["fallback"] == "timeout"
+    assert result["engine"] == "rules" and result["status"] == "INSUFFICIENT"
+
+
+def test_unknown_attribute_and_unrelated_number(ask):
+    text = "墙角有一只旧竹篮。\n布袋里放着十个苹果。"
+    assert ask(text, "竹篮", "竹篮里有几个苹果？")["items"] == []
+    assert ask(text, "竹篮", "竹篮的售价是多少？")["items"] == []
+
+
+@pytest.mark.parametrize(
+    "term,question,distractor",
+    [
+        ("秦川", "两个秦川是同事吗？", "两个人都叫秦川，连笔迹也很像。"),
+        ("梅洛", "梅洛出海了几次？", "梅洛去了三次医院。"),
+        ("梅洛", "梅洛为什么出海？", "梅洛因为下雨而迟到。"),
+        ("画册", "画册是谁画的？", "画册没有署名。\n我猜那张地图是阿远画的。"),
+        ("店主", "店主说了什么？", "店主说了什么？"),
+        ("手杖", "手杖是什么颜色？", "手杖是金属做的。"),
+        ("房契", "房契在哪里？", "房契不见了。"),
+    ],
+)
+def test_reject_incidental_matches(ask, term, question, distractor):
+    assert ask(distractor, term, question)["status"] == "INSUFFICIENT"
+
+
+def test_comparison_needs_both_accounts(ask):
+    one = "车票写着列车八点到站。"
+    two = "时刻表上列车九点到站。"
+    q = "车票和时刻表上列车到站时间一致吗？"
+    assert ask(one, "列车", q)["items"] == []
+    result = ask(one + "\n" + two, "列车", q)
+    assert [i["text"] for i in result["items"]] == [one, two]
+
+
+def test_number_belongs_to_another_sentence(ask):
+    text = "讲义封面已经破损。附录还有十八页。"
+    assert ask(text, "讲义", "讲义有几页？")["status"] == "INSUFFICIENT"
+
+
+def test_multiple_statements_keep_dialogue_and_remove_duplicates(ask):
+    first = "苏远说：“灯熄了吗？”"
+    second = "苏远说：“拿根蜡烛来。”"
+    result = ask(f"{first}\n苏远回过头。\n{second}\n{first}", "苏远", "苏远都说了什么？")
+    assert [i["text"] for i in result["items"]] == [first, second]
