@@ -1,0 +1,235 @@
+"""A bounded, request-local workspace shared by the model and offline policy."""
+
+import re
+from dataclasses import dataclass
+
+from .inference import Action
+from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS
+
+MAX_STEPS = 4
+MAX_QUOTES = 8
+MAX_CHARS = 2200
+
+FIRST = re.compile("首次|第一次|初次|初登|最早")
+PREVIOUS = re.compile("上次|上一次|最近|上一回|前一次|上回")
+RELATION = re.compile("关系|关联|来往|认识|帮助|帮了|同行|交给|送给|递给|转交|救了")
+FOLLOW = re.compile("对方|此人|这个人|那个人|的人|收信人|收到信的人|然后|接着|又|还")
+COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后|之前|然后|[，,；;]|[？?].+")
+
+
+def route(question):
+    if FUTURE.search(question) or re.search("会不会|后文|揭晓|接下来|未来|结尾", question):
+        return "abstain"
+    if followup(question):
+        return "chain"
+    if PREVIOUS.search(question):
+        return "previous"
+    if FIRST.search(question):
+        return "first"
+    if RELATION.search(question):
+        return "relations"
+    return "search"
+
+
+def needs_planning(intent, question):
+    if intent == "abstain":
+        return False
+    if intent in {"first", "previous"}:
+        return bool(COMPLEX.search(question) or RELATION.search(question))
+    return True
+
+
+def followup(question):
+    """Recognize explicit two-hop questions without guessing arbitrary entities."""
+    for join in FOLLOW.finditer(question):
+        left, right = question[: join.start()], question[join.end() :]
+        if not RELATION.search(left):
+            continue
+        if FIRST.search(right):
+            return left, "first", right
+        if PREVIOUS.search(right):
+            return left, "previous", right
+        if RELATION.search(right):
+            return left, "relations", right
+        if ASK_SPEECH.search(right):
+            return left, "search", right
+    return None
+
+
+def partners(step, question):
+    """Yield only endpoints actually observed on matching relation edges."""
+    verb = re.search("帮助|帮了|救了|交给|送给|递给|转交|同行", question)
+    expected = None
+    if verb:
+        word = verb.group()
+        if word == "同行":
+            expected = "WITH"
+        elif word in {"帮助", "帮了", "救了"}:
+            expected = "HELP"
+        else:
+            expected = "GIVE"
+    for link in step["links"]:
+        if link["predicate"] == "SELF_ID" or (expected and link["predicate"] != expected):
+            continue
+        outgoing = link["subject"] == step["term"]
+        if expected in {"HELP", "GIVE"}:
+            incoming = step["term"] in question[verb.end() :] or "谁" in question[: verb.start()]
+            if outgoing == incoming:
+                continue
+        yield link["object" if outgoing else "subject"], link["id"]
+
+
+def trace_relations(session):
+    left, tool, right = followup(session.question)
+    sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
+    first = session.execute(Action(tool="relations"))
+    tried = {session.tools.term}
+    for partner, source in partners(first, left):
+        if not session.remaining:
+            break
+        if partner in tried:
+            continue
+        tried.add(partner)
+        step = session.execute(Action(tool=tool, source=source, term=partner))
+        if tool == "relations":
+            found = None
+            for other, eid in partners(step, right):
+                if other == session.tools.term:
+                    continue
+                if sequential and session.spans[eid][0] <= session.spans[source][0]:
+                    continue
+                found = eid
+                break
+        elif tool == "search":
+            cues = [partner + marker for marker in SPEECH_MARKERS]
+            found = next(
+                (eid for eid in step["ids"] if any(cue in session.quote(eid) for cue in cues)),
+                None,
+            )
+        else:
+            found = next(iter(step["ids"]), None)
+        if found:
+            return session.select(list(dict.fromkeys([source, found])))
+    return []
+
+
+class Rejected(ValueError):
+    """An untrusted planner tried an invalid action."""
+
+
+@dataclass(frozen=True)
+class Span:
+    start: int
+    end: int
+
+
+class Session:
+    def __init__(self, tools, question):
+        self.tools = tools
+        self.question = question
+        self.spans = {}
+        self.observations = []
+        self.seen = set()
+        self.chars = 0
+
+    @property
+    def remaining(self):
+        if len(self.spans) >= MAX_QUOTES or self.chars >= MAX_CHARS:
+            return 0
+        return MAX_STEPS - len(self.observations)
+
+    def quote(self, eid):
+        a, b = self.spans[eid]
+        return self.tools.prefix.text[a:b]
+
+    def payload(self):
+        return {
+            "anchor": self.tools.term,
+            "question": self.question,
+            "remaining": self.remaining,
+            "observations": self.observations.copy(),
+            "evidence": {eid: self.quote(eid) for eid in self.spans},
+        }
+
+    def trace(self):
+        # Public trace omits arguments, raw model output and unselected quotes.
+        return [{k: step[k] for k in ("tool", "source", "ids")} for step in self.observations]
+
+    def resolve(self, action):
+        if not action.source and not action.term:
+            return self.tools
+        if (
+            action.source not in self.spans
+            or not action.term
+            or any(c.isspace() for c in action.term)
+        ):
+            raise Rejected("invalid_action")
+        a, b = self.spans[action.source]
+        pos = self.tools.prefix.text.find(action.term, a, b)
+        if pos < 0:
+            raise Rejected("invalid_action")
+        return self.tools.focus(Span(pos, pos + len(action.term)))
+
+    def execute(self, action: Action, *, single=False):
+        if not self.remaining:
+            raise Rejected("budget")
+        target = self.resolve(action)
+        name = action.tool
+        key = (name, target.term, target.sel.start if name == "previous" else None)
+        if key in self.seen:
+            raise Rejected("duplicate")
+        self.seen.add(key)
+
+        # Reserve room for a follow-up, without reducing single-lookup recall.
+        count = MAX_QUOTES - len(self.spans)
+        budget = MAX_CHARS - self.chars
+        if not single and not self.observations:
+            count, budget = count // 2, budget // 2
+        edges = []
+        if name == "search":
+            spans = target.search(self.question, count, budget)
+        elif name == "relations":
+            edges = target.relations(prioritize=single)
+            spans = [(e["start"], e["end"]) for e in edges]
+        elif name in {"first", "previous"}:
+            hit = target.mentions()[name]
+            span = target.context(hit["start"], hit["end"], complete=not single) if hit else None
+            spans = [span] if span else []
+        else:
+            raise Rejected("invalid_action")
+
+        ids = {}
+        known = {span: eid for eid, span in self.spans.items()}
+        for a, b in spans:
+            if not 0 <= a < b <= target.prefix.scope.cursor:
+                raise Rejected("invalid_action")
+            if (a, b) not in known:
+                if not count or b - a > budget:
+                    continue
+                eid = f"E{len(self.spans) + 1}"
+                self.spans[eid] = (a, b)
+                known[a, b] = eid
+                self.chars += b - a
+                budget -= b - a
+                count -= 1
+            ids[a, b] = known[a, b]
+
+        step = {
+            "tool": name,
+            "term": target.term,
+            "source": action.source,
+            "ids": list(ids.values()),
+        }
+        if name == "relations":
+            step["links"] = [
+                {**{k: edge[k] for k in ("subject", "predicate", "object")}, "id": ids[span]}
+                for edge in edges
+                if (span := (edge["start"], edge["end"])) in ids
+            ]
+        self.observations.append(step)
+        return step
+
+    def select(self, ids):
+        if len(ids) > 3 or len(ids) != len(set(ids)) or not set(ids) <= self.spans.keys():
+            raise Rejected("invalid_selection")
+        return [self.spans[eid] for eid in ids]

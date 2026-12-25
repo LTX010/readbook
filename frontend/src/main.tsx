@@ -1,0 +1,797 @@
+import { useEffect, useRef, useState, ReactNode, useCallback } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  BookOpen,
+  Library,
+  ChevronLeft,
+  ChevronRight,
+  Upload,
+  X,
+  Trash2,
+  List,
+  Bookmark,
+  BookmarkCheck,
+  Type,
+  Sparkles,
+  Plus,
+  Minus,
+  Check,
+  ShieldCheck,
+  FileText,
+} from "lucide-react";
+import {
+  api,
+  ApiError,
+  Book,
+  Page,
+  Span,
+  Quote,
+  Position,
+  title,
+  chars,
+  progress,
+} from "./api";
+import { Assistant } from "./Assistant";
+import { Harbor } from "./Illustrations";
+import "./style.css";
+
+type Modal =
+  | "library"
+  | "contents"
+  | "mark"
+  | "delete"
+  | "source"
+  | "type"
+  | "import";
+
+function Dialog({
+  children,
+  heading,
+  close,
+}: {
+  children: ReactNode;
+  heading: string;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={heading}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <section>
+        <div className="dialogHead">
+          <h2>{heading}</h2>
+          <button aria-label="关闭" className="icon" onClick={close}>
+            <X size={20} />
+          </button>
+        </div>
+        {children}
+      </section>
+    </dialog>
+  );
+}
+
+const cnTitle =
+  /^\s*(第\s*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+\s*[章节回卷]|chapter\s+\d+)\s*(.*)$/i;
+
+function App() {
+  const [page, setPage] = useState<Page>();
+  const [books, setBooks] = useState<Book[]>([]);
+  const [ready, setReady] = useState(false);
+  const [anchor, setAnchor] = useState<Span | null>(null);
+  const [openAside, setAside] = useState(false);
+  const [modal, setModal] = useState<Modal>();
+  const [remove, setRemove] = useState<Book>();
+  const [source, setSource] = useState<Quote & Position>();
+  const [end, setEnd] = useState(0);
+  const [sample, setSample] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [size, setSize] = useState(
+    Number(localStorage.getItem("text-size")) || 18,
+  );
+  const [chapter, setChapter] = useState("");
+  const [firstChapter, setFirstChapter] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const reading = useRef<HTMLDivElement>(null);
+  const request = useRef(0);
+  const dialog = useRef(0);
+  const book = page?.book;
+  const controller = useRef<BroadcastChannel | null>(null);
+  const hide = () => {
+    dialog.current++;
+    setModal(undefined);
+  };
+  const clear = () => {
+    setAnchor(null);
+    setSource(undefined);
+    hide();
+    window.getSelection()?.removeAllRanges();
+  };
+  const fail = useCallback((e: unknown) => {
+    if (e instanceof ApiError && [404, 409].includes(e.status)) {
+      location.reload();
+      return;
+    }
+    setError(
+      e instanceof ApiError ? e.message : "本地服务连接失败，请稍后重试",
+    );
+  }, []);
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(""), 4000);
+    return () => clearTimeout(t);
+  }, [error]);
+  async function load(
+    b: Book,
+    params = "start=" + b.view_offset,
+    scroll = true,
+    preserve: Span | null = null,
+  ) {
+    const id = ++request.current;
+    clear();
+    setAside(false);
+    try {
+      const p = await api<Page>("/" + b.id + "/page?" + params);
+      if (id !== request.current) return;
+      setPage(p);
+      setAnchor(preserve);
+      setAside(!!preserve);
+      setReady(true);
+      document.title = title(p.book) + " · 前情";
+      if (scroll) {
+        window.scrollTo(0, 0);
+        const offset = params.startsWith("start=")
+          ? Number(params.slice(6))
+          : p.start;
+        if (offset > p.start)
+          requestAnimationFrame(() => {
+            const target = [
+              ...document.querySelectorAll<HTMLElement>("[data-pos]"),
+            ]
+              .reverse()
+              .find((el) => Number(el.dataset.pos) <= offset);
+            target?.scrollIntoView({ block: "center" });
+          });
+      }
+      const viewedAt = params.startsWith("start=")
+        ? Number(params.slice(6))
+        : p.start;
+      if (
+        viewedAt !== p.book.view_offset ||
+        !p.book.touched ||
+        book?.id !== b.id
+      ) {
+        await api("/" + b.id + "/progress", "PATCH", {
+          revision: p.book.revision,
+          view_offset: viewedAt,
+        });
+      }
+    } catch (e) {
+      if (id === request.current) fail(e);
+    }
+  }
+  async function init() {
+    try {
+      const all = await api<Book[]>("");
+      setBooks(all);
+      if (all.length) await load(all[0]);
+      else {
+        setReady(true);
+        setPage(undefined);
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }
+  useEffect(() => {
+    init();
+  }, []);
+  useEffect(() => {
+    const channel = new BroadcastChannel("chapterwise");
+    channel.onmessage = (e) => {
+      if (book?.id === e.data) location.reload();
+    };
+    controller.current = channel;
+    return () => channel.close();
+  }, [book?.id]);
+
+  useEffect(() => {
+    if (!page) return;
+    const { id, revision } = page.book;
+    let timer: number;
+    function save() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const row = [
+          ...document.querySelectorAll<HTMLElement>("[data-pos]"),
+        ].find((el) => el.getBoundingClientRect().bottom > 100);
+        if (row)
+          api("/" + id + "/progress", "PATCH", {
+            view_offset: Number(row.dataset.pos),
+            revision,
+          }).catch(() => {});
+      }, 250);
+    }
+    window.addEventListener("scroll", save);
+    return () => {
+      window.removeEventListener("scroll", save);
+      window.clearTimeout(timer);
+    };
+  }, [page]);
+
+  async function library() {
+    try {
+      setBooks(await api<Book[]>(""));
+      setModal("library");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function upload(file?: File) {
+    if (!file || loading) return;
+    if (
+      file.size > 50 * 1024 * 1024 ||
+      !file.name.toLowerCase().endsWith(".txt")
+    ) {
+      setError("请选择 50 MiB 以内的 UTF-8 TXT 文件");
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = new FormData();
+      data.append("file", file);
+      const b = await api<Book>("", "POST", data);
+      await load(b);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function destroy() {
+    if (!remove) return;
+    try {
+      await api("/" + remove.id, "DELETE");
+      controller.current?.postMessage(remove.id);
+      if (book?.id === remove.id) {
+        clear();
+        setPage(undefined);
+        await init();
+      } else await library();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function mark(at: number) {
+    if (!page) return;
+    if (at === page.book.cursor) {
+      setError("已读标记就在这里");
+      return;
+    }
+    const here = chars(page.text);
+    setSample(
+      at
+        ? here
+            .slice(Math.max(0, at - page.start - 36), at - page.start)
+            .join("")
+            .trim()
+        : "",
+    );
+    setEnd(at);
+    setModal("mark");
+  }
+  async function confirmMark() {
+    if (!page || !book) return;
+    const keep = anchor && anchor.end <= end ? anchor : null;
+    clear();
+    setAside(false);
+    try {
+      const b = await api<Book>("/" + book.id + "/progress", "PATCH", {
+        revision: book.revision,
+        confirm: true,
+        cursor: end,
+        view_offset: page.start,
+      });
+      controller.current?.postMessage(book.id);
+      await load(
+        b,
+        "start=" + (end < book.cursor ? b.view_offset : page.start),
+        end < book.cursor,
+        keep,
+      );
+    } catch (e) {
+      fail(e);
+      await init();
+    }
+  }
+  async function preview(span: Span) {
+    if (!book) return;
+    const id = ++dialog.current;
+    try {
+      const data = await api<Quote & Position>(
+        "/" +
+          book.id +
+          "/source?revision=" +
+          book.revision +
+          "&start=" +
+          span.start +
+          "&end=" +
+          span.end,
+      );
+      if (id === dialog.current) {
+        setSource(data);
+        setModal("source");
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function select() {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed || !page) return;
+    const range = selection.getRangeAt(0);
+    if (!reading.current?.contains(range.commonAncestorContainer)) return;
+    function offset(node: Node, n: number) {
+      const el = (
+        node.nodeType === Node.TEXT_NODE
+          ? node.parentElement
+          : (node as HTMLElement)
+      )?.closest<HTMLElement>("[data-pos]");
+      if (!el) return -1;
+      const before = document.createRange();
+      before.selectNodeContents(el);
+      before.setEnd(node, n);
+      return Number(el.dataset.pos) + chars(before.toString()).length;
+    }
+    const start = offset(range.startContainer, range.startOffset);
+    const end = offset(range.endContainer, range.endOffset);
+    if (start < 0 || end <= start) return;
+    if (end - start > 24 || /\s/.test(selection.toString())) {
+      mark(end);
+      return;
+    }
+    setAnchor({ start, end });
+    setAside(true);
+  }
+  const lines = page?.text.split("\n") || [];
+  const heading =
+    page?.paragraph === 1 && lines[0]?.length <= 88
+      ? lines[0]?.match(cnTitle)
+      : null;
+  let cumulative = page?.start || 0;
+  const rows = lines.map((text, i) => {
+    const start = cumulative;
+    const end = start + chars(text).length;
+    cumulative = end + 1;
+    return { text, start, end, i };
+  });
+  const homeImport = (
+    <button className="primary" onClick={() => setModal("import")}>
+      <Upload size={16} />
+      导入 TXT
+    </button>
+  );
+  const chapterList = () => {
+    if (page) {
+      setFirstChapter(Math.floor((page.chapter - 1) / 40) * 40);
+      setChapter("");
+      setModal("contents");
+    }
+  };
+  return (
+    <>
+      <header className="top">
+        <div className="shell bar">
+          <button className="brand" onClick={library} aria-label="前情书架">
+            <BookOpen size={24} strokeWidth={2} />
+            <b>前情</b>
+            <small>ChapterWise</small>
+          </button>
+          <div className="divider" />
+          <button className="navBtn" onClick={library}>
+            <Library size={17} />
+            书架
+          </button>
+          {book && (
+            <>
+              <ChevronRight className="crumb" size={14} />
+              <span className="bookName">{title(book)}</span>
+            </>
+          )}
+          <div className="space" />
+          {book && (
+            <button
+              className="icon textbtn"
+              onClick={() => setModal("type")}
+              aria-label="字号设置"
+            >
+              Aa
+            </button>
+          )}
+          {homeImport}
+        </div>
+      </header>
+      <input
+        hidden
+        ref={input}
+        type="file"
+        accept=".txt,text/plain"
+        onChange={(e) => {
+          upload(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {page && book ? (
+        <main className="shell layout">
+          <div className="reader">
+            <div className="readerBar">
+              <button className="navBtn" onClick={chapterList}>
+                <List size={18} />
+                目录
+              </button>
+              <span className="count">
+                第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
+              </span>
+              <div className="space" />
+              <button
+                className="markBtn"
+                onClick={() => mark(page.end)}
+                disabled={page.end === book.cursor}
+              >
+                {page.end === book.cursor ? (
+                  <BookmarkCheck size={16} />
+                ) : (
+                  <Bookmark size={16} />
+                )}
+                {page.end === book.cursor ? "已读至本页" : "标记本页已读"}
+              </button>
+            </div>
+            <article>
+              <div className="hero">
+                <Harbor />
+                <div className="chapter">
+                  <span>{heading?.[1] || "第 " + page.chapter + " 章"}</span>
+                  <h1>{heading?.[2]?.trim() || title(book)}</h1>
+                </div>
+              </div>
+              <div
+                ref={reading}
+                className="prose"
+                style={{ fontSize: size }}
+                onMouseUp={select}
+                onTouchEnd={() => setTimeout(select, 100)}
+                onKeyUp={select}
+              >
+                {rows.map(({ text, start, end, i }) => {
+                  if (!text.trim() || (i === 0 && heading)) return null;
+                  const active = book.cursor > start && book.cursor <= end;
+                  const cuts = [
+                    ...new Set(
+                      [
+                        start,
+                        end,
+                        anchor?.start ?? -1,
+                        anchor?.end ?? -1,
+                        book.cursor,
+                      ].filter((x) => x >= start && x <= end),
+                    ),
+                  ].sort((a, b) => a - b);
+                  return (
+                    <div
+                      className={"line" + (active ? " current" : "")}
+                      key={i}
+                    >
+                      <p data-pos={start}>
+                        {cuts.slice(1).map((to, k) => {
+                          const from = cuts[k];
+                          return (
+                            <span
+                              key={from}
+                              className={
+                                (anchor &&
+                                from >= anchor.start &&
+                                to <= anchor.end
+                                  ? "selected "
+                                  : "") + (book.cursor === to ? "stop" : "")
+                              }
+                            >
+                              {chars(text)
+                                .slice(from - start, to - start)
+                                .join("")}
+                            </span>
+                          );
+                        })}
+                      </p>
+                      <button
+                        className="markLine"
+                        aria-label={
+                          "标记读到第 " + (i + page.paragraph) + " 段"
+                        }
+                        title="已读至此"
+                        onClick={() => mark(end)}
+                      >
+                        <Bookmark
+                          size={17}
+                          fill={active ? "currentColor" : "none"}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              {anchor &&
+                anchor.start >= page.start &&
+                anchor.end <= page.end &&
+                anchor.end !== book.cursor && (
+                  <button
+                    className="floatingMark"
+                    onClick={() => mark(anchor.end)}
+                  >
+                    <Bookmark size={14} />
+                    {anchor.end < book.cursor ? "回退到选区" : "已读至选区"}
+                  </button>
+                )}
+              <div className="pageNav">
+                <button
+                  disabled={!page.start}
+                  onClick={() => load(book, "start=" + (page.start - 1))}
+                >
+                  <ChevronLeft size={17} />
+                  上一页
+                </button>
+                <span>{progress(book)}% 已读</span>
+                <button
+                  disabled={page.end === book.n_chars}
+                  onClick={() => load(book, "start=" + page.end)}
+                >
+                  下一页
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            </article>
+          </div>
+          {openAside && (
+            <div className="veil" onClick={() => setAside(false)} />
+          )}
+          <div className={"asideWrap" + (openAside ? " show" : "")}>
+            <Assistant
+              key={book.id + ":" + book.revision}
+              page={page}
+              anchor={anchor}
+              setAnchor={setAnchor}
+              preview={preview}
+              mark={mark}
+              fail={fail}
+              close={() => setAside(false)}
+            />
+          </div>
+          <button
+            className="mobileAgent primary"
+            onClick={() => setAside(true)}
+          >
+            <Sparkles size={18} />
+            前情助手
+          </button>
+        </main>
+      ) : ready ? (
+        <div className="empty">
+          <BookOpen size={48} />
+          <h2>书架还是空的</h2>
+          <p>导入一本小说，开始阅读。</p>
+          {homeImport}
+        </div>
+      ) : (
+        <div className="empty">正在打开书籍…</div>
+      )}
+
+      {modal === "library" && (
+        <Dialog heading="我的书架" close={hide}>
+          {books.map((b) => (
+            <div className="shelfItem" key={b.id}>
+              <button onClick={() => load(b)}>
+                <span className="mini">
+                  <BookOpen size={22} />
+                </span>
+                <div>
+                  {title(b)}
+                  <small>
+                    {b.chapter_count} 章　·　{b.n_chars.toLocaleString()}{" "}
+                    字　·　{progress(b)}% 已读
+                  </small>
+                </div>
+                {book?.id === b.id && <Check size={16} />}
+              </button>
+              <button
+                className="icon"
+                aria-label={"移除" + title(b)}
+                onClick={() => {
+                  setRemove(b);
+                  setModal("delete");
+                }}
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
+          ))}
+          <div className="actions">{homeImport}</div>
+        </Dialog>
+      )}
+      {modal === "import" && (
+        <Dialog heading="导入本地小说" close={hide}>
+          <button
+            disabled={loading}
+            className="drop"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              upload(e.dataTransfer.files[0]);
+            }}
+            onClick={() => input.current?.click()}
+          >
+            <FileText size={36} />
+            <b>{loading ? "正在导入…" : "选择或拖入 TXT 文件"}</b>UTF-8 编码 ·
+            最大 50 MiB
+          </button>
+          <p className="privacy">
+            <ShieldCheck size={17} />
+            书籍与阅读进度仅保存在本机。
+          </p>
+        </Dialog>
+      )}
+      {modal === "delete" && remove && (
+        <Dialog heading="从书架移除？" close={hide}>
+          <p>
+            将移除《{title(remove)}》的本地副本、进度与分析记录。原 TXT
+            文件保留。
+          </p>
+          <div className="actions">
+            <button onClick={hide}>取消</button>
+            <button className="primary danger" onClick={destroy}>
+              确认移除
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {modal === "mark" && book && (
+        <Dialog
+          heading={end < book.cursor ? "回退已读位置？" : "标记已读至此？"}
+          close={hide}
+        >
+          {sample && <blockquote>…{sample}</blockquote>}
+          <p>
+            {end < book.cursor
+              ? "助手将收起之后的内容，重新按已读范围查找。"
+              : "从开头到这里都会用于前情查询。请确认你已经读过这些内容。"}
+          </p>
+          <div className="actions">
+            <button onClick={hide}>取消</button>
+            <button className="primary" onClick={confirmMark}>
+              {end < book.cursor ? "确认回退" : "确认已读"}
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {modal === "source" && source && (
+        <Dialog
+          heading={
+            "第 " + source.chapter + " 章 · 第 " + source.paragraph + " 段"
+          }
+          close={hide}
+        >
+          <p className="original">
+            {source.left}
+            <mark>{source.text}</mark>
+            {source.right}
+          </p>
+        </Dialog>
+      )}
+      {modal === "type" && (
+        <Dialog heading="阅读字号" close={hide}>
+          <div className="typeRow">
+            <Type size={20} />
+            <button
+              className="icon"
+              aria-label="减小字号"
+              disabled={size <= 14}
+              onClick={() => {
+                setSize(size - 1);
+                localStorage.setItem("text-size", String(size - 1));
+              }}
+            >
+              <Minus />
+            </button>
+            {size} px
+            <button
+              className="icon"
+              aria-label="增大字号"
+              disabled={size >= 30}
+              onClick={() => {
+                setSize(size + 1);
+                localStorage.setItem("text-size", String(size + 1));
+              }}
+            >
+              <Plus />
+            </button>
+          </div>
+          <p className="original" style={{ fontSize: size }}>
+            一页一页，读到哪里，记到哪里。
+          </p>
+        </Dialog>
+      )}
+      {modal === "contents" && book && page && (
+        <Dialog heading="目录" close={hide}>
+          <form
+            className="jump"
+            onSubmit={(e) => {
+              e.preventDefault();
+              load(book, "chapter=" + chapter);
+            }}
+          >
+            <input
+              type="number"
+              min="1"
+              max={book.chapter_count}
+              value={chapter}
+              required
+              placeholder={"输入章号 1–" + book.chapter_count}
+              onChange={(e) => setChapter(e.target.value)}
+            />
+            <button className="primary">跳转</button>
+          </form>
+          <div className="toc">
+            {Array.from(
+              { length: Math.min(40, book.chapter_count - firstChapter) },
+              (_, i) => firstChapter + i + 1,
+            ).map((n) => (
+              <button
+                key={n}
+                aria-pressed={n === page.chapter}
+                onClick={() => load(book, "chapter=" + n)}
+              >
+                第 {n} 章
+              </button>
+            ))}
+          </div>
+          {book.chapter_count > 40 && (
+            <div className="pageNav">
+              <button
+                disabled={firstChapter === 0}
+                onClick={() => setFirstChapter(firstChapter - 40)}
+              >
+                上一组
+              </button>
+              <button
+                disabled={firstChapter + 40 >= book.chapter_count}
+                onClick={() => setFirstChapter(firstChapter + 40)}
+              >
+                下一组
+              </button>
+            </div>
+          )}
+        </Dialog>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="toast"
+          popover="manual"
+          ref={(el) => {
+            if (el && !el.matches(":popover-open")) el.showPopover();
+          }}
+        >
+          {error}
+        </div>
+      )}
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

@@ -1,0 +1,13 @@
+.venv/
+node_modules/
+frontend/dist/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+pytest-cache-files-*/
+*.pyc
+.cache/
+.data/
+.env
+*.log
+*.tsbuildinfo

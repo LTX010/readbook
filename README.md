@@ -1,0 +1,75 @@
+# 前情 · ChapterWise
+
+离线 TXT 阅读器和可回退的前情查询 Agent。默认在本地按原文线索做多步查找，**不初始化推理客户端、不连接模型、不需要 GPU**。启用本机 SGLang 后，模型可根据每一步的查找结果自主选择下一项工具。真实模型评测留待后续。
+
+## 在本机使用
+
+本项目工作目录已经安装依赖并构建前端时，Windows 运行 `.\scripts\start.ps1`，Linux 运行 `sh scripts/start.sh`。打开 [本地阅读器](http://127.0.0.1:8765/)。按 Ctrl+C 停止。只运行一个服务进程。
+
+新环境先安装 uv 和 Node.js 22.12+，建议 Node.js 24。在项目根目录运行一次以下命令准备依赖，初次安装需要网络或已有依赖缓存。
+
+```sh
+uv sync --frozen --python 3.12
+npm ci --prefix frontend
+npm run build --prefix frontend
+```
+
+PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --no-access-log`。重新构建网页后刷新页面，修改 Python 后重启服务。开发时可以另开终端运行 `npm run dev --prefix frontend`，Vite 将 API 转发到本机 8765。
+
+### 第一次体验
+
+1. 首次使用会打开原创样书《雾港来信》。也可在右上角导入本地 UTF-8 TXT，单文件上限 50 MiB。用书架切书或删除应用副本。
+2. 先阅读第一章，点段落旁的书签或“标记本页已读”，确认范围。单纯翻页不授权助手。
+3. 划选“陆桥”或在助手里查找这个名字。点击“问前文”，试试“和谁有来往？对方第一次出现在哪？”。助手先找到陆桥交信给苏禾，再追查苏禾第一次出现的段落。展开“本地规则检索”可查看每次查找的来源，点击引文返回原句。
+4. 标记后面的章节，再回到第一章重新标记，检查之后的关系和引文不再可见。要从头开始可以重置已读范围。
+
+本地 SQLite 位于 `.data/reader.sqlite`。文本、进度和分析任务保留在本机。可在启动前设置 `DATA_DIR` 更换目录、`APP_PORT` 更换端口。`SEED_SAMPLES=0` 使新数据目录保持空书架。示例仅在初始化时导入一次。
+
+## Agent 运行方式
+
+- [运行器](backend/agent.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。其他问题可进入模型规划循环。
+- [多步查找](backend/planning.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
+- [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/rules.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
+- [后台任务](backend/jobs.py) 按已读块处理，回退后按原文范围和使用过的最远输入位置过滤。[存储](backend/storage.py) 负责进度版本、队列恢复与删除联动。
+- [接口](backend/main.py) 提供 `/api/books` 和 `/api/health`。默认问答返回 `engine=rules`，找到原文为 `RAW_ONLY`，无法取证为 `INSUFFICIENT`。不把匹配到的句子当作模型判断。没有自动剧情摘要或自由对话。
+- [推理模块](backend/inference.py) 提供逐步决策、证据选择与后台关系抽取接口。将 `ENABLE_INFERENCE=1`、`SGLANG_BASE_URL=http://127.0.0.1:30000/v1`、`MODEL_NAME` 设置为对应本机服务的配置后重启应用。启动脚本仅启动阅读器。模型规划与选择共用 12 秒，失败后丢弃该轮候选，重新走本地查找。当前通过模拟 HTTP 响应验证了调用协议，真实模型表现待测。
+
+问答响应的 `steps` 记录查找类型、上一步的证据编号和本步命中编号。`source` 为空表示从选区查起。`tools` 保留底层调用记录，包括规划、选择、回退和核验。`fallback` 非空时表示模型路径中断，`steps` 对应重新执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
+
+### 直接调用 Agent
+
+在项目根目录、Python 虚拟环境内运行下面的例子。该例使用临时库，读到第二段末再查询“信”，不会改变阅读器数据。
+
+```python
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from backend.agent import ReadingAgent, Span
+from backend.main import Change
+from backend.storage import Store
+
+with TemporaryDirectory() as folder:
+    store = Store(Path(folder), "local-rules")
+    try:
+        text = "陆桥把信交给苏禾。\n老裁缝说：“我猜是你姐姐写的。”\n陆桥说：“信是我写的。”"
+        book = store.add("示例.txt", text.encode())
+        state = store.progress(book["id"], Change(revision=0, cursor=26, confirm=True))
+        result = asyncio.run(ReadingAgent(store).run(
+            book["id"], state["revision"], Span(3, 4), "信是谁写的？"
+        ))
+        print(result)
+    finally:
+        store.db.close()
+```
+
+## 验证
+
+```sh
+uv run --frozen python -m pytest -q
+uv run --frozen ruff check backend tests scripts
+uv run --frozen python scripts/bench.py
+```
+
+测试使用临时数据目录。安装前端依赖并构建后，pytest 还会用 jsdom 驱动编译后的 React 组件和临时 HTTP 服务。长文测试生成 500 万字文本，测存储、首屏数据与检索，不包含真实浏览器渲染和模型时间。
+
+[产品需求](docs/PRD.md) · [技术设计](docs/TECH_DESIGN.md) · [MVP 计划](docs/MVP_PLAN.md)

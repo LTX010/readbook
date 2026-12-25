@@ -1,0 +1,237 @@
+import json
+import sqlite3
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from .text import Problem, Snapshot, TextIndex, chapters, chunks, decode
+
+DDL = """
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS books(
+ id TEXT PRIMARY KEY, filename TEXT, n_chars INTEGER, starts TEXT,
+ cover INTEGER, touched INTEGER, cursor INTEGER DEFAULT 0,
+ view_offset INTEGER DEFAULT 0, revision INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS originals(
+ book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE, body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs(
+ book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
+ start INTEGER, end INTEGER, pipeline TEXT,
+ state TEXT, attempts INTEGER DEFAULT 0, priority INTEGER DEFAULT 0,
+ PRIMARY KEY(book_id,start,end,pipeline)
+);
+CREATE TABLE IF NOT EXISTS facts(
+ book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
+ start INTEGER, end INTEGER, max_input_end INTEGER, pipeline TEXT,
+ subject TEXT, predicate TEXT, object TEXT,
+ CHECK(start >= 0 AND start < end AND end <= max_input_end),
+ PRIMARY KEY(book_id,pipeline,start,end,max_input_end,subject,predicate,object)
+);
+CREATE INDEX IF NOT EXISTS left_term ON facts(book_id,subject,max_input_end);
+CREATE INDEX IF NOT EXISTS right_term ON facts(book_id,object,max_input_end);
+"""
+META = """SELECT id, filename, n_chars, cover, touched, cursor, view_offset, revision,
+          json_array_length(starts) AS chapter_count FROM books"""
+
+
+class Store:
+    """Short synchronous transactions on the single application event loop."""
+
+    def __init__(self, directory: Path, pipeline: str, samples=False):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(directory / "reader.sqlite")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(DDL)
+        self.pipeline = pipeline
+        self.cached_id = self.cached_text = None
+        with self.db:
+            self.db.execute("UPDATE jobs SET state='queued' WHERE state='running'")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                if samples:
+                    for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
+                        self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
+                self.db.execute("PRAGMA user_version = 1")
+            for row in self.db.execute("SELECT id,cursor FROM books WHERE cursor>0"):
+                if not self.db.execute(
+                    "SELECT 1 FROM jobs WHERE book_id=? AND pipeline=?", (row[0], pipeline)
+                ).fetchone():
+                    self.queue(row[0], row[1])
+
+    def books(self):
+        return [dict(row) for row in self.db.execute(META + " ORDER BY touched DESC, rowid")]
+
+    def meta(self, key, revision=None):
+        row = self.db.execute(META + " WHERE id=?", (key,)).fetchone()
+        if not row:
+            raise Problem("BOOK_NOT_FOUND", 404)
+        if revision is not None and row["revision"] != revision:
+            raise Problem("SCOPE_CHANGED", 409)
+        return dict(row)
+
+    def index(self, key):
+        if self.cached_id != key:
+            row = self.db.execute(
+                "SELECT body,starts FROM books JOIN originals ON id=book_id WHERE id=?", (key,)
+            ).fetchone()
+            if not row:
+                raise Problem("BOOK_NOT_FOUND", 404)
+            self.cached_text = TextIndex(row[0], json.loads(row[1]))
+            self.cached_id = key
+        return self.cached_text
+
+    def visible(self, key, revision):
+        meta = self.meta(key, revision)
+        return self.index(key).prefix(Snapshot(key, revision, meta["cursor"]))
+
+    def _add(self, filename, text, cover, touched):
+        key = uuid4().hex
+        self.db.execute(
+            """INSERT INTO books(id,filename,n_chars,starts,cover,touched)
+                          VALUES(?,?,?,?,?,?)""",
+            (key, filename, len(text), json.dumps(chapters(text)), cover, touched),
+        )
+        self.db.execute("INSERT INTO originals VALUES(?,?)", (key, text))
+        return self.meta(key)
+
+    def add(self, filename, data):
+        if not filename.lower().endswith(".txt"):
+            raise Problem("INVALID_TEXT")
+        with self.db:
+            return self._add(
+                filename, decode(data), sum(map(ord, filename)) % 4, time.time_ns() // 1000
+            )
+
+    def delete(self, key):
+        self.meta(key)
+        with self.db:
+            self.db.execute("DELETE FROM books WHERE id=?", (key,))
+        if key == self.cached_id:
+            self.cached_text = self.cached_id = None
+
+    def progress(self, key, change):
+        prev = self.meta(key, change.revision)
+        view = change.view_offset if change.view_offset is not None else prev["view_offset"]
+        cursor = prev["cursor"] if change.cursor is None else change.cursor
+        if (
+            not 0 <= view <= prev["n_chars"]
+            or not 0 <= cursor <= prev["n_chars"]
+            or (change.cursor is not None and not change.confirm)
+        ):
+            raise Problem()
+        if cursor < prev["cursor"]:
+            view = max(0, cursor - 1)
+        changed = cursor != prev["cursor"]
+        with self.db:
+            updated = self.db.execute(
+                """UPDATE books SET view_offset=?,cursor=?,touched=?,
+                    revision=revision+? WHERE id=? AND revision=?""",
+                (view, cursor, time.time_ns() // 1000, int(changed), key, change.revision),
+            )
+            if not updated.rowcount:
+                raise Problem("SCOPE_CHANGED", 409)
+            if changed:
+                self.queue(key, cursor)
+        return self.meta(key)
+
+    def queue(self, key, cursor):
+        # Keep completed stable blocks. A partial tail is replaced when its end changes.
+        ranges = set(chunks(self.index(key).text, cursor))
+        old = self.db.execute(
+            "SELECT start,end,state FROM jobs WHERE book_id=? AND pipeline=?", (key, self.pipeline)
+        ).fetchall()
+        for a, b, state in old:
+            if (a, b) in ranges and state != "running":
+                ranges.remove((a, b))
+            else:
+                self.db.execute(
+                    "DELETE FROM jobs WHERE book_id=? AND start=? AND end=? AND pipeline=?",
+                    (key, a, b, self.pipeline),
+                )
+        self.db.executemany(
+            "INSERT INTO jobs(book_id,start,end,pipeline,state) VALUES(?,?,?,?,'queued')",
+            [(key, a, b, self.pipeline) for a, b in ranges],
+        )
+
+    def analysis(self, key, revision):
+        self.meta(key, revision)
+        rows = self.db.execute(
+            """SELECT state,count(*) FROM jobs WHERE
+                               book_id=? AND pipeline=? GROUP BY state""",
+            (key, self.pipeline),
+        )
+        counts = dict(rows)
+        return {
+            "total": sum(counts.values()),
+            "done": counts.get("done", 0),
+            "failed": counts.get("failed", 0),
+        }
+
+    def retry(self, key, revision):
+        self.meta(key, revision)
+        with self.db:
+            self.db.execute(
+                """UPDATE jobs SET state='queued',attempts=0 WHERE book_id=?
+                             AND pipeline=? AND state='failed'""",
+                (key, self.pipeline),
+            )
+
+    def claim(self):
+        row = self.db.execute(
+            """SELECT book_id,b.revision,j.start,j.end FROM jobs j
+            JOIN books b ON j.book_id=b.id WHERE state='queued' AND pipeline=?
+            AND j.end<=b.cursor ORDER BY j.priority DESC,b.touched DESC,j.end DESC LIMIT 1""",
+            (self.pipeline,),
+        ).fetchone()
+        if not row:
+            return None
+        key, rev, a, b = row
+        with self.db:
+            self.db.execute(
+                """UPDATE jobs SET state='running', attempts=attempts+1
+                WHERE book_id=? AND start=? AND end=? AND pipeline=?""",
+                (key, a, b, self.pipeline),
+            )
+        return (key, rev, a, b)
+
+    def finish(self, job, edges):
+        key, rev, a, b = job
+        with self.db:
+            if not self.db.execute(
+                "SELECT 1 FROM books WHERE id=? AND revision=? AND cursor>=?", (key, rev, b)
+            ).fetchone():
+                return
+            if edges is not None:
+                self.db.executemany(
+                    """INSERT OR IGNORE INTO facts VALUES (?,?,?,?,?,?,?,?)""",
+                    [
+                        (key, x, y, b, self.pipeline, sub, pred, obj)
+                        for sub, pred, obj, x, y in edges
+                    ],
+                )
+            self.db.execute(
+                """UPDATE jobs SET state=CASE WHEN ? THEN 'done'
+                WHEN attempts>=2 THEN 'failed' ELSE 'queued' END
+                WHERE book_id=? AND start=? AND end=? AND pipeline=?""",
+                (edges is not None, key, a, b, self.pipeline),
+            )
+
+    def relations(self, scope, term, positions):
+        key, limit = scope.book_id, scope.cursor
+        with self.db:
+            self.db.executemany(
+                """UPDATE jobs SET priority=1 WHERE book_id=? AND start<=?
+                 AND end>? AND pipeline=? AND state='queued'""",
+                [(key, p, p, self.pipeline) for p in positions],
+            )
+        return [
+            tuple(row)
+            for row in self.db.execute(
+                """SELECT DISTINCT subject,predicate,object,start,end
+                 FROM facts WHERE book_id=? AND pipeline=? AND (subject=? OR object=?)
+                 AND end<=? AND max_input_end<=? ORDER BY end DESC,start DESC,subject,predicate,object LIMIT 8""",
+                (key, self.pipeline, term, term, limit, limit),
+            )
+        ]

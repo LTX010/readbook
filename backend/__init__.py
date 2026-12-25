@@ -1,0 +1,1 @@
+"""ChapterWise local reading service."""

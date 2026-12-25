@@ -1,0 +1,236 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.agent import ReadingAgent, Span
+from backend.main import Change, create_app
+from backend.storage import Store
+from backend.text import Problem, Snapshot, TextIndex, chapters
+
+DOC = (Path(__file__).parents[1] / "docs/PRD.md").read_text(encoding="utf8")
+STORY = DOC.split("```text\n")[1].split("\n```")[0]
+PAPER = "信是谁写的？"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    # Default mode must not even construct a model client.
+    monkeypatch.setattr("backend.main.Model", lambda: pytest.fail("unexpected model call"))
+    with TestClient(create_app(tmp_path, samples=False)) as c:
+        yield c
+
+
+def import_book(c, text=STORY):
+    r = c.post("/api/books", files={"file": ("book.txt", text.encode("utf-8-sig"))})
+    assert r.status_code == 201, r.text
+    return "/api/books/" + r.json()["id"]
+
+
+def mark(c, p, revision, cursor):
+    result = c.patch(
+        p + "/progress", json={"revision": revision, "cursor": cursor, "confirm": True}
+    )
+    assert result.is_success, result.text
+    return result.json()["revision"]
+
+
+def lookup(c, p, revision, start=3, end=4, question=PAPER, op="ask"):
+    body = {"revision": revision, "selection": {"start": start, "end": end}}
+    if op == "ask":
+        body.update(question=question)
+    return c.post(p + "/" + op, json=body)
+
+
+def test_progress_and_evidence(client):
+    c = client
+    assert not c.get("/api/health").json()["model"]
+    p = import_book(c)
+    assert lookup(c, p, 0).status_code == 422
+    assert c.patch(p + "/progress", json={"revision": 0, "cursor": 9}).status_code == 422
+    rev = 0
+    for cursor, kinds in [
+        (9, []),
+        (26, ["GUESS"]),
+        (39, ["GUESS", "SELF_REPORT"]),
+        (26, ["GUESS"]),
+    ]:
+        rev = mark(c, p, rev, cursor)
+        r = lookup(c, p, rev).json()
+        assert r["engine"] == "rules"
+        assert r["tools"] == ["check_scope", "search", "verify"]
+        assert [v["kind"] for v in r["items"]] == kinds
+        assert r["status"] == ("RAW_ONLY" if kinds else "INSUFFICIENT")
+        for v in r["items"]:
+            assert v["text"] == STORY[v["start"] : v["end"]]
+            assert v["end"] <= cursor
+        assert lookup(c, p, rev, question="结局是什么？").json()["items"] == []
+    assert lookup(c, p, rev - 1).status_code == 409
+    assert lookup(c, p, rev, 27, 29).status_code == 422
+    assert c.get(p + "/source?revision=4&start=27&end=39").status_code == 422
+    excerpt = c.get(p + "/source?revision=4&start=3&end=4").json()
+    assert excerpt["left"] + excerpt["text"] + excerpt["right"] == STORY[:26]
+
+
+def test_tools(client):
+    c = client
+    p = import_book(c)
+    mark(c, p, 0, 39)
+    res = lookup(c, p, 1, 27, 29, "上次提到他是什么时候？").json()
+    assert res["intent"] == "previous" and res["items"][0]["text"] == STORY[:9]
+    assert lookup(c, p, 1, 0, 2, "他跟谁有关系？").json()["items"][0]["text"] == STORY[:9]
+    assert lookup(c, p, 1, 0, 2, op="relations").json()["items"][0]["object"] == "苏禾"
+    assert lookup(c, p, 1, 0, 2, "第一次出现").json()["items"][0]["start"] == 0
+    for s in [
+        "陆桥没有帮助苏禾。",
+        "陆桥可能把信交给苏禾。",
+        "陆桥不曾与苏禾同行。",
+        "陆桥和苏禾。",
+    ]:
+        p = import_book(c, s)
+        mark(c, p, 0, len(s))
+        assert not lookup(c, p, 1, 0, 2, op="relations").json()["items"]
+
+
+def test_changed_suffix(client):
+    prefix = STORY[:26]
+    outputs = []
+    for end in ["陆桥说：“信是我写的。”", "姐姐是作者。", "不存在。"]:
+        p = import_book(client, prefix + end)
+        mark(client, p, 0, len(prefix))
+        observed = []
+        for op in ["ask", "mentions", "relations"]:
+            result = lookup(client, p, 1, 0, 2, op=op).json()
+            result.pop("book_id")
+            observed.append(result)
+        outputs.append(observed)
+    assert outputs[0] == outputs[1] == outputs[2]
+
+
+def test_unicode_chapter_and_restart(client):
+    c = client
+    p = import_book(c, "第一章 开始\r\n🌊陆桥。\r\nChapter 2 远方\n陆桥。")
+    page = c.get(p + "/page?chapter=2").json()
+    assert page["text"].startswith("Chapter 2")
+    assert page["book"]["cursor"] == 0
+    mark(c, p, 0, page["book"]["n_chars"])
+    m = lookup(c, p, 1, 8, 10, op="mentions").json()
+    assert m["term"] == "陆桥" and m["previous"] is None
+    assert len(m["hits"]) == 2
+    assert c.delete(p).status_code == 204
+    assert c.get(p + "/page").status_code == 404
+
+
+def test_input_errors(client):
+    for file in [("e.txt", b" "), ("a.txt", b"\xfe\xff"), ("bad.txt", b"a\x00b"), ("a.exe", b"x")]:
+        assert client.post("/api/books", files={"file": file}).status_code == 422
+    assert client.get("/api/books").json() == []
+
+
+def test_stale_job_and_resume(tmp_path):
+    s = Store(tmp_path, "local")
+    key = s.add("b.txt", STORY.encode())["id"]
+    s.progress(key, Change(revision=0, cursor=39, confirm=True))
+    job = s.claim()
+    s.progress(key, Change(revision=1, cursor=9, confirm=True))
+    s.finish(job, [("陆桥", "GIVE", "苏禾", 0, 9)])
+    assert not s.relations(Snapshot(key, 2, 9), "陆桥", [0])
+    s.claim()
+    s.db.close()
+    s = Store(tmp_path, "local")
+    assert s.meta(key)["cursor"] == 9
+    retry = s.claim()
+    s.finish(retry, [("陆桥", "GIVE", "苏禾", 0, 9)])
+    assert len(s.relations(Snapshot(key, 2, 9), "陆桥", [0])) == 1
+    s.delete(key)
+    s.finish(retry, [])
+    assert not s.db.execute("SELECT * FROM facts").fetchall()
+    assert not s.db.execute("SELECT * FROM jobs").fetchall()
+    s.db.close()
+
+
+def test_delayed_tool_response(tmp_path):
+    s = Store(tmp_path, "local")
+    key = s.add("b.txt", STORY.encode())["id"]
+    s.progress(key, Change(revision=0, cursor=39, confirm=True))
+
+    async def delayed(data):
+        s.progress(key, Change(revision=1, cursor=9, confirm=True))
+        raise TimeoutError
+
+    agent = ReadingAgent(s, SimpleNamespace(ready=True, choose=delayed))
+    with pytest.raises(Problem) as error:
+        asyncio.run(agent.run(key, 1, Span(3, 4), PAPER))
+    assert error.value.status == 409
+    s.db.close()
+
+
+def test_every_position():
+    for cursor in range(4, len(STORY) + 1):
+        results = []
+        for suffix in ["", "\n陆桥离开了。", "竟然是真的！"]:
+            text = STORY[:cursor] + suffix
+            scope = TextIndex(text, chapters(text)).prefix(Snapshot("b", 1, cursor))
+            results.append((scope.mentions(Span(3, 4)), scope.candidates(Span(3, 4), PAPER)))
+        assert results[0] == results[1] == results[2]
+
+
+def test_cross_book_find_and_revision(client):
+    one = import_book(client)
+    two = import_book(client, "山路尽头。\n薛明帮助白鹭。")
+    mark(client, one, 0, 39)
+    mark(client, two, 0, 5)
+    for term in ["陆桥", "白鹭"]:
+        assert (
+            client.post(two + "/find", json={"revision": 1, "term": term}).json()["selection"]
+            is None
+        )
+    assert client.post(one + "/find", json={"revision": 1, "term": "陆桥"}).json()["selection"] == {
+        "start": 27,
+        "end": 29,
+    }
+    assert (
+        client.patch(
+            one + "/progress", json={"revision": 0, "confirm": True, "cursor": 0}
+        ).status_code
+        == 409
+    )
+    assert client.get(one + "/page").json()["book"]["cursor"] == 39
+    assert client.get(two + "/page").json()["book"]["cursor"] == 5
+
+
+def test_large_upload_and_readback(client):
+    text = ("第一章 开始\n" + ("老陈打开窗户。远处的船只慢慢靠岸。\n" * 280000))[:5000000]
+    assert len(text) == 5000000
+    p = import_book(client, text)
+    page = client.get(p + "/page").json()
+    assert len(page["text"]) == 3000 and page["book"]["cursor"] == 0
+    assert client.get(p + "/page?start=4999999").json()["end"] == len(text)
+    mark(client, p, 0, 5000)
+    hits = lookup(client, p, 1, 7, 9, op="mentions").json()
+    assert hits["term"] == "老陈" and hits["before"] is not None
+    assert all(hit["end"] <= 5000 for hit in hits["hits"])
+    next_page = client.post(
+        p + "/mentions",
+        json={"revision": 1, "selection": {"start": 7, "end": 9}, "before": hits["before"]},
+    ).json()
+    assert next_page["hits"][0]["start"] < hits["hits"][-1]["start"]
+    assert client.delete(p).status_code == 204
+
+
+def test_denied_untrusted_id(tmp_path):
+    s = Store(tmp_path, "rules")
+    key = s.add("new.txt", STORY.encode())["id"]
+    s.progress(key, Change(revision=0, cursor=26, confirm=True))
+
+    async def invalid(data):
+        assert all("信是我写的" not in q for q in data["evidence"].values())
+        return SimpleNamespace(items=[SimpleNamespace(id="E99")], status="EVIDENCE")
+
+    agent = ReadingAgent(s, SimpleNamespace(ready=True, choose=invalid))
+    r = asyncio.run(agent.run(key, 1, Span(3, 4), PAPER))
+    assert r["status"] == "RAW_ONLY" and all(item["end"] <= 26 for item in r["items"])
+    s.db.close()
