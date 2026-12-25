@@ -41,12 +41,19 @@ class ReadingTools:
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
-    def relations(self, *, prioritize=True):
+    def relations(self, *, prioritize=True, predicate=None, incoming=None):
         self.calls.append("relations")
         spans = self.search("")
         positions = [a for a, b in spans] + [self.sel.start] if prioritize else []
-        found = self.get_links(self.prefix.scope, self.term, positions)
-        literal = list(literal_links(self.prefix.text, spans, self.term))
+        found = self.get_links(
+            self.prefix.scope, self.term, positions, predicate=predicate, incoming=incoming
+        )
+        literal = [
+            edge
+            for edge in literal_links(self.prefix.text, spans, self.term)
+            if (predicate is None or edge[1] == predicate)
+            and (incoming is None or (edge[2] == self.term) == incoming)
+        ]
         links = sorted(set(found + literal), key=lambda v: (-v[4], v[0], v[1], v[2]))
         return [
             {"subject": s, "predicate": p, "object": o, "start": a, "end": b}
@@ -171,7 +178,7 @@ class ReadingAgent:
             return []
         if intent == "chain":
             return trace_relations(session)
-        step = session.execute(Action(tool=intent), single=True)
+        step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
         if intent == "search":
             return self.rank(session.tools, session.spans.values(), session.question)
         return session.select(step["ids"][:3])

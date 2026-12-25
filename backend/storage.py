@@ -54,11 +54,15 @@ class Store:
                     for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
                         self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
                 self.db.execute("PRAGMA user_version = 1")
-            for row in self.db.execute("SELECT id,cursor FROM books WHERE cursor>0"):
-                if not self.db.execute(
-                    "SELECT 1 FROM jobs WHERE book_id=? AND pipeline=?", (row[0], pipeline)
-                ).fetchone():
-                    self.queue(row[0], row[1])
+            # A different pipeline may have advanced or reset the shared cursor.
+            # Each queue covers a contiguous prefix. Avoid loading unchanged books.
+            stale = self.db.execute(
+                """SELECT id,cursor FROM books b WHERE cursor != COALESCE(
+                   (SELECT MAX(end) FROM jobs WHERE book_id=b.id AND pipeline=?), 0)""",
+                (pipeline,),
+            ).fetchall()
+            for key, cursor in stale:
+                self.queue(key, cursor)
 
     def books(self):
         return [dict(row) for row in self.db.execute(META + " ORDER BY touched DESC, rowid")]
@@ -138,7 +142,7 @@ class Store:
 
     def queue(self, key, cursor):
         # Keep completed stable blocks. A partial tail is replaced when its end changes.
-        ranges = set(chunks(self.index(key).text, cursor))
+        ranges = set(chunks(self.index(key).text, cursor)) if cursor else set()
         old = self.db.execute(
             "SELECT start,end,state FROM jobs WHERE book_id=? AND pipeline=?", (key, self.pipeline)
         ).fetchall()
@@ -218,7 +222,7 @@ class Store:
                 (edges is not None, key, a, b, self.pipeline),
             )
 
-    def relations(self, scope, term, positions):
+    def relations(self, scope, term, positions, *, predicate=None, incoming=None):
         key, limit = scope.book_id, scope.cursor
         with self.db:
             self.db.executemany(
@@ -231,7 +235,17 @@ class Store:
             for row in self.db.execute(
                 """SELECT DISTINCT subject,predicate,object,start,end
                  FROM facts WHERE book_id=? AND pipeline=? AND (subject=? OR object=?)
-                 AND end<=? AND max_input_end<=? ORDER BY end DESC,start DESC,subject,predicate,object LIMIT 8""",
-                (key, self.pipeline, term, term, limit, limit),
+                 AND (? IS NULL OR predicate=?) AND end<=? AND max_input_end<=?
+                 ORDER BY end DESC,start DESC,subject,predicate,object LIMIT 8""",
+                (
+                    key,
+                    self.pipeline,
+                    None if incoming is True else term,
+                    None if incoming is False else term,
+                    predicate,
+                    predicate,
+                    limit,
+                    limit,
+                ),
             )
         ]
