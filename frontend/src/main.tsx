@@ -104,9 +104,9 @@ function App() {
   const [page, setPage] = useState<Page>();
   const [books, setBooks] = useState<Book[]>([]);
   const [ready, setReady] = useState(false);
-  const [anchor, setAnchor] = useState<Span | null>(null);
+  const [anchor, updateAnchor] = useState<Span | null>(null);
   const [openAside, setAside] = useState(false);
-  const [modal, setModal] = useState<Modal>();
+  const [modal, updateModal] = useState<Modal>();
   const [remove, setRemove] = useState<Book>();
   const [source, setSource] = useState<Quote & Position>();
   const [end, setEnd] = useState(0);
@@ -125,13 +125,19 @@ function App() {
   const dialog = useRef(0);
   const book = page?.book;
   const controller = useRef<BroadcastChannel | null>(null);
-  const hide = () => {
+  // A preview belongs to the selection and dialog that requested it.
+  const setAnchor = (next: Span | null) => {
     dialog.current++;
-    setModal(undefined);
+    updateAnchor(next);
   };
+  const setModal = (next?: Modal) => {
+    dialog.current++;
+    updateModal(next);
+    if (next !== "source") setSource(undefined);
+  };
+  const hide = () => setModal();
   const clear = () => {
     setAnchor(null);
-    setSource(undefined);
     hide();
     window.getSelection()?.removeAllRanges();
   };
@@ -262,11 +268,14 @@ function App() {
   }, [page]);
 
   async function library() {
+    const id = ++dialog.current;
     try {
-      setBooks(await api<Book[]>(""));
+      const all = await api<Book[]>("");
+      if (id !== dialog.current) return;
+      setBooks(all);
       setModal("library");
     } catch (e) {
-      fail(e);
+      if (id === dialog.current) fail(e);
     }
   }
   async function upload(file?: File) {
@@ -324,6 +333,8 @@ function App() {
   }
   async function confirmMark() {
     if (!page || !book) return;
+    // A newer navigation must win even if this write finishes afterwards.
+    const id = ++request.current;
     const keep = anchor && anchor.end <= end ? anchor : null;
     // Include a pending scroll in the same revision change. Rollback positions
     // are set by the server, independently of the current viewport.
@@ -341,8 +352,10 @@ function App() {
         view_offset,
       });
       controller.current?.postMessage(book.id);
+      if (id !== request.current) return;
       await load(b, undefined, end < book.cursor, keep);
     } catch (e) {
+      if (id !== request.current) return;
       fail(e);
       await init();
     }
@@ -366,7 +379,7 @@ function App() {
         setModal("source");
       }
     } catch (e) {
-      fail(e);
+      if (id === dialog.current) fail(e);
     }
   }
   function select() {

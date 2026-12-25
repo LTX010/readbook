@@ -85,3 +85,44 @@ def test_at02_flush_pending_scroll_on_exit(tmp_path):
 def test_at03_mentions_card(tmp_path):
     seed_story(tmp_path, read=True)
     run_reader(tmp_path, "mentions")
+
+
+@pytest.fixture
+def two_books(tmp_path):
+    store = Store(tmp_path, "v1-rules")
+    try:
+        for name, read, unread in [
+            ("山路", "第一章 山路\n林安在山顶修路。\n林安把石锤交给程青。", ""),
+            (
+                "纸舟",
+                "第一章 纸舟\n林安在河滩捡到纸舟。\n苏禾在桥边等船。\n林安把纸舟交给苏禾。\n林安沿河回家。",
+                "屋内藏有地图。",
+            ),
+        ]:
+            key = store.add(name + ".txt", (read + unread).encode())["id"]
+            store.progress(key, Change(revision=0, cursor=len(read), confirm=True))
+    finally:
+        store.db.close()
+    return tmp_path
+
+
+def test_at05_card_answer_and_relation_sources(two_books):
+    run_reader(two_books, "sources")
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "rollback",
+        "rollbackThenSwitch",
+        "switchBooks",
+        "switchPeople",
+        "cachedResults",
+        "latePreview",
+        "previewDuringMark",
+        "lateProgress",
+        "staleErrors",
+    ],
+)
+def test_at07_delayed_responses(two_books, scenario):
+    run_reader(two_books, scenario)

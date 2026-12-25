@@ -254,7 +254,20 @@ try {
   await wait(() => q(".prose"), "Reader");
   await lastProgress.response;
   const scenarios = { agent, mark, resume, reopen, exit, mentions };
-  await scenarios[process.argv[3] || "agent"]();
+  const scenario = process.argv[3] || "agent";
+  if (Object.hasOwn(scenarios, scenario)) await scenarios[scenario]();
+  else {
+    const { testAssistant } = await import("./test-assistant.mjs");
+    await testAssistant(scenario, {
+      q,
+      click,
+      wait,
+      select,
+      line,
+      book,
+      scrollToRow,
+    });
+  }
   process.exit(0);
 } catch (e) {
   console.error(e);
