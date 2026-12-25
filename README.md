@@ -68,7 +68,10 @@ with TemporaryDirectory() as folder:
 uv run --frozen python -m pytest -q
 uv run --frozen ruff check backend tests scripts
 uv run --frozen python scripts/bench.py
+uv run --frozen python scripts/eval_semantic.py
 ```
+
+[45 题语义评测](eval/semantic/README.md)默认使用本地规则，逐题结果写入 `.cache/semantic-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
 测试使用临时数据目录。安装前端依赖并构建后，pytest 还会用 jsdom 驱动编译后的 React 组件和临时 HTTP 服务。长文测试生成 500 万字文本，测存储、首屏数据与检索，不包含真实浏览器渲染和模型时间。
 
