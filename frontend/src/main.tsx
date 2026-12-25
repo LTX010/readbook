@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, ReactNode, useCallback } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  ReactNode,
+  useCallback,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   BookOpen,
@@ -82,6 +89,17 @@ function Dialog({
 const cnTitle =
   /^\s*(第\s*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+\s*[章节回卷]|chapter\s+\d+)\s*(.*)$/i;
 
+function visiblePosition(reader: HTMLElement | null, start: number) {
+  if (!reader) return;
+  const rows = reader.querySelectorAll<HTMLElement>("[data-pos]");
+  for (const row of rows) {
+    if (row.getBoundingClientRect().bottom > 100) {
+      if (row === rows[0] && window.scrollY === 0) return start;
+      return Number(row.dataset.pos);
+    }
+  }
+}
+
 function App() {
   const [page, setPage] = useState<Page>();
   const [books, setBooks] = useState<Book[]>([]);
@@ -102,6 +120,7 @@ function App() {
   const [firstChapter, setFirstChapter] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
+  const restoreOffset = useRef<number | null>(null);
   const request = useRef(0);
   const dialog = useRef(0);
   const book = page?.book;
@@ -142,29 +161,15 @@ function App() {
     try {
       const p = await api<Page>("/" + b.id + "/page?" + params);
       if (id !== request.current) return;
+      const viewedAt = params.startsWith("start=")
+        ? Number(params.slice(6))
+        : p.start;
+      restoreOffset.current = scroll ? viewedAt : null;
       setPage(p);
       setAnchor(preserve);
       setAside(!!preserve);
       setReady(true);
       document.title = title(p.book) + " · 前情";
-      if (scroll) {
-        window.scrollTo(0, 0);
-        const offset = params.startsWith("start=")
-          ? Number(params.slice(6))
-          : p.start;
-        if (offset > p.start)
-          requestAnimationFrame(() => {
-            const target = [
-              ...document.querySelectorAll<HTMLElement>("[data-pos]"),
-            ]
-              .reverse()
-              .find((el) => Number(el.dataset.pos) <= offset);
-            target?.scrollIntoView({ block: "center" });
-          });
-      }
-      const viewedAt = params.startsWith("start=")
-        ? Number(params.slice(6))
-        : p.start;
       if (
         viewedAt !== p.book.view_offset ||
         !p.book.touched ||
@@ -204,26 +209,54 @@ function App() {
     return () => channel.close();
   }, [book?.id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!page) return;
-    const { id, revision } = page.book;
-    let timer: number;
+    const {
+      book: { id, revision },
+      start,
+    } = page;
+    // Restore only after the new page's paragraphs are mounted.
+    const offset = restoreOffset.current;
+    if (offset !== null) {
+      restoreOffset.current = null;
+      window.scrollTo(0, 0);
+      if (offset > start && reading.current) {
+        const target = [
+          ...reading.current.querySelectorAll<HTMLElement>("[data-pos]"),
+        ]
+          .reverse()
+          .find((row) => Number(row.dataset.pos) <= offset);
+        target?.scrollIntoView({ block: "start" });
+      }
+    }
+    let timer: number | undefined;
+    function flush() {
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      timer = undefined;
+      const view_offset = visiblePosition(reading.current, start);
+      if (view_offset !== undefined)
+        api(
+          "/" + id + "/progress",
+          "PATCH",
+          { view_offset, revision },
+          { keepalive: true },
+        ).catch(() => {});
+    }
     function save() {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const row = [
-          ...document.querySelectorAll<HTMLElement>("[data-pos]"),
-        ].find((el) => el.getBoundingClientRect().bottom > 100);
-        if (row)
-          api("/" + id + "/progress", "PATCH", {
-            view_offset: Number(row.dataset.pos),
-            revision,
-          }).catch(() => {});
-      }, 250);
+      timer = window.setTimeout(flush, 250);
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === "hidden") flush();
     }
     window.addEventListener("scroll", save);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("scroll", save);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearTimeout(timer);
     };
   }, [page]);
@@ -292,6 +325,12 @@ function App() {
   async function confirmMark() {
     if (!page || !book) return;
     const keep = anchor && anchor.end <= end ? anchor : null;
+    // Include a pending scroll in the same revision change. Rollback positions
+    // are set by the server, independently of the current viewport.
+    const view_offset =
+      end < book.cursor
+        ? undefined
+        : visiblePosition(reading.current, page.start);
     clear();
     setAside(false);
     try {
@@ -299,15 +338,10 @@ function App() {
         revision: book.revision,
         confirm: true,
         cursor: end,
-        view_offset: page.start,
+        view_offset,
       });
       controller.current?.postMessage(book.id);
-      await load(
-        b,
-        "start=" + (end < book.cursor ? b.view_offset : page.start),
-        end < book.cursor,
-        keep,
-      );
+      await load(b, undefined, end < book.cursor, keep);
     } catch (e) {
       fail(e);
       await init();

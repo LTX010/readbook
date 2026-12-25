@@ -70,9 +70,11 @@ export async function api<T>(
   path: string,
   method = "GET",
   data?: unknown,
+  options?: Pick<RequestInit, "keepalive">,
 ): Promise<T> {
   const form = data instanceof FormData;
   const response = await fetch("/api/books" + path, {
+    ...options,
     method,
     headers: form || !data ? {} : { "Content-Type": "application/json" },
     body: form ? data : JSON.stringify(data),
