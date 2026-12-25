@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from .inference import Action
-from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS
+from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS
 
 MAX_STEPS = 4
 MAX_QUOTES = 8
@@ -12,7 +12,10 @@ MAX_CHARS = 2200
 
 FIRST = re.compile("首次|第一次|初次|初登|最早")
 PREVIOUS = re.compile("上次|上一次|最近|上一回|前一次|上回")
-RELATION = re.compile("关系|关联|来往|认识|帮助|帮了|同行|交给|送给|递给|转交|救了")
+RELATION_VERB = re.compile(
+    rf"(?P<HELP>{VERBS['HELP']}|帮了)|(?P<GIVE>{VERBS['GIVE']}|转交)|(?P<WITH>同行)"
+)
+RELATION = re.compile("关系|关联|来往|认识|" + RELATION_VERB.pattern)
 FOLLOW = re.compile("对方|此人|这个人|那个人|的人|收信人|收到信的人|然后|接着|又|还")
 COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后|之前|然后|[，,；;]|[？?].+")
 
@@ -56,44 +59,48 @@ def followup(question):
     return None
 
 
-def partners(step, question):
+def relation_filter(term, question):
+    """Return the requested predicate and whether the selected term receives the action."""
+    verb = RELATION_VERB.search(question)
+    if not verb:
+        return None, None
+    if verb.lastgroup == "WITH":
+        return "WITH", None
+    before, after = question[: verb.start()], question[verb.end() :]
+    if "被" in before:
+        patient, _, actor = before.partition("被")
+        incoming = term in patient or "谁" in actor
+    else:
+        incoming = term in after or "谁" in before
+    return verb.lastgroup, incoming
+
+
+def partners(step):
     """Yield only endpoints actually observed on matching relation edges."""
-    verb = re.search("帮助|帮了|救了|交给|送给|递给|转交|同行", question)
-    expected = None
-    if verb:
-        word = verb.group()
-        if word == "同行":
-            expected = "WITH"
-        elif word in {"帮助", "帮了", "救了"}:
-            expected = "HELP"
-        else:
-            expected = "GIVE"
     for link in step["links"]:
-        if link["predicate"] == "SELF_ID" or (expected and link["predicate"] != expected):
+        if link["predicate"] == "SELF_ID":
             continue
         outgoing = link["subject"] == step["term"]
-        if expected in {"HELP", "GIVE"}:
-            incoming = step["term"] in question[verb.end() :] or "谁" in question[: verb.start()]
-            if outgoing == incoming:
-                continue
         yield link["object" if outgoing else "subject"], link["id"]
 
 
 def trace_relations(session):
     left, tool, right = followup(session.question)
     sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
-    first = session.execute(Action(tool="relations"))
+    first = session.execute(Action(tool="relations"), relation_question=left)
     tried = {session.tools.term}
-    for partner, source in partners(first, left):
+    for partner, source in partners(first):
         if not session.remaining:
             break
         if partner in tried:
             continue
         tried.add(partner)
-        step = session.execute(Action(tool=tool, source=source, term=partner))
+        step = session.execute(
+            Action(tool=tool, source=source, term=partner), relation_question=right
+        )
         if tool == "relations":
             found = None
-            for other, eid in partners(step, right):
+            for other, eid in partners(step):
                 if other == session.tools.term:
                     continue
                 if sequential and session.spans[eid][0] <= session.spans[source][0]:
@@ -170,7 +177,7 @@ class Session:
             raise Rejected("invalid_action")
         return self.tools.focus(Span(pos, pos + len(action.term)))
 
-    def execute(self, action: Action, *, single=False):
+    def execute(self, action: Action, *, single=False, relation_question=""):
         if not self.remaining:
             raise Rejected("budget")
         target = self.resolve(action)
@@ -189,7 +196,8 @@ class Session:
         if name == "search":
             spans = target.search(self.question, count, budget)
         elif name == "relations":
-            edges = target.relations(prioritize=single)
+            predicate, incoming = relation_filter(target.term, relation_question)
+            edges = target.relations(prioritize=single, predicate=predicate, incoming=incoming)
             spans = [(e["start"], e["end"]) for e in edges]
         elif name in {"first", "previous"}:
             hit = target.mentions()[name]

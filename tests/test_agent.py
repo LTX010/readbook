@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 
 from backend.agent import ReadingAgent, Span
 from backend.main import Change, create_app
+from backend.rules import literal_links
 from backend.storage import Store
-from backend.text import Problem, Snapshot, TextIndex, chapters
+from backend.text import Problem, Snapshot, TextIndex, chapters, sentences
 
 DOC = (Path(__file__).parents[1] / "docs/PRD.md").read_text(encoding="utf8")
 STORY = DOC.split("```text\n")[1].split("\n```")[0]
@@ -95,6 +96,44 @@ def test_tools(client):
         assert not lookup(c, p, 1, 0, 2, op="relations").json()["items"]
 
 
+def test_relation_questions_filter_type_and_direction(client):
+    text = "陆桥帮助苏禾。\n陆桥把信交给程远。\n沈舟帮助陆桥。"
+    path = import_book(client, text)
+    rev = mark(client, path, 0, len(text))
+
+    def ask(question):
+        result = lookup(client, path, rev, 0, 2, question).json()
+        return [item["text"] for item in result["items"]]
+
+    assert ask("陆桥帮助了谁？") == ["陆桥帮助苏禾。"]
+    assert ask("谁帮助了陆桥？") == ["沈舟帮助陆桥。"]
+    assert ask("陆桥被谁帮助了？") == ["沈舟帮助陆桥。"]
+    assert ask("陆桥把信交给谁？") == ["陆桥把信交给程远。"]
+    assert ask("谁把信交给陆桥？") == []
+    assert ask("陆桥与谁同行？") == []
+    assert ask("和谁有关系？") == text.splitlines()
+
+
+def test_indexed_relation_filtered_before_limit(tmp_path):
+    # The matching edge is outside both the nearby text and the latest eight edges.
+    text = "陆桥回到港口。\n" + "天色渐暗。\n" * 120 + "陆桥帮助苏禾。\n"
+    text += "沈舟帮助陆桥。\n陆桥把信交给程远。\n" * 8
+    store = Store(tmp_path, "rules")
+    try:
+        key = store.add("story.txt", text.encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(text), confirm=True))
+        agent = ReadingAgent(store)
+        selection = Span(0, 2)
+        job = store.claim()
+        store.finish(job, list(literal_links(text, sentences(text, 0, len(text)))))
+        edges = agent.tools(key, 1, selection).relations()
+        assert len(edges) == 8 and all(edge["object"] != "苏禾" for edge in edges)
+        result = asyncio.run(agent.run(key, 1, selection, "陆桥帮助了谁？"))
+        assert [item["text"] for item in result["items"]] == ["陆桥帮助苏禾。"]
+    finally:
+        store.db.close()
+
+
 def test_changed_suffix(client):
     prefix = STORY[:26]
     outputs = []
@@ -128,6 +167,28 @@ def test_input_errors(client):
     for file in [("e.txt", b" "), ("a.txt", b"\xfe\xff"), ("bad.txt", b"a\x00b"), ("a.exe", b"x")]:
         assert client.post("/api/books", files={"file": file}).status_code == 422
     assert client.get("/api/books").json() == []
+
+
+@pytest.mark.parametrize("old_cursor,cursor", [(39, 9), (9, 39), (39, 0)])
+def test_resume_after_pipeline_switch(tmp_path, old_cursor, cursor):
+    store = Store(tmp_path, "rules")
+    try:
+        key = store.add("story.txt", STORY.encode())["id"]
+        store.progress(key, Change(revision=0, cursor=old_cursor, confirm=True))
+        store.db.close()
+        store = Store(tmp_path, "model")
+        store.progress(key, Change(revision=1, cursor=cursor, confirm=True))
+        store.db.close()
+        store = Store(tmp_path, "rules")
+        if cursor:
+            job = store.claim()
+            assert job == (key, 2, 0, cursor)
+            store.finish(job, [])
+        assert store.claim() is None
+        count = int(cursor > 0)
+        assert store.analysis(key, 2) == {"total": count, "done": count, "failed": 0}
+    finally:
+        store.db.close()
 
 
 def test_stale_job_and_resume(tmp_path):
