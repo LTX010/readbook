@@ -20,7 +20,7 @@ TITLE = re.compile(
 )
 UNCERTAIN = re.compile(
     r"从未|未能|并没|计划|打算|假如|倘若|据传|据称|传闻|可能|想把|想将|将会|无人知晓|"
-    r"是假的|是假消息|谣言|误传|证伪|[？?]"
+    r"是假的|是假消息|谣言|误传|证伪|[？?]|吗(?=[。！…」”]|$)"
 )
 
 
@@ -58,7 +58,8 @@ def request(question):
         else:
             giver, item, tail = received.groups()
             verb = ""
-        item = normalize_item(item)
+        # A bare classifier must never become a wildcard for another object.
+        item = normalize_item(item) or item
         if received and re.fullmatch(r"(?:偿还|还清)了?谁的债", tail):
             return Handoff(giver, item, "repay")
         place = PLACE.fullmatch(tail)
@@ -72,7 +73,7 @@ def request(question):
         q,
     )
     if posted:
-        item = normalize_item(posted[3])
+        item = normalize_item(posted[3]) or posted[3]
         if item in {"东西", "物品"}:
             item = ""
         return Handoff(posted[1], item, "锁", keys=True, verb=posted[2][0] + "给")
@@ -95,6 +96,8 @@ def _origin(session, task):
         for match in TRANSFER.finditer(quote):
             actor, item, recipient = match.groups()
             item = normalize_item(item)
+            if not item:
+                continue
             if task.joined:
                 if task.joined != actor + item:
                     continue
@@ -108,45 +111,43 @@ def _origin(session, task):
                 continue
             if session.tools.term not in (actor, item, person, recipient):
                 continue
-            matches.append((eid, person, item))
+            matches.append((eid, person, item, session.spans[eid][0] + match.end()))
     return matches[0] if len(matches) == 1 else None
 
 
-def _supports(task, person, item, quote):
+def _action_match(task, person, item, quote):
     if label(quote) != "QUOTE" or UNCERTAIN.search(quote):
-        return False
+        return None
     who, obj = re.escape(person), re.escape(item)
     if task.action == "repay":
         # A preceding negated action need not negate a separate affirmative one.
         if DENY.search(re.sub(rf"{who}没有[^，。；]+，倒是", person, quote)):
-            return False
-        return bool(
-            re.search(
-                rf"(?:^|[。；，]){who}(?:没有[^，。；]+，倒是)?(?:替|帮|代){NAME}"
-                r"(?:还清|偿还)了?[^，。；]{0,12}(?:钱|债|款)",
-                quote,
-            )
+            return None
+        return re.search(
+            rf"(?:^|[。；，]){who}(?:没有[^，。；]+，倒是)?(?:替|帮|代){NAME}"
+            r"(?:还清|偿还)了?[^，。；]{0,12}(?:钱|债|款)",
+            quote,
         )
     if DENY.search(quote):
         # “没有拆封包，他把包放进…” keeps both the person and object explicit.
         if item[-1] not in "袋箱盒瓶包":
-            return False
+            return None
         previous = rf"^{who}没有(?:拆开?|打开){obj}，[他她][把将]{re.escape(item[-1])}子?"
         quote, count = re.subn(previous, person + "把" + item, quote)
         if not count or DENY.search(quote):
-            return False
+            return None
     if len(re.findall(rf"[把将]{obj}{task.action}", quote)) != 1:
-        return False
+        return None
     predicate = (
         rf"(?:^|[。；，]){who}(?:随后|后来|又|接着)?[把将]{obj}{task.action}"
         r"(?:进|入|在|到)(?!了?(?:哪|何|什么|某处|某个|未知|不明))了?([\w·]{2,32})"
     )
     if task.keys:
         predicate += rf"柜，(?:柜门)?钥匙(?:交给了?{NAME}保管|由{NAME}保管)"
-    return bool(re.search(predicate, quote))
+    return re.search(predicate, quote)
 
 
-def _conflict(session, person, item, first, end):
+def _conflict(session, person, item, transfer_end, action_start):
     # Only inspect observed passages. No extra book text or hidden suffix is
     # available to disambiguate a namesake or establish uninterrupted custody.
     name = re.escape(person)
@@ -157,10 +158,12 @@ def _conflict(session, person, item, first, end):
         quote = session.quote(eid)
         if ambiguity.search(quote):
             return True
-        if first[1] <= span[0] < end[0]:
-            for other in TRANSFER.finditer(quote):
-                if next_giver.fullmatch(other["actor"]) and normalize_item(other["item"]) == item:
-                    return True
+        # The handoff or the action can share its paragraph with another transfer.
+        for other in TRANSFER.finditer(quote):
+            if not transfer_end <= span[0] + other.start() < action_start:
+                continue
+            if next_giver.fullmatch(other["actor"]) and normalize_item(other["item"]) == item:
+                return True
     return False
 
 
@@ -169,7 +172,7 @@ def evidence(session, task, spans):
     origin = _origin(session, task)
     if not origin:
         return []
-    source, person, item = origin
+    source, person, item, transfer_end = origin
     first = session.spans[source]
     if first not in spans:
         return []
@@ -183,14 +186,19 @@ def evidence(session, task, spans):
         )
         for eid in step["ids"]
     }
-    ends = [
-        session.spans[eid]
-        for eid in targets
-        if session.spans[eid][0] >= first[1] and _supports(task, person, item, session.quote(eid))
-    ]
-    if len(ends) != 1 or ends[0] not in spans or _conflict(session, person, item, first, ends[0]):
+    # A conflicting destination remains relevant even if the model omitted it.
+    ends = []
+    for eid, (start, _) in session.spans.items():
+        if start >= first[1] and (match := _action_match(task, person, item, session.quote(eid))):
+            ends.append((eid, start + match.start()))
+    if len(ends) != 1:
         return []
-    return [first, ends[0]]
+    eid, action_start = ends[0]
+    if eid not in targets or session.spans[eid] not in spans:
+        return []
+    if _conflict(session, person, item, transfer_end, action_start):
+        return []
+    return [first, session.spans[eid]]
 
 
 def trace(session, task):
@@ -204,6 +212,8 @@ def trace(session, task):
     origin = _origin(session, task)
     if not origin or not session.remaining:
         return []
-    source, person, _ = origin
-    session.execute(Action(tool="search", source=source, term=person))
+    source, person, _, _ = origin
+    # A search anchored on the recipient has already used this tool and term.
+    if person != session.tools.term:
+        session.execute(Action(tool="search", source=source, term=person))
     return evidence(session, task, session.spans.values())

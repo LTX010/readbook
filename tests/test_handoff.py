@@ -41,6 +41,32 @@ def test_follow_recipient_across_chapters(ask, anchor):
     assert follow["tool"] == "search"
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_selected_recipient_reuses_search_and_requires_both_quotes(ask, fallback):
+    async def plan(data):
+        raise TimeoutError
+
+    model = SimpleNamespace(ready=True, plan=plan) if fallback else None
+    for tail in ("", SECOND):
+        result = ask(FIRST + GAP + tail, anchor="林越", model=model)
+        assert result["fallback"] == ("timeout" if fallback else None)
+        assert [step["tool"] for step in result["steps"]] == ["search"]
+        assert [q["text"] for q in result["items"]] == ([FIRST, SECOND] if tail else [])
+
+
+def test_missing_item_cannot_be_used_as_a_wildcard(ask):
+    question = QUESTION.replace("银钥匙", "一个")
+    missing = FIRST.replace("银钥匙", "一个")
+    for text in [missing + "\n林越没有把东西藏在屋里。", FIRST + GAP + SECOND]:
+        assert ask(text, question)["status"] == "INSUFFICIENT"
+
+
+def test_transfer_after_the_requested_action_does_not_invalidate_it(ask):
+    later = SECOND + "林越随后把银钥匙交给许芒。"
+    result = ask(FIRST + GAP + later)
+    assert [item["text"] for item in result["items"]] == [FIRST, later]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -56,12 +82,15 @@ def test_follow_recipient_across_chapters(ask, anchor):
         FIRST + "\n林越没有把银钥匙藏在船上。",
         FIRST + "\n听说林越把银钥匙藏在船上。",
         FIRST + "\n林越把银钥匙藏在哪里？",
+        FIRST + "\n林越把银钥匙藏在屋里了吗。",
         FIRST + "\n林越把银钥匙藏进了",
         FIRST + "\n林越把银钥匙交给许芒。\n许芒把银钥匙藏在船上。",
         FIRST + "\n林越把银钥匙藏在船上。\n" + SECOND,
         FIRST + "\n周岚把银钥匙交给石宁。\n" + SECOND,
         FIRST + "\n林越把银钥匙交给许芒。\n" + SECOND,
         FIRST + "\n林越随后又把银钥匙交给许芒。\n" + SECOND,
+        FIRST + "林越把银钥匙交给许芒。\n" + SECOND,
+        FIRST + "\n林越把银钥匙交给许芒。" + SECOND,
         FIRST + "\n林越把银钥匙藏在船上是假的。",
         FIRST + "\n同名的林越住在海边。\n" + SECOND,
         FIRST + "\n林越把银钥匙藏在了某处。",
