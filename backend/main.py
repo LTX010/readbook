@@ -114,8 +114,15 @@ def create_app(directory=None, model=None, samples=None):
         return JSONResponse({"code": "STORAGE_UNAVAILABLE"}, 503)
 
     def model_status():
+        if llm is None:
+            state = "disabled"
+        elif llm.ready is None:
+            state = "connecting"
+        else:
+            state = "ready" if llm.ready else "unavailable"
         return {
-            "model": bool(llm and llm.ready),
+            "model": state == "ready",
+            "model_state": state,
             "external": isinstance(llm, ExternalModel),
         }
 

@@ -3,6 +3,11 @@ import { q, click, wait, select, line } from "./dom.mjs";
 
 export async function agent() {
   assert.equal(q("h1").textContent, "迟到的信");
+  await wait(
+    () => q(".mode")?.textContent.includes("本地规则模式"),
+    "Rules enabled",
+  );
+  assert.doesNotMatch(q(".mode").textContent, /暂停|不可用/);
   await click("标记本页已读");
   await click("确认已读");
   await wait(

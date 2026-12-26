@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from fastapi import Response
 
 from backend.main import Change, create_app
 from backend.storage import Store
@@ -32,9 +33,11 @@ def offline(monkeypatch):
     monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
 
 
-def run_reader(tmp_path, scenario):
+def run_reader(tmp_path, scenario, *, app=None):
     server = uvicorn.Server(
-        uvicorn.Config(create_app(tmp_path, samples=True), log_level="error", access_log=False)
+        uvicorn.Config(
+            app or create_app(tmp_path, samples=True), log_level="error", access_log=False
+        )
     )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -131,3 +134,41 @@ def test_card_answer_and_relation_sources(two_books):
 )
 def test_assistant_delayed_responses(two_books, scenario):
     run_reader(two_books, scenario)
+
+
+@pytest.mark.parametrize("scenario", ["recovery", "requeue"])
+def test_assistant_degradation_and_recovery(tmp_path, scenario):
+    class LocalStub:
+        ready = None
+        front = 0
+        attempts = 0
+
+        async def probe(self):
+            pass
+
+        async def plan(self, data):
+            raise TimeoutError
+
+        async def extract(self, text, a, b):
+            self.attempts += 1
+            if self.attempts <= 2:
+                raise ValueError("invalid response")
+            return []
+
+        async def close(self):
+            pass
+
+    seed_story(tmp_path, read=True)
+    model = LocalStub()
+    app = create_app(tmp_path, model=model, samples=False)
+
+    # The test drives the model from the browser without external services.
+    @app.middleware("http")
+    async def change_availability(request, call_next):
+        if request.url.path == "/fixture/available":
+            model.ready = (await request.json())["ready"]
+            return Response(status_code=204)
+        return await call_next(request)
+
+    run_reader(tmp_path, scenario, app=app)
+    assert model.attempts == 3

@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .rules import valid_relation
 from .text import sentences
 
+PROBE_INTERVAL = 10
+
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -98,7 +100,8 @@ class Model:
             raise ValueError("SGLANG_BASE_URL must point to loopback")
         self.client = httpx.AsyncClient(base_url=base + "/", trust_env=False, timeout=12)
         self.name = os.getenv("MODEL_NAME", "")
-        self.ready = False
+        # None until the first probe completes. Both None and False use local lookup.
+        self.ready: bool | None = None
         self.front = 0
         self.slots = asyncio.Semaphore(2)
 
@@ -133,7 +136,14 @@ class Model:
                 "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
             },
         }
-        response = await self.client.post("chat/completions", json=body)
+        try:
+            response = await self.client.post("chat/completions", json=body)
+        except httpx.TransportError:
+            # Stop starting new requests until the monitor sees the service again.
+            self.ready = False
+            raise
+        if response.is_server_error:
+            self.ready = False
         output = response.raise_for_status().json()["choices"][0]["message"]["content"]
         return schema.model_validate_json(output)
 
@@ -177,4 +187,4 @@ async def extract(model, text, start, end):
 async def monitor(model):
     while True:
         await model.probe()
-        await asyncio.sleep(10)
+        await asyncio.sleep(PROBE_INTERVAL)

@@ -13,17 +13,8 @@ import {
   MessageCircleQuestion,
   LoaderCircle,
 } from "lucide-react";
-import {
-  api,
-  Answer,
-  Mentions,
-  Analysis,
-  Quote,
-  Span,
-  Relation,
-  Page,
-  ApiError,
-} from "./api";
+import { api, Answer, Mentions, Quote, Span, Relation, Page } from "./api";
+import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
 import { BookDrawing } from "./Illustrations";
 
 type Props = {
@@ -75,12 +66,6 @@ function ToolTrace({ answer }: { answer: Answer }) {
       <summary>
         {mode} · {steps.length} 次查找
       </summary>
-      {answer.fallback && (
-        <div>
-          {answer.fallback === "timeout" ? "模型超时" : "模型未能完成查找"}
-          ，已重新用本地规则检索。
-        </div>
-      )}
       {steps.length > 0 ? (
         <ol>
           {steps.map((step, index) => {
@@ -119,7 +104,8 @@ export function Assistant({
   const [matches, setMatches] = useState<Mentions>();
   const [relations, setRelations] = useState<Relation[]>([]);
   const [answer, setAnswer] = useState<Answer>();
-  const [analysis, setAnalysis] = useState<Analysis>();
+  const status = useAnalysis(key, revision, fail);
+  const { analysis } = status;
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const request = useRef(0);
@@ -137,24 +123,6 @@ export function Assistant({
       selection: selected,
       ...body,
     });
-  useEffect(() => {
-    let current = true;
-    const poll = () =>
-      api<Analysis>(key + "/analysis?revision=" + revision)
-        .then((d) => {
-          if (current) setAnalysis(d);
-        })
-        .catch((e) => {
-          if (current && e instanceof ApiError) fail(e);
-        });
-    poll();
-    const timer = setInterval(poll, 3500);
-    return () => {
-      current = false;
-      clearInterval(timer);
-    };
-  }, [book.id, revision]);
-
   useEffect(() => {
     const id = ++request.current;
     search.current++;
@@ -200,7 +168,7 @@ export function Assistant({
     return () => {
       current = false;
     };
-  }, [tab, selected, analysis?.done]);
+  }, [tab, selected, status.analysis?.done]);
 
   async function find(e: FormEvent) {
     e.preventDefault();
@@ -228,7 +196,10 @@ export function Assistant({
     setAnswer(undefined);
     try {
       const result = await call<Answer>("ask", { question });
-      if (request.current === id) setAnswer(result);
+      if (request.current === id) {
+        setAnswer(result);
+        if (result.fallback) void status.refresh();
+      }
     } catch (e) {
       if (request.current === id) fail(e);
     } finally {
@@ -269,7 +240,6 @@ export function Assistant({
       (q) =>
         q.start !== matches.first.start && q.start !== matches.previous?.start,
     ) ?? [];
-  const pending = analysis && analysis.done + analysis.failed < analysis.total;
   return (
     <aside className="assistant">
       <div className="asideTitle">
@@ -447,6 +417,16 @@ export function Assistant({
                 </form>
                 {answer && (
                   <>
+                    {answer.fallback && (
+                      <p className="notice fallback" role="status">
+                        {answer.fallback === "timeout"
+                          ? "模型响应超时"
+                          : answer.fallback === "unavailable"
+                            ? "模型暂不可用"
+                            : "模型结果未通过校验"}
+                        ，本次已改用本地规则检索。
+                      </p>
+                    )}
                     <ToolTrace answer={answer} />
                     {answer.items.length === 0 && (
                       <p className="notice">在已读内容中未找到足够依据。</p>
@@ -483,11 +463,7 @@ export function Assistant({
             {tab === 2 && (
               <>
                 {!relations.length && (
-                  <p className="notice">
-                    {pending
-                      ? "正在分析相关片段…"
-                      : "当前未找到有明确原文依据的关系。"}
-                  </p>
+                  <p className="notice">{relationNotice(status)}</p>
                 )}
                 {relations.map((edge, i) => (
                   <button
@@ -520,34 +496,7 @@ export function Assistant({
           </>
         )}
       </div>
-      <div className="mode">
-        <i />
-        {!analysis
-          ? "正在确认提问模式"
-          : analysis.external
-            ? "外部模型"
-            : analysis.model
-              ? "本机模型"
-              : "本地规则模式"}
-        <span>
-          {pending
-            ? "正在整理已读片段"
-            : analysis?.failed
-              ? "部分片段未处理"
-              : analysis?.total
-                ? "已读片段已整理"
-                : "原文可用"}
-        </span>
-        {!!analysis?.failed && (
-          <button
-            onClick={() =>
-              api(key + "/analysis/retry", "POST", { revision }).catch(fail)
-            }
-          >
-            重试
-          </button>
-        )}
-      </div>
+      <AnalysisStatus {...status} />
     </aside>
   );
 }

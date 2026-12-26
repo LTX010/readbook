@@ -44,6 +44,7 @@ export type Relation = Span & {
 export type Analysis = {
   model: boolean;
   external: boolean;
+  model_state: "disabled" | "connecting" | "ready" | "unavailable";
   done: number;
   total: number;
   failed: number;
@@ -71,7 +72,7 @@ export async function api<T>(
   path: string,
   method = "GET",
   data?: unknown,
-  options?: Pick<RequestInit, "keepalive">,
+  options?: Pick<RequestInit, "keepalive" | "signal">,
 ): Promise<T> {
   const form = data instanceof FormData;
   const response = await fetch("/api/books" + path, {

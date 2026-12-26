@@ -356,7 +356,7 @@ mark {
 .asideTitle,
 .bounds,
 .find,
-.mode,
+.modeRow,
 .meta,
 .question,
 .edge,
@@ -497,10 +497,14 @@ mark {
 }
 .mode {
   border-top: 1px solid var(--line);
-  padding: 16px 0;
-  color: var(--muted);
+  padding: 12px 0;
+  color: #536863;
   font-size: 12px;
-  gap: 8px;
+  line-height: 1.6;
+}
+.modeRow {
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 .mode i {
   width: 7px;
@@ -508,11 +512,31 @@ mark {
   border-radius: 50%;
   background: #5b9f7d;
 }
-.mode span {
+.mode strong {
+  font-weight: 500;
+}
+.mode span,
+.mode button {
   margin-left: auto;
+}
+.mode p,
+.mode .failed {
+  margin-top: 5px;
+}
+.mode[data-state="unavailable"] i,
+.mode[data-state="connecting"] i {
+  background: #b2772d;
+}
+.mode .failed,
+.notice.fallback {
+  color: #8a501e;
 }
 .mode button {
   color: var(--green);
+  font-weight: 600;
+  padding: 3px 8px;
+  background: var(--pale);
+  border-radius: 5px;
 }
 .term {
   font: 600 20px var(--serif);
