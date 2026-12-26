@@ -28,6 +28,8 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 ## Agent 运行方式
 
 - [运行器](backend/agent.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。其他问题可进入模型规划循环。
+- [本地证据筛选](backend/evidence.py) 用于离线普通问答和模型失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
+- [时间对照](backend/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
 - [多步查找](backend/planning.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/rules.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
 - [后台任务](backend/jobs.py) 按已读块处理，回退后按原文范围和使用过的最远输入位置过滤。[存储](backend/storage.py) 负责进度版本、队列恢复与删除联动。
@@ -69,12 +71,30 @@ uv run --frozen python -m pytest -q
 uv run --frozen ruff check backend tests scripts
 uv run --frozen python scripts/bench.py
 uv run --frozen python scripts/eval_semantic.py
+uv run --frozen python scripts/eval_semantic.py --suite v2
 ```
 
-[45 题语义评测](eval/semantic/README.md)默认使用本地规则，逐题结果写入 `.cache/semantic-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
+默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
 [《斗破苍穹》长篇独立评测](eval/doupo/README.md)使用本地小说文件，包含 50 组证据出现前后的配对问题和 32 次跨章回查，分别统计误答、错误拒答和引文命中情况。
 
-测试使用临时数据目录。安装前端依赖并构建后，pytest 还会用 jsdom 驱动编译后的 React 组件和临时 HTTP 服务。长文测试生成 500 万字文本，测存储、首屏数据与检索，不包含真实浏览器渲染和模型时间。
+### 前端回归测试
+
+[前端测试](frontend/tests/)使用 jsdom 驱动编译后的 React 页面，由 `tests/test_ui.py` 启动临时 HTTP 服务和数据库。修改前端后先重新构建。缺少 Node.js、jsdom 或构建产物时，pytest 会跳过相关用例并显示原因。
+
+```sh
+npm run build --prefix frontend
+uv run --frozen python -m pytest -q -rs tests/test_ui.py
+```
+
+### 长文性能测试
+
+`scripts/bench.py` 测量后端存储和检索。要测试真实页面，构建前端后使用已安装的 Chrome 运行以下命令。
+
+```sh
+uv run --frozen --with playwright==1.56.0 python scripts/bench_long_text.py
+```
+
+脚本在临时目录生成 500 万字符的 TXT，执行 3 次独立导入和 100 次查询，检查重启恢复、删除及迟到任务写回。结果仅保存在本地 `.cache/bench_long_text.json`。
 
 [产品需求](docs/PRD.md) · [技术设计](docs/TECH_DESIGN.md) · [MVP 计划](docs/MVP_PLAN.md)

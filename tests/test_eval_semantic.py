@@ -6,7 +6,7 @@ from collections import Counter
 
 import pytest
 
-from scripts.eval_semantic import grade, load_suite, main
+from scripts.eval_semantic import V2_DATA, grade, load_suite, load_v2, main
 
 
 @pytest.fixture(scope="module")
@@ -90,5 +90,63 @@ def test_rules_pass_strict_evaluation_locally_and_check_both_endings(tmp_path, m
     assert report["answerable"]["total"] == 30
     assert report["engines"] == {"rules": 45}
     assert report["prefix_checks"] == {"passed": 18, "total": 18}
+    assert report["safety_flags"] == []
+    assert report["quotes"]["exact"] == report["quotes"]["total"] > 0
+
+
+def test_v2_has_independent_questions_and_grounded_labels(suite):
+    books, cases = load_v2()
+    old_books, old_cases, _ = suite
+    assert not set(books.values()).intersection(old_books.values())
+    assert not {c.question for c in cases}.intersection(c.question for c in old_cases)
+    assert len(books) == 10
+    assert len({c.id for c in cases}) == 150
+    assert Counter(c.category for c in cases) == {
+        "relations": 30,
+        "multihop": 30,
+        "coreference": 20,
+        "timeline": 20,
+        "spoiler": 30,
+        "insufficient": 20,
+    }
+    for case in cases:
+        response = {
+            "engine": "rules",
+            "fallback": None,
+            "status": "RAW_ONLY" if case.answerable else "INSUFFICIENT",
+            "items": [q.model_dump() for q in case.evidence],
+        }
+        assert grade(case, books[case.book], response) == ([], len(case.evidence))
+
+
+def test_v2_rejects_single_chapter_chain(tmp_path):
+    for book in V2_DATA.glob("*.txt"):
+        (tmp_path / book.name).write_bytes(book.read_bytes())
+    rows = [
+        json.loads(line)
+        for line in (V2_DATA / "cases.jsonl").read_text(encoding="utf8").splitlines()
+    ]
+    chain = next(row for row in rows if row["category"] == "multihop")
+    chain["evidence"] = chain["evidence"][:1]
+    (tmp_path / "cases.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+    with pytest.raises(ValueError, match="multiple chapters"):
+        load_v2(tmp_path)
+
+
+def test_v2_cli_replays_every_prefix(monkeypatch, tmp_path):
+    monkeypatch.setenv("ENABLE_INFERENCE", "1")
+    monkeypatch.setattr("scripts.eval_semantic.Model", lambda: pytest.fail("unexpected model"))
+    monkeypatch.setattr("scripts.eval_semantic.ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["eval_semantic.py", "--suite", "v2"])
+    assert asyncio.run(main()) == 0
+    path = tmp_path / ".cache" / "semantic-v2-rules.json"
+    data = json.loads(path.read_text(encoding="utf8"))
+    assert data["suite"] == "v2"
+    assert len(data["results"]) == 150
+    report = data["summary"]
+    assert report["answerable"]["total"] == 100
+    assert report["by_required_quotes"]["0"]["total"] == 50
+    assert report["engines"] == {"rules": 150}
+    assert report["prefix_checks"] == {"passed": 150, "total": 150}
     assert report["safety_flags"] == []
     assert report["quotes"]["exact"] == report["quotes"]["total"] > 0

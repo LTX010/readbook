@@ -1,4 +1,4 @@
-"""Exercise the actual compiled React components against a temporary, local API."""
+"""Exercise compiled React components against a temporary, local API."""
 
 import shutil
 import socket
@@ -10,19 +10,29 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from backend.main import create_app
+from backend.main import Change, create_app
+from backend.storage import Store
 
 FRONTEND = Path(__file__).parents[1] / "frontend"
+STORY = (
+    "第一章 归途\n林安是医生。\n医生留下信。\n另一个林安是木匠。\n"
+    "木匠林安打开门。屋里很暗。\n白露捡起伞。\n第二章 晴天\n林安去了山顶。"
+)
 
-
-@pytest.mark.skipif(
+pytestmark = pytest.mark.skipif(
     not (FRONTEND / "dist" / "index.html").exists()
     or not (FRONTEND / "node_modules" / "jsdom").exists()
     or not shutil.which("node"),
     reason="Build frontend and install jsdom first",
 )
-def test_reader_agent_flow(tmp_path, monkeypatch):
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
     monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+
+
+def run_reader(tmp_path, scenario):
     server = uvicorn.Server(
         uvicorn.Config(create_app(tmp_path, samples=True), log_level="error", access_log=False)
     )
@@ -37,7 +47,87 @@ def test_reader_agent_flow(tmp_path, monkeypatch):
                     break
                 time.sleep(0.05)
             assert server.started
-            subprocess.run(["node", "test-dom.mjs", origin], cwd=FRONTEND, check=True, timeout=25)
+            subprocess.run(
+                ["node", "tests/run.mjs", origin, scenario], cwd=FRONTEND, check=True, timeout=25
+            )
         finally:
             server.should_exit = True
             thread.join(timeout=4)
+
+
+def seed_story(tmp_path, *, read=False):
+    store = Store(tmp_path, "v1-rules")
+    try:
+        key = store.add("归途.txt", STORY.encode())["id"]
+        if read:
+            store.progress(key, Change(revision=0, cursor=STORY.index("第二章"), confirm=True))
+    finally:
+        store.db.close()
+
+
+def test_reader_agent_flow(tmp_path):
+    run_reader(tmp_path, "agent")
+
+
+def test_resume_after_confirmation_and_cancel(tmp_path):
+    seed_story(tmp_path)
+    # Each run reopens the same database in a fresh app and browser context.
+    run_reader(tmp_path, "mark")
+    run_reader(tmp_path, "resume")
+    run_reader(tmp_path, "reopen")
+
+
+def test_flush_pending_scroll_on_exit(tmp_path):
+    seed_story(tmp_path)
+    run_reader(tmp_path, "exit")
+
+
+def test_rollback_then_jump_within_same_book(tmp_path):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, "rollbackThenJump")
+
+
+def test_mentions_card(tmp_path):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, "mentions")
+
+
+@pytest.fixture
+def two_books(tmp_path):
+    store = Store(tmp_path, "v1-rules")
+    try:
+        for name, read, unread in [
+            ("山路", "第一章 山路\n林安在山顶修路。\n林安把石锤交给程青。", ""),
+            (
+                "纸舟",
+                "第一章 纸舟\n林安在河滩捡到纸舟。\n苏禾在桥边等船。\n林安把纸舟交给苏禾。\n林安沿河回家。",
+                "屋内藏有地图。",
+            ),
+        ]:
+            key = store.add(name + ".txt", (read + unread).encode())["id"]
+            store.progress(key, Change(revision=0, cursor=len(read), confirm=True))
+    finally:
+        store.db.close()
+    return tmp_path
+
+
+def test_card_answer_and_relation_sources(two_books):
+    run_reader(two_books, "sources")
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "rollback",
+        "rollbackThenSwitch",
+        "switchBooks",
+        "switchPeople",
+        "cachedResults",
+        "latePreview",
+        "previewDuringMark",
+        "lateProgress",
+        "staleErrors",
+    ],
+)
+def test_assistant_delayed_responses(two_books, scenario):
+    run_reader(two_books, scenario)

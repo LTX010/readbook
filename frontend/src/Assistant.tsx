@@ -216,7 +216,7 @@ export function Assistant({
       if (data.selection) setAnchor(data.selection);
       else setMissing(true);
     } catch (e) {
-      fail(e);
+      if (search.current === id) fail(e);
     }
   }
 
@@ -244,7 +244,7 @@ export function Assistant({
       if (request.current === id)
         setMatches({ ...r, hits: matches.hits.concat(r.hits) });
     } catch (e) {
-      fail(e);
+      if (request.current === id) fail(e);
     } finally {
       if (request.current === id) setLoading(false);
     }

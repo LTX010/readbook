@@ -9,7 +9,8 @@ import logging
 
 import httpx
 
-from .evidence import comparison, lookup_comparison, needs_explanation, select_evidence
+from .comparison import comparison, lookup_comparison
+from .evidence import needs_explanation, select_evidence
 from .inference import Action, Answer
 from .planning import Rejected, Session, Span, needs_planning, route, trace_relations
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
