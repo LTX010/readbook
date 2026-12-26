@@ -199,7 +199,14 @@ export async function collapseAssistant() {
 }
 
 export async function chapterDirectory() {
-  await click("目录");
+  assert.equal(q(".readerBar button").textContent, "目录");
+  assert.doesNotMatch(q(".top").textContent, /目录/);
+  assert.equal(q(".pageNav").previousElementSibling.textContent, "0% 已读");
+  assert.deepEqual(
+    [...document.querySelectorAll(".pageNav button")].map((b) => b.textContent),
+    ["上一页", "目录", "下一页"],
+  );
+  q(".pageNav button:nth-child(2)").click();
   await wait(() => q(".toc button"), "Contents loaded");
   assert.equal(q(".toc [aria-current] .chapterName").textContent, "归途");
   fill(".jump input", "不存在");
@@ -214,7 +221,7 @@ export async function chapterDirectory() {
   await click("跳转");
   await wait(() => q("h1").textContent === "晴天", "Go to chapter");
   assert(q(".bounds").textContent.includes("暂无已读记录"));
-  await click("目录");
+  q(".readerBar button").click();
   await wait(() => q(".toc [aria-current]"), "Reopen contents");
   assert.equal(q(".toc [aria-current] .chapterName").textContent, "晴天");
   fill(".jump input", "第 1 章");

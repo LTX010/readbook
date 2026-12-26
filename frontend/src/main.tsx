@@ -468,6 +468,16 @@ function App() {
     cumulative = end + 1;
     return { text, start, end, i };
   });
+  const contentsButton = (
+    <button
+      className="navBtn"
+      aria-haspopup="dialog"
+      onClick={() => setModal("contents")}
+    >
+      <List size={18} />
+      目录
+    </button>
+  );
   const homeImport = (
     <button
       className="primary"
@@ -519,10 +529,6 @@ function App() {
             <>
               <ChevronRight className="crumb" size={14} />
               <span className="bookName">{title(book)}</span>
-              <button className="navBtn" onClick={() => setModal("contents")}>
-                <List size={18} />
-                目录
-              </button>
             </>
           )}
           <div className="space" />
@@ -563,6 +569,7 @@ function App() {
         <main className={"shell layout" + (collapsed ? " solo" : "")}>
           <div className="reader">
             <div className="readerBar">
+              {contentsButton}
               <span className="count">
                 第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
               </span>
@@ -644,6 +651,7 @@ function App() {
                   );
                 })}
               </div>
+              <div className="pageProgress">{progress(book)}% 已读</div>
               <div className="pageNav">
                 <button
                   disabled={!page.start}
@@ -652,7 +660,7 @@ function App() {
                   <ChevronLeft size={17} />
                   上一页
                 </button>
-                <span>{progress(book)}% 已读</span>
+                {contentsButton}
                 <button
                   disabled={page.end === book.n_chars}
                   onClick={() => {
