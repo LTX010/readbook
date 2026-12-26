@@ -201,6 +201,17 @@ def support(term, question):
             checks.append(lambda text: event[1] in text)
     if REASON.search(question):
         checks.append(CAUSE.search)
+        # A collective name is an anchor, not the event being explained.
+        # Later actions by the same group can have unrelated causes.
+        naming = re.search(r"(?:合称|统称)(?:为|作)([\w·]{2,16})[？?]?$", question)
+        if naming:
+            name = r"(?:合称|统称|称)(?:之)?(?:为|作)[“「]?" + re.escape(naming[1])
+            checks.append(
+                re.compile(
+                    rf"(?:因此|所以|因而|故而|于是)[^，。！？]{{0,10}}{name}"
+                    rf"|{name}[”」]?[，,]?(?:是因为|是由于|源于)"
+                ).search
+            )
         for action in (VERBS["HELP"], VERBS["GIVE"], "写|撰写", "离开|离去|离城"):
             if re.search(action, question):
                 checks.append(re.compile(action).search)
@@ -359,6 +370,8 @@ ACTION = re.compile(rf"({VERBS['GIVE']}|{VERBS['HELP']}|捡起|捡到|留下|打
 
 def plot_candidates(prefix, question, limit, budget):
     """Find complete quotes in the visible prefix without assuming a selected name."""
+    if limit <= 0 or budget <= 0:
+        return []
     parts = ACTION.sub(r" \1 ", question)
     actions = set(ACTION.findall(question))
     required = set(actions)
@@ -373,29 +386,22 @@ def plot_candidates(prefix, question, limit, budget):
     if not clues:
         return []
 
-    # Bound full-prefix lookups even for a 200-character question. Sample both
-    # ends so an early event is not displaced by recent mentions of a name.
+    # Bound distinct index lookups, not the depth of the posting lists.
     words = list(dict.fromkeys(clues))
     if len(words) > 12:
         words = [words[i * (len(words) - 1) // 11] for i in range(12)]
-    positions = set()
     text = prefix.text
-    for word in words:
-        start, end = 0, len(text)
-        for _ in range(6):
-            left = text.find(word, start, end)
-            if left < 0:
-                break
-            right = text.rfind(word, left, end)
-            positions.update((left, right))
-            start, end = left + len(word), right
-    spans = {(a, b) for pos in positions for a, b in prefix.nearby(pos) if a <= pos < b}
     checks, _ = support("", question)
-    ranked = []
-    for a, b in spans:
+    result = []
+    seen = set()
+    best = 0
+    remaining = budget
+    for a, b in prefix.matching_passages(words, required):
+        if b - a > budget:
+            continue
         quote = text[a:b]
         hits = {word for word in words if word in quote}
-        if not hits - actions or len(hits) * 2 < len(words):
+        if not hits - actions or len(hits) * 2 < len(words) or len(hits) < best:
             continue
         if not any(
             all(word in line for word in required)
@@ -404,15 +410,16 @@ def plot_candidates(prefix, question, limit, budget):
             for line in statements(quote)
         ):
             continue
-        ranked.append((len(hits), a, b))
-    result = []
-    seen = set()
-    ranked.sort(reverse=True)
-    for score, a, b in ranked:
-        if score < ranked[0][0] or len(result) >= limit:
-            break
-        if b - a <= budget and text[a:b] not in seen:
+        # The index streams newest first. A better overlap supersedes all
+        # previous ties, including their character cost.
+        if len(hits) > best:
+            best, remaining = len(hits), budget
+            result.clear()
+            seen.clear()
+        if b - a <= remaining and quote not in seen and len(result) < limit:
             result.append((a, b))
-            seen.add(text[a:b])
-            budget -= b - a
+            seen.add(quote)
+            remaining -= b - a
+        if best == len(words) and (len(result) == limit or not remaining):
+            break
     return result

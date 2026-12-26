@@ -4,7 +4,7 @@ import math
 import re
 from array import array
 from bisect import bisect_left, bisect_right
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from heapq import nsmallest
 
@@ -126,6 +126,22 @@ class BM25Index:
                 scores[doc] = scores.get(doc, 0.0) + idf * tf * (K1 + 1) / (tf + norm)
         return scores
 
+    def matching(self, text, words, required):
+        """Enumerate candidate passages, never combining hits from different documents."""
+        # A required clue is a lossless filter. Intersect short lists before
+        # testing other terms, then leave the sentence/role tests to the caller.
+        must = [self.postings(text, word) for word in words if word in required]
+        if must:
+            must.sort(key=len)
+            docs = (doc for doc in reversed(must[0]) if all(doc in hits for hits in must[1:]))
+        else:
+            counts = Counter()
+            for word in words:
+                counts.update(self.postings(text, word).keys())
+            docs = (doc for doc in sorted(counts, reverse=True) if counts[doc] * 2 >= len(words))
+        for doc in docs:
+            yield self.starts[doc], self.ends[doc]
+
     def rank(self, text, term, question, position, limit, cues):
         anchors = self.scores(text, [term])
         if not anchors:
@@ -185,7 +201,41 @@ class BM25Index:
             ranked.insert(limit - 1, hits[0])
         if limit >= 2 and QUANTITY.search(question):
             self._pair_number_reply(text, ranked, anchors, limit)
+        if limit > 1 and len(tokens) > 1:
+            self._fill_records(text, tokens, topical, ranked, anchors, limit)
         return [(self.starts[i], self.ends[i]) for i in ranked]
+
+    def _fill_records(self, text, tokens, topical, ranked, anchors, limit):
+        # Only replace neighbours with no query support. Keep anchors, local
+        # dialogue and previously ranked records in their original order.
+        protected = [
+            i
+            for i in ranked[:limit]
+            if i in anchors
+            or i in topical
+            or NUMBER_REPLY.fullmatch(text[self.starts[i] : self.ends[i]])
+        ]
+        if len(protected) == limit:
+            return
+        covered = set()
+        for doc in protected:
+            line = text[self.starts[doc] : self.ends[doc]]
+            covered.update(t for t in tokens if t in line)
+        extra = []
+        for doc in nsmallest(2 * limit, topical, key=lambda i: (-topical[i], i)):
+            if doc in ranked[:limit]:
+                continue
+            line = text[self.starts[doc] : self.ends[doc]]
+            words = {t for t in tokens if t in line}
+            if len(words) >= 2 and words - covered:
+                extra.append(doc)
+                covered.update(words)
+                if len(protected) + len(extra) == limit:
+                    break
+        if extra:
+            ranked[:] = (
+                protected + extra + [i for i in ranked if i not in protected and i not in extra]
+            )
 
     def _coverage(self, text, tokens, doc):
         passage = text[self.starts[doc] : self.ends[doc]]
