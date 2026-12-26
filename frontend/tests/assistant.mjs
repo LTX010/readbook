@@ -325,3 +325,32 @@ export async function lateLookupAnswer() {
   assert.match(q(".excerpt").textContent, /林安在河滩捡到纸舟/);
   assert.doesNotMatch(q(".results").textContent, /苏禾/);
 }
+
+export async function externalQuestions() {
+  await wait(
+    () => q(".mode").textContent.includes("外部模型"),
+    "External mode",
+  );
+  for (const [tab, query, expected] of [
+    ["原文", "谁捡起了伞？", "白露捡起伞"],
+    ["关系", "谁留下了信？", "医生留下信"],
+    ["问前文", "谁捡起了伞？", "白露捡起伞"],
+  ]) {
+    await click(tab);
+    const form = tab === "问前文" ? ".question" : ".find";
+    await wait(() => q(form), tab);
+    assert.match(q(".assistant").textContent, /已启用外部模型.*模型服务商/);
+    fill(form + " input", query);
+    q(form + (form === ".question" ? " button" : " .findGo")).click();
+    await wait(
+      () => q(".excerpt")?.textContent.includes(expected),
+      "Model answer",
+    );
+    assert.match(q(".toolTrace").textContent, /模型检索/);
+  }
+  await click("原文");
+  await wait(() => q(".find input"), "Lookup");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(() => q(".term")?.textContent === "林安", "Local name lookup");
+}

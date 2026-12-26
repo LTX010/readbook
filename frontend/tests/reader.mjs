@@ -99,11 +99,11 @@ export async function directQuestion() {
   await click("问前文");
   await wait(() => q(".question input"), "Ask without selecting");
   assert(!q(".term") && !q(".find"));
-  const ask = (question) => {
+  const ask = async (question) => {
     fill(".question input", question);
-    q(".question button").click();
+    (await wait(() => q(".question button:enabled"), "Question ready")).click();
   };
-  ask("之前谁捡起了伞？");
+  await ask("之前谁捡起了伞？");
   const quote = await wait(() => q(".excerpt"), "Direct answer");
   assert.match(quote.textContent, /白露捡起伞。/);
   assert.match(q(".toolTrace ol").textContent, /从问题/);
@@ -112,7 +112,7 @@ export async function directQuestion() {
   assert.doesNotMatch(q("dialog").textContent, /山顶/);
   q("dialog button").click();
   await wait(() => !q("dialog"), "Close source");
-  ask("谁去了山顶？");
+  await ask("谁去了山顶？");
   await wait(
     () => q(".results").textContent.includes("未找到足够依据"),
     "Unread",

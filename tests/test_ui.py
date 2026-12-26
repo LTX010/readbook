@@ -11,6 +11,7 @@ import pytest
 import uvicorn
 from fastapi import Response
 
+from backend.external import ExternalModel
 from backend.main import Change, create_app
 from backend.storage import Store
 
@@ -198,3 +199,27 @@ def test_assistant_interactions(tmp_path, scenario):
 def test_contents_search_and_jump(tmp_path):
     seed_story(tmp_path)
     run_reader(tmp_path, "chapterDirectory")
+
+
+def test_external_mode_in_all_question_fields(tmp_path):
+    class ExternalStub(ExternalModel):
+        def __init__(self):
+            self.ready = True
+            self.questions = []
+
+        async def plan(self, data):
+            pytest.fail("Direct questions must skip planning")
+
+        async def choose(self, data):
+            self.questions.append(data["question"])
+            assert data["anchor"] == ""
+            assert all("山顶" not in quote for quote in data["evidence"].values())
+            return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+
+        async def close(self):
+            pass
+
+    seed_story(tmp_path, read=True)
+    model = ExternalStub()
+    run_reader(tmp_path, "externalQuestions", app=create_app(tmp_path, model=model, samples=False))
+    assert model.questions == ["谁捡起了伞？", "谁留下了信？", "谁捡起了伞？"]

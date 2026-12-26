@@ -245,15 +245,11 @@ export function Assistant({
   }
 
   async function lookup(asQuestion: boolean) {
-    if (!term || askingLookup) return;
+    if (!term || askingLookup || (asQuestion && !canAsk)) return;
     const id = ++search.current;
     setMissing(false);
     try {
       if (asQuestion) {
-        if (!book.cursor) {
-          setMissing(true);
-          return;
-        }
         setAskingLookup(true);
         setLookupAnswer(undefined);
         // The shared lookup field replaces a previous name, even if its card is open.
@@ -454,7 +450,10 @@ export function Assistant({
                 <X size={16} />
               </button>
             )}
-            <button className="findGo" disabled={!term || askingLookup}>
+            <button
+              className="findGo"
+              disabled={!term || askingLookup || (questionMode && !canAsk)}
+            >
               {askingLookup ? "检索中" : questionMode ? "提问" : "查找"}
             </button>
           </form>
@@ -463,7 +462,11 @@ export function Assistant({
               {book.cursor ? (
                 <>
                   已读部分未找到这个写法。
-                  <button className="askInstead" onClick={() => lookup(true)}>
+                  <button
+                    className="askInstead"
+                    disabled={!canAsk}
+                    onClick={() => lookup(true)}
+                  >
                     按问题检索
                   </button>
                 </>
@@ -498,7 +501,11 @@ export function Assistant({
             {selected && (
               <div className="suggest">
                 {suggestions.map((q) => (
-                  <button key={q} disabled={!canAsk || busy} onClick={() => ask(q)}>
+                  <button
+                    key={q}
+                    disabled={!canAsk || busy}
+                    onClick={() => ask(q)}
+                  >
                     {q}
                   </button>
                 ))}
