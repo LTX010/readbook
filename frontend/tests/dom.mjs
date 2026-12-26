@@ -41,6 +41,8 @@ window.HTMLDialogElement.prototype.showModal = function () {
 };
 window.HTMLElement.prototype.showPopover = () => {};
 window.scrollTo = () => {};
+window.scrollBy = () => {};
+window.Range.prototype.getBoundingClientRect = () => ({ top: 88 });
 const wait = async (fn, name) => {
   for (let i = 0; i < 150; i++) {
     const result = await fn();

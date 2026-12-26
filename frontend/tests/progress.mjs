@@ -59,7 +59,7 @@ export async function resume() {
 export async function reopen() {
   assert.equal(q("h1").textContent, "晴天");
   assert.match(q(".bounds").textContent, /第 1 章.*第 6 段/);
-  await click("上一页");
+  await click("上一章");
   await wait(() => q("h1").textContent === "归途", "Previous page");
   await click("重置");
   await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Reset");
@@ -125,7 +125,7 @@ export async function skipAhead() {
   const clock = readingClock();
   clock.atEnd();
   clock.advance(1500);
-  await click("下一页");
+  await click("下一章");
   await wait(() => q("h1").textContent === "晴天", "Next chapter");
   clock.atEnd();
   clock.advance(10000);
@@ -137,7 +137,7 @@ export async function skipAhead() {
   );
   clock.atEnd(false);
   clock.advance(2000, false);
-  await click("下一页");
+  await click("下一章");
   await wait(() => q("h1").textContent === "晴天", "Sequential read");
   const saved = await book();
   assert.equal(saved.cursor, saved.view_offset);
@@ -150,7 +150,7 @@ export async function skipAhead() {
   );
   const finished = await book();
   assert.equal(finished.cursor, finished.n_chars);
-  await click("上一页");
+  await click("上一章");
   await wait(() => q("h1").textContent === "归途", "Revisit");
   clock.atEnd();
   clock.advance(10000);
@@ -162,10 +162,10 @@ export async function longChapter() {
   clock.atEnd();
   clock.advance(6000);
   assert.equal((await book()).cursor, 0);
-  await click("下一页");
-  await wait(() => q(".prose").textContent.includes("终点"), "Final page");
-  await lastProgress.response;
-  clock.atEnd();
+  assert(q(".prose").textContent.includes("终点"));
+  assert.equal(q(".prose p").textContent.length, 4992);
+  assert.doesNotMatch(q(".prose").textContent, /到达|归家/);
+  assert.equal(q(".pageNav button:last-child").textContent, "下一章");
   clock.advance(3999);
   assert.equal((await book()).cursor, 0);
   clock.advance(1);

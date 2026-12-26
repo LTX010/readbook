@@ -38,7 +38,7 @@ export async function agent() {
     "Rollback",
   );
   assert(!q(".term") && !q(".edge"));
-  await click("下一页");
+  await click("下一章");
   await wait(() => q("h1")?.textContent === "燕子的左翼", "Chapter 2");
   await click("书架");
   await wait(() => q(".shelfItem"), "Shelf");

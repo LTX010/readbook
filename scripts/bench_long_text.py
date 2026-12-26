@@ -172,11 +172,9 @@ async def import_txt(page, source, store):
 async def exercise(page, store, key, text):
     await finish_chapter(page, 1)
     await jump(page, 1000)
-    first_half = await page.locator(".prose p").first.text_content()
-    await click(page, "下一页")
-    await expect(page.locator(".prose p").first).to_have_text("海" * 1198 + "。")
-    second_half = await page.locator(".prose p").first.text_content()
-    assert first_half + second_half == text.split("第1000章 航程1000\n")[1].split("\n", 1)[0]
+    whole = text.split("第1000章 航程1000\n")[1].split("\n", 1)[0]
+    await expect(page.locator(".prose p")).to_have_text(whole)
+    await expect(page.locator(".pageNav button").last).to_have_text("下一章")
     await jump(page, 2000)
     await expect(page.locator(".prose p").last).to_have_text(ENDING)
     await find(page, "守灯人", missing=True)

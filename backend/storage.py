@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import time
+from bisect import bisect_right
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,8 +34,9 @@ CREATE TABLE IF NOT EXISTS facts(
 CREATE INDEX IF NOT EXISTS left_term ON facts(book_id,subject,max_input_end);
 CREATE INDEX IF NOT EXISTS right_term ON facts(book_id,object,max_input_end);
 """
-META = """SELECT id, filename, n_chars, cover, touched, cursor, view_offset, revision,
-          json_array_length(starts) AS chapter_count FROM books"""
+BOOK_FIELDS = """id, filename, n_chars, cover, touched, cursor, view_offset, revision,
+                 json_array_length(starts) AS chapter_count"""
+META = f"SELECT {BOOK_FIELDS} FROM books"
 
 
 class Store:
@@ -65,7 +67,17 @@ class Store:
                 self.queue(key, cursor)
 
     def books(self):
-        return [dict(row) for row in self.db.execute(META + " ORDER BY touched DESC, rowid")]
+        # Shelf navigation follows the last viewport, independently of the
+        # confirmed prefix. Read only chapter offsets, never the book bodies.
+        rows = self.db.execute(
+            f"SELECT {BOOK_FIELDS}, starts FROM books ORDER BY touched DESC, rowid"
+        )
+        result = []
+        for row in rows:
+            book = dict(row)
+            book["view_chapter"] = bisect_right(json.loads(book.pop("starts")), book["view_offset"])
+            result.append(book)
+        return result
 
     def meta(self, key, revision=None):
         row = self.db.execute(META + " WHERE id=?", (key,)).fetchone()

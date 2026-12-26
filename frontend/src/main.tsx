@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  ReactNode,
-  useCallback,
-} from "react";
+import { useEffect, useRef, useState, ReactNode, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BookOpen,
@@ -29,6 +22,7 @@ import {
   api,
   ApiError,
   Book,
+  ShelfBook,
   Page,
   Span,
   Quote,
@@ -37,7 +31,10 @@ import {
   chars,
   progress,
 } from "./api";
-import { useAutoRead } from "./useAutoRead";
+import { ChapterMeter } from "./ChapterMeter";
+import { useReadingPosition, visiblePosition } from "./readingPosition";
+import { chapterPage, useChapterWindow } from "./useChapterWindow";
+import { clockKey, useAutoRead } from "./useAutoRead";
 import { Assistant } from "./Assistant";
 import { Harbor } from "./Illustrations";
 import "./style.css";
@@ -82,20 +79,9 @@ function Dialog({
 const cnTitle =
   /^\s*(第\s*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+\s*[章节回卷]|chapter\s+\d+)\s*(.*)$/i;
 
-function visiblePosition(reader: HTMLElement | null, start: number) {
-  if (!reader) return;
-  const rows = reader.querySelectorAll<HTMLElement>("[data-pos]");
-  for (const row of rows) {
-    if (row.getBoundingClientRect().bottom > 100) {
-      if (row === rows[0] && window.scrollY === 0) return start;
-      return Number(row.dataset.pos);
-    }
-  }
-}
-
 function App() {
   const [page, setPage] = useState<Page>();
-  const [books, setBooks] = useState<Book[]>([]);
+  const [books, setBooks] = useState<ShelfBook[]>([]);
   const [ready, setReady] = useState(false);
   const [anchor, updateAnchor] = useState<Span | null>(null);
   const [openAside, setAside] = useState(false);
@@ -113,7 +99,8 @@ function App() {
   const [firstChapter, setFirstChapter] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
-  const restoreOffset = useRef<number | null>(null);
+  const { restoreOffset, flush } = useReadingPosition(page, reading);
+  const chapterWindow = useChapterWindow(page, reading, setPage, navigating);
   const request = useRef(0);
   // Chapter navigation must read the revision committed by a pending mark.
   const pendingProgress = useRef(new Map<string, Promise<Book>>());
@@ -122,8 +109,10 @@ function App() {
   const auto = useAutoRead(
     page,
     reading,
-    !!modal || navigating || corrected === page,
-    openAside,
+    !!modal ||
+      navigating ||
+      (!!corrected && corrected.book === book) ||
+      (openAside && !!window.matchMedia?.("(max-width: 840px)").matches),
     completeChapter,
   );
   const controller = useRef<BroadcastChannel | null>(null);
@@ -169,12 +158,14 @@ function App() {
     clear();
     setAside(false);
     try {
+      await flush.current();
+      if (id !== request.current) return;
       const pending = pendingProgress.current.get(b.id);
       if (pending) {
         await pending;
         if (id !== request.current) return;
       }
-      const p = await api<Page>("/" + b.id + "/page?" + params);
+      const p = await chapterPage(b.id, params);
       if (id !== request.current) return;
       const viewedAt = params.startsWith("start=")
         ? Number(params.slice(6))
@@ -206,7 +197,7 @@ function App() {
   }
   async function init() {
     try {
-      const all = await api<Book[]>("");
+      const all = await api<ShelfBook[]>("");
       setBooks(all);
       if (all.length) await load(all[0]);
       else {
@@ -229,62 +220,10 @@ function App() {
     return () => channel.close();
   }, [book?.id]);
 
-  useLayoutEffect(() => {
-    if (!page) return;
-    const {
-      book: { id, revision },
-      start,
-    } = page;
-    // Restore only after the new page's paragraphs are mounted.
-    const offset = restoreOffset.current;
-    if (offset !== null) {
-      restoreOffset.current = null;
-      window.scrollTo(0, 0);
-      if (offset > start && reading.current) {
-        const target = [
-          ...reading.current.querySelectorAll<HTMLElement>("[data-pos]"),
-        ]
-          .reverse()
-          .find((row) => Number(row.dataset.pos) <= offset);
-        target?.scrollIntoView({ block: "start" });
-      }
-    }
-    let timer: number | undefined;
-    function flush() {
-      if (timer === undefined) return;
-      window.clearTimeout(timer);
-      timer = undefined;
-      const view_offset = visiblePosition(reading.current, start);
-      if (view_offset !== undefined)
-        api(
-          "/" + id + "/progress",
-          "PATCH",
-          { view_offset, revision },
-          { keepalive: true },
-        ).catch(() => {});
-    }
-    function save() {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 250);
-    }
-    function onVisibilityChange() {
-      if (document.visibilityState === "hidden") flush();
-    }
-    window.addEventListener("scroll", save);
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.removeEventListener("scroll", save);
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.clearTimeout(timer);
-    };
-  }, [page]);
-
   async function library() {
     const id = ++dialog.current;
     try {
-      const all = await api<Book[]>("");
+      const all = await api<ShelfBook[]>("");
       if (id !== dialog.current) return;
       setBooks(all);
       setModal("library");
@@ -317,6 +256,7 @@ function App() {
     if (!remove) return;
     try {
       await api("/" + remove.id, "DELETE");
+      localStorage.removeItem(clockKey(remove.id));
       controller.current?.postMessage(remove.id);
       if (book?.id === remove.id) {
         clear();
@@ -388,6 +328,7 @@ function App() {
     clear();
     setAside(false);
     try {
+      localStorage.removeItem(clockKey(book.id));
       const b = await saveProgress(book, {
         confirm: true,
         cursor: end,
@@ -452,7 +393,7 @@ function App() {
   }
   const lines = page?.text.split("\n") || [];
   const heading =
-    page?.paragraph === 1 && lines[0]?.length <= 88
+    page && page.start === page.chapter_start && lines[0]?.length <= 88
       ? lines[0]?.match(cnTitle)
       : null;
   let cumulative = page?.start || 0;
@@ -462,6 +403,13 @@ function App() {
     cumulative = end + 1;
     return { text, start, end, i };
   });
+  function changeChapter(direction: number, fromEnd = false) {
+    if (!page || navigating) return;
+    const n = page.chapter + direction;
+    if (n < 1 || n > page.book.chapter_count) return;
+    if (fromEnd) auto.stop.current(true);
+    void load(page.book, "chapter=" + n);
+  }
   const homeImport = (
     <button className="primary" onClick={() => setModal("import")}>
       <Upload size={16} />
@@ -493,6 +441,7 @@ function App() {
             <>
               <ChevronRight className="crumb" size={14} />
               <span className="bookName">{title(book)}</span>
+              {page && <ChapterMeter page={page} reader={reading} />}
             </>
           )}
           <div className="space" />
@@ -552,13 +501,20 @@ function App() {
               )}
             </div>
             <article>
-              <div className="hero">
-                <Harbor />
-                <div className="chapter">
-                  <span>{heading?.[1] || "第 " + page.chapter + " 章"}</span>
-                  <h1>{heading?.[2]?.trim() || title(book)}</h1>
+              {page.start === page.chapter_start && (
+                <div className="hero">
+                  <Harbor />
+                  <div className="chapter">
+                    <span>{heading?.[1] || "第 " + page.chapter + " 章"}</span>
+                    <h1>{heading?.[2]?.trim() || title(book)}</h1>
+                  </div>
                 </div>
-              </div>
+              )}
+              {chapterWindow.failed && (
+                <button className="loadFailed" onClick={chapterWindow.retry}>
+                  正文加载失败，重试
+                </button>
+              )}
               <div
                 ref={reading}
                 className="prose"
@@ -581,7 +537,7 @@ function App() {
                     ),
                   ].sort((a, b) => a - b);
                   return (
-                    <div className="line" key={i}>
+                    <div className="line" key={start}>
                       <p data-pos={start}>
                         {cuts.slice(1).map((to, k) => {
                           const from = cuts[k];
@@ -607,26 +563,34 @@ function App() {
                   );
                 })}
               </div>
-              <div className="pageNav">
-                <button
-                  disabled={!page.start}
-                  onClick={() => load(book, "start=" + (page.start - 1))}
-                >
-                  <ChevronLeft size={17} />
-                  上一页
+              {page.end === page.chapter_end ? (
+                <nav className="pageNav" aria-label="章节导航">
+                  <button
+                    disabled={page.chapter === 1}
+                    onClick={() => changeChapter(-1)}
+                  >
+                    <ChevronLeft size={17} />
+                    上一章
+                  </button>
+                  <button onClick={chapterList}>目录</button>
+                  <button
+                    disabled={page.chapter === book.chapter_count}
+                    onClick={() => changeChapter(1, true)}
+                  >
+                    下一章
+                    <ChevronRight size={17} />
+                  </button>
+                </nav>
+              ) : chapterWindow.failed ? (
+                <button className="loadFailed" onClick={chapterWindow.retry}>
+                  正文加载失败，重试
                 </button>
-                <span>{progress(book)}% 已读</span>
-                <button
-                  disabled={page.end === book.n_chars}
-                  onClick={() => {
-                    auto.stop.current(true);
-                    void load(book, "start=" + page.end);
-                  }}
-                >
-                  下一页
-                  <ChevronRight size={17} />
-                </button>
-              </div>
+              ) : (
+                <p className="chapterLoading" role="status">
+                  正在接续本章…
+                </p>
+              )}
+              <p className="bookProgress">全书已读 {progress(book)}</p>
             </article>
           </div>
           {openAside && (
@@ -675,8 +639,10 @@ function App() {
                 <div>
                   {title(b)}
                   <small>
-                    {b.chapter_count} 章　·　{b.n_chars.toLocaleString()}{" "}
-                    字　·　{progress(b)}% 已读
+                    {b.view_offset || b.cursor
+                      ? "上次读到第 " + b.view_chapter + " 章"
+                      : "尚未开始"}{" "}
+                    · 共 {b.chapter_count} 章 · 已读 {progress(b)}
                   </small>
                 </div>
                 {book?.id === b.id && <Check size={16} />}
