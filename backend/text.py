@@ -192,6 +192,10 @@ class Prefix:
             start = match.end()
         return sentences(self.text, start, min(len(self.text), pos + 640))
 
+    def matching_passages(self, words, required):
+        self._bm25.update(self.text, search_passages, heading=HEADING)
+        yield from self._bm25.matching(self.text, words, required)
+
     def candidates(self, sel, question, limit=8, budget=2200, cues=()):
         term = self.selection(sel)
         if limit <= 0 or budget <= 0:

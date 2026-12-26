@@ -63,21 +63,6 @@ class ReadingTools:
         if question and predicate:
             # Middle chapters may be outside the first/last mention window.
             spans = sorted(set(spans + self.search(question)))
-            # A frequent speaker may crowd a rare handoff out of both windows.
-            # Probe only the first and last visible occurrence of the named item.
-            item = transferred(question) if predicate == "GIVE" else None
-            text = self.prefix.text
-            if item and item not in {"它", "他", "她"} and not any(
-                item in text[a:b] and self.term in text[a:b] for a, b in spans
-            ):
-                for pos in {text.find(item), text.rfind(item)}:
-                    if pos >= 0:
-                        spans.extend(
-                            (a, b)
-                            for a, b in self.prefix.nearby(pos)
-                            if a <= pos < b and self.term in text[a:b]
-                        )
-                spans = sorted(set(spans))
         positions = [a for a, b in spans] + [self.sel.start] if prioritize else []
         found = self.get_links(
             self.prefix.scope, self.term, positions, predicate=predicate, incoming=incoming
@@ -95,6 +80,21 @@ class ReadingTools:
                 for link in links
                 if matches_transfer(question, self.prefix.text[link[3] : link[4]], link[0], link[2])
             ]
+            item = transferred(question)
+            if not links and item and item not in {"它", "他", "她"}:
+                # A common speaker or a repeated question may have filled the
+                # ranked window. Probe actual co-occurrences, newest first.
+                clues = (self.term, item)
+                text = self.prefix.text
+                candidates = self.prefix.matching_passages(clues, clues)
+                for edge in literal_links(text, candidates, self.term):
+                    sub, verb, obj, a, b = edge
+                    if verb != "GIVE" or (incoming is not None and (obj == self.term) != incoming):
+                        continue
+                    if matches_transfer(question, text[a:b], sub, obj):
+                        links.append(edge)
+                        if len(links) == 8:
+                            break
         return [
             {"subject": s, "predicate": p, "object": o, "start": a, "end": b}
             for s, p, o, a, b in links[:8]
