@@ -446,8 +446,9 @@ mark {
 }
 .tabs button {
   height: 47px;
-  padding: 0 8px;
-  min-width: 24%;
+  padding: 0 3px;
+  gap: 4px;
+  min-width: 0;
   color: var(--muted);
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -1077,5 +1078,127 @@ body:has(.contentsPanel[open]) {
   .bar .navBtn {
     gap: 4px;
     padding: 5px;
+  }
+}
+
+.character section + section {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+.character h3 {
+  margin: 6px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.character h3 svg,
+.switchCharacter,
+.portrait summary {
+  color: var(--green);
+}
+.character .notice,
+.visualTraits,
+.portrait summary {
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 6px 0;
+}
+.switchCharacter {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: 14px;
+}
+.characterFact {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  text-align: left;
+  min-height: 40px;
+  overflow-wrap: anywhere;
+}
+.characterFact > span:first-child {
+  color: var(--muted);
+}
+.characterFact strong {
+  font-size: 16px;
+  font-weight: 500;
+}
+.characterLocation {
+  color: var(--green);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.character .excerpt {
+  font-size: 16px;
+  line-height: 1.7;
+}
+.characterChoice {
+  padding: 10px 12px;
+  background: var(--pale);
+  border-radius: 10px;
+  margin: 10px 0;
+}
+.characterChoice button:first-child {
+  display: block;
+  text-align: left;
+  width: 100%;
+  line-height: 1.65;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.characterChoice strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--green);
+}
+.characterChoice button:last-child {
+  display: flex;
+  margin-left: auto;
+  padding-top: 6px;
+}
+.portrait figure {
+  margin: 0;
+  position: relative;
+}
+.portrait img {
+  width: 100%;
+  max-height: 46dvh;
+  background: var(--bg);
+  object-fit: contain;
+  display: block;
+  border-radius: 10px;
+}
+.portrait figcaption {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  background: #fffefaed;
+  color: var(--ink);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.portrait summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.portrait .soft {
+  width: 100%;
+  margin-top: 6px;
+}
+@media (max-width: 840px) {
+  .character button,
+  .portrait summary {
+    min-height: 44px;
+  }
+}
+@media (max-width: 360px) {
+  .tabs svg {
+    display: none;
   }
 }

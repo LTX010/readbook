@@ -190,7 +190,10 @@ def test_automatic_chapter_progress(tmp_path, scenario):
     run_reader(tmp_path, scenario)
 
 
-@pytest.mark.parametrize("scenario", ["directQuestion", "questionsInLookup", "collapseAssistant"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["directQuestion", "questionsInLookup", "collapseAssistant", "characterFromUnreadPage"],
+)
 def test_assistant_interactions(tmp_path, scenario):
     seed_story(tmp_path, read=True)
     run_reader(tmp_path, scenario)
@@ -230,3 +233,32 @@ def test_external_mode_in_all_question_fields(tmp_path):
     run_reader(tmp_path, "externalQuestions", app=create_app(tmp_path, model=model, samples=False))
     assert model.questions == ["谁捡起了伞？", "谁留下了信？", "谁捡起了伞？"]
     assert model.plans == [q for q in model.questions for _ in range(2)]
+
+
+def test_character_card_and_late_portraits(tmp_path, monkeypatch):
+    prompts = []
+
+    class Pictures:
+        mode = "external"
+
+        async def generate(self, prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                raise TimeoutError
+            return "data:image/png;base64,AA=="
+
+    monkeypatch.setattr("backend.main.configured_service", Pictures)
+    text = (
+        "第一章 相逢\n医师林安左眉有一道浅疤，穿青色长衫。\n医师林安救下阿兰。\n"
+        "木匠林安背着一把刨子。\n白露捡起伞。\n第二章 以后\n医师林安手持长剑。"
+    )
+    store = Store(tmp_path, "v1-rules")
+    try:
+        key = store.add("行旅.txt", text.encode())["id"]
+        store.progress(key, Change(revision=0, auto_chapter=1))
+    finally:
+        store.db.close()
+    run_reader(tmp_path, "characterCard")
+    assert len(prompts) == 3
+    assert prompts[0] == prompts[1]
+    assert "刨子" in prompts[2]

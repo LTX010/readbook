@@ -77,7 +77,10 @@ function scrollToRow(row) {
 }
 
 function select(row, term) {
-  const node = row.firstChild.firstChild;
+  const node = [...row.children].find((span) =>
+    span.textContent.includes(term),
+  )?.firstChild;
+  assert.ok(node, "Selection not found in paragraph");
   const start = node.textContent.indexOf(term);
   assert.ok(start >= 0);
   const range = document.createRange();

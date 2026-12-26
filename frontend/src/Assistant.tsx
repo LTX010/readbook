@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Search,
   Network,
+  UserRound,
   Quote as QuoteIcon,
   Sparkles,
   BookOpen,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { api, Answer, Mentions, Quote, Span, Relation, Page } from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
+import { CharacterProfile } from "./CharacterProfile";
 import { BookDrawing } from "./Illustrations";
 
 type Props = {
@@ -38,7 +40,7 @@ const labels: Record<string, string> = {
   WITH: "同行",
   SELF_ID: "自称",
 };
-const intents = ["原文", "问前文", "关系"];
+const intents = ["原文", "问前文", "关系", "形象"];
 const suggestions = [
   "第一次出现在哪里？",
   "上次在什么地方提到？",
@@ -188,6 +190,21 @@ export function Assistant({
     [],
   );
   const selected = anchor && anchor.end <= book.cursor ? anchor : null;
+  // A selection beyond the cursor can be a local lookup term, never evidence.
+  const profileSelection =
+    selected && matches?.term === term
+      ? selected
+      : tab === 3 &&
+          !term &&
+          !selected &&
+          anchor &&
+          book.cursor > 0 &&
+          anchor.start >= page.start &&
+          anchor.end <= page.end
+        ? Array.from(page.text)
+            .slice(anchor.start - page.start, anchor.end - page.start)
+            .join("")
+        : null;
   const call = <T,>(name: string, body: object = {}) =>
     api<T>(key + "/" + name, "POST", {
       revision,
@@ -205,7 +222,7 @@ export function Assistant({
     setRelations([]);
     setInput("");
     setQuery("");
-    if (anchor) setTab(0);
+    if (anchor) setTab((current) => (current === 3 ? 3 : 0));
     setMissing(false);
     setLoading(false);
     if (!selected) return;
@@ -371,12 +388,14 @@ export function Assistant({
         {book.cursor > 0 && <button onClick={() => rollback(0)}>重置</button>}
       </div>
       <div className="tabs">
-        {[BookOpen, MessageCircleQuestion, Network].map((Icon, i) => (
-          <button key={i} aria-pressed={tab === i} onClick={() => setTab(i)}>
-            <Icon size={16} />
-            {intents[i]}
-          </button>
-        ))}
+        {[BookOpen, MessageCircleQuestion, Network, UserRound].map(
+          (Icon, i) => (
+            <button key={i} aria-pressed={tab === i} onClick={() => setTab(i)}>
+              <Icon size={16} />
+              {intents[i]}
+            </button>
+          ),
+        )}
       </div>
       {status.analysis?.external && (
         <p className="notice">
@@ -440,7 +459,9 @@ export function Assistant({
             <Search size={18} />
             <input
               value={input}
-              placeholder="查人名、线索或直接提问…"
+              placeholder={
+                tab === 3 ? "输入人名查看形象…" : "查人名、线索或直接提问…"
+              }
               aria-label="查找已读原文"
               maxLength={200}
               onChange={(e) => editLookup(e.target.value)}
@@ -523,7 +544,16 @@ export function Assistant({
           <p className="notice">正在查找已读原文…</p>
         ) : lookupAnswer ? (
           <AnswerView answer={lookupAnswer} direct preview={preview} />
-        ) : !matches ? (
+        ) : tab === 3 && profileSelection && anchor && !missing ? (
+          <CharacterProfile
+            key={[book.id, revision, anchor.start, anchor.end].join(":")}
+            bookId={book.id}
+            revision={revision}
+            selection={profileSelection}
+            preview={preview}
+            fail={fail}
+          />
+        ) : !matches || tab === 3 ? (
           <div className="onboard">
             <BookDrawing />
             {loading ? (
@@ -539,11 +569,19 @@ export function Assistant({
               </>
             ) : (
               <>
-                <h3>{tab === 0 ? "划选文字，回看前情" : "查看人物关系"}</h3>
+                <h3>
+                  {tab === 3
+                    ? "人物形象"
+                    : tab === 0
+                      ? "划选文字，回看前情"
+                      : "查看人物关系"}
+                </h3>
                 <p>
-                  {tab === 0
-                    ? "输入人名查找首次和最近提及，或直接问“萧炎的测验结果是什么？”"
-                    : "选中人名查看人物关系，或直接输入问题回查原文。"}
+                  {tab === 3
+                    ? "划选或查找已读人名，查看基本身份、AI 人物立绘和代表性言行。"
+                    : tab === 0
+                      ? "输入人名查找首次和最近提及，或直接问“萧炎的测验结果是什么？”"
+                      : "选中人名查看人物关系，或直接输入问题回查原文。"}
                 </p>
                 {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
               </>

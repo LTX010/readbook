@@ -354,3 +354,85 @@ export async function externalQuestions() {
   await click("查找");
   await wait(() => q(".term")?.textContent === "林安", "Local name lookup");
 }
+
+export async function characterCard() {
+  const before = await book();
+  select(line("医师林安左眉有一道浅疤，穿青色长衫。"), "林安");
+  await wait(() => q(".term")?.textContent === "林安", "Selected name");
+  await click("形象");
+  const doctor = await wait(
+    () => q(".characterChoice strong"),
+    "Choose namesake",
+  );
+  assert.equal(doctor.textContent, "医师");
+  assert.equal(document.querySelectorAll(".characterChoice").length, 2);
+  assert(!q(".portrait"));
+  doctor.click();
+  await wait(() => q(".visualTraits"), "Matched appearance");
+  assert.match(q(".visualTraits").textContent, /左眉有一道浅疤、穿青色长衫/);
+  assert.match(q(".portrait").textContent, /外部图像服务/);
+  assert.doesNotMatch(q(".character").textContent, /刨子|木匠|长剑/);
+  q(".portrait summary").click();
+  q(".portrait .excerpt").click();
+  await wait(() => q("dialog .original"), "Portrait source");
+  assert.match(q("dialog mark").textContent, /医师林安左眉/);
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Return");
+  assert.equal(q(".prose .selected").textContent, "林安");
+  await click("生成立绘");
+  await wait(() => q(".portrait [role=status]"), "Generation failed");
+  assert.match(q(".character").textContent, /救下阿兰/);
+  await click("重新生成");
+  await wait(() => q(".portrait img"), "Image");
+  assert.equal(q(".portrait figcaption").textContent, "AI 示意图");
+  await click("原文");
+  await wait(() => q(".term"), "Go back to mentions");
+  await click("形象");
+  await wait(() => q(".characterChoice strong"), "Pick again");
+  q(".characterChoice strong").click();
+  await wait(() => q(".portrait img"), "Reused image");
+  await click("切换身份");
+  await wait(() => q(".characterChoice"), "Change identity");
+  document.querySelectorAll(".characterChoice strong")[1].click();
+  await wait(
+    () => q(".visualTraits")?.textContent.includes("刨子"),
+    "Carpenter",
+  );
+  assert(!q(".portrait img"));
+  const old = holdNext("portrait");
+  await click("生成立绘");
+  await wait(() => old.body, "Old image pending");
+  fill(".find input", "白露");
+  await click("查找");
+  await wait(
+    () => q(".characterFact strong")?.textContent === "白露",
+    "New name",
+  );
+  await old.deliver();
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "形象");
+  assert.match(q(".character").textContent, /暂无足够的外貌描写/);
+  assert(!q(".portrait img") && !q(".portrait .soft"));
+  assert.deepEqual(await book(), before);
+  await click("重置");
+  await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Reset");
+  assert(!q(".character"));
+}
+
+export async function characterFromUnreadPage() {
+  await click("下一页");
+  await wait(() => q("h1")?.textContent === "晴天", "Unread chapter");
+  const row = line("林安去了山顶。");
+  select(row, "林安");
+  await click("形象");
+  await wait(() => q(".characterChoice"), "Same name in earlier chapter");
+  assert.doesNotMatch(q(".character").textContent, /山顶/);
+  assert.equal(q(".prose .selected").textContent, "林安");
+  const revision = (await book()).revision;
+  select(row, "山顶");
+  await wait(
+    () => q(".results").textContent.includes("已读部分暂无相关记录"),
+    "Only in unread passage",
+  );
+  assert(!q(".character") && !q(".portrait"));
+  assert.equal((await book()).revision, revision);
+}

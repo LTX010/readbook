@@ -26,6 +26,17 @@ export type Quote = Span & {
   right: string;
   line: number;
 };
+export type Citation = Span & Position & { text: string };
+type CharacterFact = { kind: string; value: string; source: Citation };
+export type Character = {
+  name: string;
+  choices: { value: string; source: Citation }[];
+  identity: CharacterFact[];
+  appearance: CharacterFact[];
+  highlights: { kind: string; source: Citation }[];
+  service: "external" | "local" | "disabled";
+  image: string | null;
+};
 export type Mentions = {
   term: string;
   first: Quote;
@@ -61,6 +72,10 @@ export const title = (b: Book) => b.filename.replace(/\.txt$/i, "");
 export const chars = (s: string) => Array.from(s);
 export const progress = (b: Book) => Math.floor((100 * b.cursor) / b.n_chars);
 const messages: Record<string, string> = {
+  PORTRAIT_DISABLED: "未配置图像服务。",
+  PORTRAIT_CONFIG_CHANGED: "图像服务配置已变更，请重新打开人物形象。",
+  PORTRAIT_FAILED: "立绘生成失败，请检查图像服务后重试。",
+  NO_APPEARANCE: "已读内容中暂无足够的外貌描写。",
   INVALID_TEXT: "请选择非空的 UTF-8 编码 TXT 文件",
   INVALID_RANGE: "请检查文字选区和已读范围",
   SCOPE_CHANGED: "阅读进度已变更，已刷新当前页面",

@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS seeded_guide(
 CREATE TABLE IF NOT EXISTS originals(
  book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE, body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS portraits(
+ book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
+ subject TEXT NOT NULL, prompt TEXT NOT NULL, evidence_end INTEGER NOT NULL,
+ image TEXT NOT NULL, PRIMARY KEY(book_id,subject)
+);
 CREATE TABLE IF NOT EXISTS jobs(
  book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
  start INTEGER, end INTEGER, pipeline TEXT,
@@ -205,9 +210,30 @@ class Store:
             )
             if not updated.rowcount:
                 raise Problem("SCOPE_CHANGED", 409)
+            if cursor < prev["cursor"]:
+                self.db.execute(
+                    "DELETE FROM portraits WHERE book_id=? AND evidence_end>?", (key, cursor)
+                )
             if changed:
                 self.queue(key, cursor)
         return self.meta(key)
+
+    def portrait(self, scope, subject, prompt):
+        row = self.db.execute(
+            """SELECT image FROM portraits
+               WHERE book_id=? AND subject=? AND prompt=? AND evidence_end<=?""",
+            (scope.book_id, subject, prompt, scope.cursor),
+        ).fetchone()
+        return row[0] if row else None
+
+    def save_portrait(self, scope, subject, prompt, end, image):
+        self.meta(scope.book_id, scope.revision)
+        with self.db:
+            self.db.execute(
+                """INSERT OR REPLACE INTO portraits
+                   (book_id,subject,prompt,evidence_end,image) VALUES(?,?,?,?,?)""",
+                (scope.book_id, subject, prompt, end, image),
+            )
 
     def queue(self, key, cursor):
         # Keep completed stable blocks. A partial tail is replaced when its end changes.

@@ -348,12 +348,18 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 | `GET /books/{id}/page` | `start, limit` 或章序号 | 正文、起止位置、段落序号、章节范围、首个未读章、整章阈值 `read_seconds` | FR-02 |
 | `PATCH /books/{id}/progress` | `revision`、可选 `view_offset`，自动记录用 `auto_chapter`，回退用 `cursor, confirm=true` | `view_offset, cursor, revision`，自动记录另返回 `read_position` | FR-02、FR-08 |
 | `POST /books/{id}/mentions` | `revision, selection, before`，最后一项可选 | 首次、此前最近一次、已读命中分页及来源 | FR-03 |
+| `POST /books/{id}/profile` | `revision, selection`，可选 `candidate` | 基本身份、外貌依据、代表性言行、同名候选、图像服务模式及可用缓存 | FR-03、FR-05 |
+| `POST /books/{id}/profile/portrait` | 人物卡参数与卡片返回的 `service` | 附带 AI 示意图的人物卡 | FR-03、FR-08 |
 | `POST /books/{id}/ask` | `revision, question` 和可选的 `selection` | 状态、来源类别、原句、起止位置、起始行号、执行步骤和回退原因 | FR-04 |
 | `GET /books/{id}/source` | `revision, start, end` | 经边界限制的来源原文及上下文 | FR-05 |
 | `POST /books/{id}/relations` | `revision, selection` | 快照内的节点、边、来源及局部覆盖状态 | FR-06 |
 | `GET /books/{id}/analysis` | `revision` | 已读范围的任务状态及模型可用性 | FR-07 |
 | `POST /books/{id}/analysis/retry` | `revision` | 202，只重排可见失败任务 | FR-07 |
 | `GET /health` | 无 | 应用、数据库、模型各自状态，不包含小说内容 | FR-07、FR-08 |
+
+人物卡从服务端当前已读快照内查找具名陈述和对白，按原文位置返回证据。形象提取不使用书名、目录、后台全文或问答模型。遇到同名歧义时，`candidate` 是所选候选片段的起点，服务端重新核验该位置。生成立绘时只接受从已读句子匹配出的固定词表特征，重新检查当前服务模式，不接受客户端提示词。图像服务配置见 [README](../README.md#可选图像服务)。
+
+`portraits` 按书籍及人物保存一张立绘。命中时还需匹配实际提示词并核验依据末尾位置。生成前后校验进度版本，同一进程内相同人物的生成请求串行并复查缓存。回退时在更新进度的事务中清除越界立绘，删书通过外键级联清理。
 
 健康检查、分析状态和失败任务重试响应均保留布尔字段 `model`，并通过 `model_state` 区分以下状态。仅 `ready` 对应 `model=true`。
 

@@ -14,6 +14,8 @@ from .agent import ReadingAgent
 from .external import ExternalModel, load_external_model
 from .inference import Model, Strict, monitor
 from .jobs import worker
+from .portrait import Portraits, configured_service
+from .profile import profile
 from .storage import Store
 from .text import MAX_BYTES, Problem
 
@@ -38,6 +40,14 @@ class Change(Version):
 
 class Selected(Version):
     selection: Range
+
+
+class ProfileRequest(Selected):
+    candidate: int | None = Field(default=None, ge=0)
+
+
+class PortraitRequest(ProfileRequest):
+    service: str
 
 
 class Lookup(Selected):
@@ -73,6 +83,7 @@ def create_app(directory=None, model=None, samples=None):
             samples if samples is not None else os.getenv("SEED_SAMPLES", "1") == "1",
         )
         app.state.store = store
+        app.state.portraits = Portraits(store, configured_service())
         agent = ReadingAgent(store, llm)
         api.state.agent = agent
         tasks = [asyncio.create_task(worker(store, background))]
@@ -176,6 +187,24 @@ def create_app(directory=None, model=None, samples=None):
         if data.auto_chapter is not None:
             result["read_position"] = store.index(key).position(result["cursor"] - 1)
         return result
+
+    async def character(key: str, data: ProfileRequest, generate=False):
+        prefix = store.visible(key, data.revision)
+        card = await asyncio.to_thread(profile, prefix, data.selection, data.candidate)
+        store.meta(key, data.revision)
+        portraits = api.state.portraits
+        image = await portraits.resolve(prefix.scope, card, data.candidate, generate)
+        return {**card, "image": image, "service": portraits.mode, **prefix.scope.fields()}
+
+    @api.post("/api/books/{key}/profile")
+    async def get_profile(key: str, data: ProfileRequest):
+        return await character(key, data)
+
+    @api.post("/api/books/{key}/profile/portrait")
+    async def generate_portrait(key: str, data: PortraitRequest):
+        if data.service != api.state.portraits.mode:
+            raise Problem("PORTRAIT_CONFIG_CHANGED", 422)
+        return await character(key, data, generate=True)
 
     @api.post("/api/books/{key}/mentions")
     async def mentions(key: str, data: Lookup):
