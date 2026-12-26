@@ -38,6 +38,7 @@ import {
   progress,
 } from "./api";
 import { useAutoRead } from "./useAutoRead";
+import { Contents } from "./Contents";
 import { Assistant } from "./Assistant";
 import { Harbor } from "./Illustrations";
 import "./style.css";
@@ -48,10 +49,12 @@ function Dialog({
   children,
   heading,
   close,
+  className,
 }: {
   children: ReactNode;
   heading: string;
   close: () => void;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -60,6 +63,7 @@ function Dialog({
   return (
     <dialog
       ref={ref}
+      className={className}
       aria-label={heading}
       onCancel={close}
       onClick={(e) => {
@@ -109,8 +113,10 @@ function App() {
   const [size, setSize] = useState(
     Number(localStorage.getItem("text-size")) || 18,
   );
-  const [chapter, setChapter] = useState("");
-  const [firstChapter, setFirstChapter] = useState(0);
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem("assistant-collapsed") === "true",
+  );
+  const readingAnchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
   const restoreOffset = useRef<number | null>(null);
@@ -448,7 +454,7 @@ function App() {
       return;
     }
     setAnchor({ start, end });
-    setAside(true);
+    if (window.matchMedia?.("(max-width: 840px)").matches) setAside(true);
   }
   const lines = page?.text.split("\n") || [];
   const heading =
@@ -463,18 +469,38 @@ function App() {
     return { text, start, end, i };
   });
   const homeImport = (
-    <button className="primary" onClick={() => setModal("import")}>
+    <button
+      className="primary"
+      aria-label="导入 TXT"
+      onClick={() => setModal("import")}
+    >
       <Upload size={16} />
-      导入 TXT
+      <span>导入 TXT</span>
     </button>
   );
-  const chapterList = () => {
-    if (page) {
-      setFirstChapter(Math.floor((page.chapter - 1) / 40) * 40);
-      setChapter("");
-      setModal("contents");
+  function toggleAssistant() {
+    if (window.matchMedia?.("(max-width: 840px)").matches) {
+      setAside(false);
+      return;
     }
-  };
+    // Keep the visible paragraph in place as the reading column changes width.
+    const row =
+      reading.current &&
+      Array.from(
+        reading.current.querySelectorAll<HTMLElement>("[data-pos]"),
+      ).find((item) => item.getBoundingClientRect().bottom > 100);
+    if (row && window.scrollY > 0)
+      readingAnchor.current = { row, top: row.getBoundingClientRect().top };
+    localStorage.setItem("assistant-collapsed", String(!collapsed));
+    setCollapsed(!collapsed);
+  }
+  useLayoutEffect(() => {
+    const anchor = readingAnchor.current;
+    if (anchor) {
+      window.scrollBy(0, anchor.row.getBoundingClientRect().top - anchor.top);
+      readingAnchor.current = null;
+    }
+  }, [collapsed]);
   return (
     <>
       <header className="top">
@@ -493,6 +519,10 @@ function App() {
             <>
               <ChevronRight className="crumb" size={14} />
               <span className="bookName">{title(book)}</span>
+              <button className="navBtn" onClick={() => setModal("contents")}>
+                <List size={18} />
+                目录
+              </button>
             </>
           )}
           <div className="space" />
@@ -503,6 +533,17 @@ function App() {
               aria-label="字号设置"
             >
               Aa
+            </button>
+          )}
+          {book && (
+            <button
+              className="navBtn desktopAgent"
+              aria-controls="reader-assistant"
+              aria-expanded={!collapsed}
+              onClick={toggleAssistant}
+            >
+              <Sparkles size={17} />
+              前情助手
             </button>
           )}
           {homeImport}
@@ -519,13 +560,9 @@ function App() {
         }}
       />
       {page && book ? (
-        <main className="shell layout">
+        <main className={"shell layout" + (collapsed ? " solo" : "")}>
           <div className="reader">
             <div className="readerBar">
-              <button className="navBtn" onClick={chapterList}>
-                <List size={18} />
-                目录
-              </button>
               <span className="count">
                 第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
               </span>
@@ -632,7 +669,10 @@ function App() {
           {openAside && (
             <div className="veil" onClick={() => setAside(false)} />
           )}
-          <div className={"asideWrap" + (openAside ? " show" : "")}>
+          <div
+            id="reader-assistant"
+            className={"asideWrap" + (openAside ? " show" : "")}
+          >
             <Assistant
               key={book.id + ":" + book.revision}
               page={page}
@@ -642,11 +682,13 @@ function App() {
               rollback={rollback}
               gap={auto.gap}
               fail={fail}
-              close={() => setAside(false)}
+              close={toggleAssistant}
             />
           </div>
           <button
             className="mobileAgent primary"
+            aria-controls="reader-assistant"
+            aria-expanded={openAside}
             onClick={() => setAside(true)}
           >
             <Sparkles size={18} />
@@ -780,55 +822,8 @@ function App() {
         </Dialog>
       )}
       {modal === "contents" && book && page && (
-        <Dialog heading="目录" close={hide}>
-          <form
-            className="jump"
-            onSubmit={(e) => {
-              e.preventDefault();
-              load(book, "chapter=" + chapter);
-            }}
-          >
-            <input
-              type="number"
-              min="1"
-              max={book.chapter_count}
-              value={chapter}
-              required
-              placeholder={"输入章号 1–" + book.chapter_count}
-              onChange={(e) => setChapter(e.target.value)}
-            />
-            <button className="primary">跳转</button>
-          </form>
-          <div className="toc">
-            {Array.from(
-              { length: Math.min(40, book.chapter_count - firstChapter) },
-              (_, i) => firstChapter + i + 1,
-            ).map((n) => (
-              <button
-                key={n}
-                aria-pressed={n === page.chapter}
-                onClick={() => load(book, "chapter=" + n)}
-              >
-                第 {n} 章
-              </button>
-            ))}
-          </div>
-          {book.chapter_count > 40 && (
-            <div className="pageNav">
-              <button
-                disabled={firstChapter === 0}
-                onClick={() => setFirstChapter(firstChapter - 40)}
-              >
-                上一组
-              </button>
-              <button
-                disabled={firstChapter + 40 >= book.chapter_count}
-                onClick={() => setFirstChapter(firstChapter + 40)}
-              >
-                下一组
-              </button>
-            </div>
-          )}
+        <Dialog heading="目录" close={hide} className="contentsPanel">
+          <Contents page={page} go={(n) => load(book, "chapter=" + n)} />
         </Dialog>
       )}
       {error && (

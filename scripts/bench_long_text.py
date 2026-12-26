@@ -133,7 +133,7 @@ async def click(page, name):
 
 async def jump(page, chapter):
     await click(page, "目录")
-    await page.get_by_role("spinbutton").fill(str(chapter))
+    await page.get_by_label("搜索章名或输入章号").fill(str(chapter))
     await click(page, "跳转")
     await expect(page.locator("h1")).to_have_text(f"航程{chapter}")
 
@@ -268,7 +268,12 @@ async def remove(page, store, key, saved):
     base = "/api/books/" + key
     rev = saved["revision"]
     unavailable = []
-    for path in ("/page", f"/analysis?revision={rev}", f"/source?revision={rev}&start=0&end=1"):
+    for path in (
+        "/page",
+        "/contents",
+        f"/analysis?revision={rev}",
+        f"/source?revision={rev}&start=0&end=1",
+    ):
         response = await page.request.get(base + path)
         assert response.status == 404 and (await response.json())["code"] == "BOOK_NOT_FOUND"
         unavailable.append(path.split("?")[0])

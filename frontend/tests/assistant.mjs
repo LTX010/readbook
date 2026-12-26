@@ -232,7 +232,7 @@ export async function rollbackThenJump() {
   await click("重置");
   await wait(() => progress.requested, "Pending rollback");
   await click("目录");
-  await click("第 2 章");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
   await nextTurn();
   await progress.deliver();
   await wait(() => q("h1").textContent === "晴天", "Jump after reset");

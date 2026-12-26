@@ -180,3 +180,49 @@ export async function questionsInLookup() {
   );
   assert(!q(".term"));
 }
+
+export async function collapseAssistant() {
+  select(line("白露捡起伞。"), "白露");
+  await wait(() => q(".term")?.textContent === "白露", "Card");
+  await click("问前文");
+  await click("第一次出现在哪里？");
+  await wait(() => q(".excerpt")?.textContent.includes("白露"), "Answer");
+  q(".closeAside").click();
+  await wait(() => q(".layout.solo"), "Collapsed layout");
+  assert.equal(localStorage.getItem("assistant-collapsed"), "true");
+  assert.equal(q(".desktopAgent").getAttribute("aria-expanded"), "false");
+  q(".desktopAgent").click();
+  await wait(() => !q(".layout.solo"), "Reopen assistant");
+  assert.equal(q(".question input").value, "第一次出现在哪里？");
+  assert.match(q(".excerpt").textContent, /白露捡起伞/);
+  assert.equal(q(".prose .selected").textContent, "白露");
+}
+
+export async function chapterDirectory() {
+  await click("目录");
+  await wait(() => q(".toc button"), "Contents loaded");
+  assert.equal(q(".toc [aria-current] .chapterName").textContent, "归途");
+  fill(".jump input", "不存在");
+  await wait(() => q(".toc").textContent.includes("未找到"), "Empty search");
+  assert(q(".jump .primary").disabled);
+  fill(".jump input", "晴天");
+  await wait(
+    () => q(".toc .chapterName")?.textContent === "晴天",
+    "Search by name",
+  );
+  assert.equal(document.querySelectorAll(".toc button").length, 1);
+  await click("跳转");
+  await wait(() => q("h1").textContent === "晴天", "Go to chapter");
+  assert(q(".bounds").textContent.includes("暂无已读记录"));
+  await click("目录");
+  await wait(() => q(".toc [aria-current]"), "Reopen contents");
+  assert.equal(q(".toc [aria-current] .chapterName").textContent, "晴天");
+  fill(".jump input", "第 1 章");
+  await wait(
+    () => q(".toc .chapterName")?.textContent === "归途",
+    "Search by number",
+  );
+  await click("定位当前章");
+  await wait(() => q(".toc [aria-current]"), "Locate");
+  assert.equal(q(".jump input").value, "");
+}

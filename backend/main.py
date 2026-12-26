@@ -148,6 +148,10 @@ def create_app(directory=None, model=None, samples=None):
         store.delete(key)
         return Response(status_code=204)
 
+    @api.get("/api/books/{key}/contents")
+    async def contents(key: str):
+        return {"titles": store.index(key).chapter_titles()}
+
     @api.get("/api/books/{key}/page")
     async def page(
         key: str,

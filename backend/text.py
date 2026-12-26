@@ -10,7 +10,7 @@ from .bm25 import BM25Index
 MAX_BYTES = 50 * 1024 * 1024
 HEADING = re.compile(
     r"^[ \t　]*(?:第[ \t　]*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+"
-    r"[ \t　]*[章节回卷]|chapter[ \t]+\d+)[^\n]{0,80}$",
+    r"[ \t　]*[章节回卷]|chapter[ \t]+\d+)(?P<title>[^\n]{0,80})$",
     re.IGNORECASE | re.MULTILINE,
 )
 END = re.compile(r'[。！？!?…]+[”’」』）】"]*|\n')
@@ -87,6 +87,18 @@ class TextIndex:
         start = self.starts[chapter - 1]
         stop = self.starts[chapter] if chapter < len(self.starts) else len(self.text)
         return start, stop
+
+    def chapter_titles(self):
+        titles = []
+        for start in self.starts:
+            if start == 0:
+                # Import folds leading blank lines into the first chapter.
+                first = re.search(r"\S", self.text)
+                if first:
+                    start = self.text.rfind("\n", 0, first.start()) + 1
+            heading = HEADING.match(self.text, start)
+            titles.append(heading["title"].strip() if heading else "")
+        return titles
 
     def page(self, start, limit, chapter):
         if chapter is not None:

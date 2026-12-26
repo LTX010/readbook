@@ -138,7 +138,7 @@ class ReadingScope:
 ### 3.2 导入与即时检索
 
 1. 流式读入并检查 50 MiB 字节上限，校验编码，规范化，建立段落起点数组和章节位置。标题按整行匹配，兼容中文数字、阿拉伯数字和英文 Chapter。没有标题时按自然段累计约 2,500 字生成节序号。无换行超长段按固定上限切片，拼接后正文不变。
-2. 单事务写入书籍、进度及位置索引。导入失败回滚，正文可读与 AI 就绪分开报告。助手侧仅使用已经完整出现的标题及段落序号，未读章节标题不进 UI 或模型。
+2. 单事务写入书籍、进度及位置索引。导入失败回滚，正文可读与 AI 就绪分开报告。阅读器单独按需请求全书目录，按索引顺序展示章名，无标题时仅展示章号。目录不参与助手检索，不发送给模型，不改变已读边界。
 3. 划词时验证选区在已读范围内，从服务端原文取得查询词。首次提及用 `text.find(term, 0, cursor)`，此前最近一次用 `text.rfind(term, 0, selection_start)`。避免复制整个前缀，用段落起点二分定位命中。原文结果按位置分页。
 4. 带问题的 `search` 使用 [BM25 全文检索](../backend/bm25.py)。只看选区附近的关系探查仍沿用最近提及和首次提及策略。过长的句子不截成孤立断言提交给模型。
 5. 候选合计不超过 8 段、2200 字符。多步查找中重复命中的原句复用原有编号，只有新段落占用额外预算。返回前检查证据支持程度，最多展示 3 条已验证引文。无结果只说明当前检索不足。
@@ -342,6 +342,7 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 | `POST /books` | multipart 的 `file` | 201，`id, n_chars, chapter_count` | FR-01 |
 | `GET /books` | 无 | 书架条目、视口与进度 | FR-01 |
 | `DELETE /books/{id}` | 用户确认后执行 | 204，副本与任务已清理 | FR-01、FR-08 |
+| `GET /books/{id}/contents` | 无 | 按章号排序的章名列表，不含正文 | FR-02 |
 | `GET /books/{id}/page` | `start, limit` 或章序号 | 正文、起止位置、段落序号、章节范围、首个未读章、整章阈值 `read_seconds` | FR-02 |
 | `PATCH /books/{id}/progress` | `revision`、可选 `view_offset`，自动记录用 `auto_chapter`，回退用 `cursor, confirm=true` | `view_offset, cursor, revision`，自动记录另返回 `read_position` | FR-02、FR-08 |
 | `POST /books/{id}/mentions` | `revision, selection, before`，最后一项可选 | 首次、此前最近一次、已读命中分页及来源 | FR-03 |

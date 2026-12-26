@@ -203,12 +203,7 @@ mark {
   padding: 0 25px;
   height: 60px;
 }
-.readerBar .navBtn {
-  margin-left: -7px;
-}
 .count {
-  border-left: 1px solid var(--line);
-  padding-left: 21px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -381,7 +376,7 @@ mark {
 }
 .find,
 .question,
-.jump input {
+.jump .chapterSearch {
   padding: 0 12px;
   border: 1px solid #dce1db;
   border-radius: 9px;
@@ -395,7 +390,7 @@ mark {
 }
 .find:focus-within,
 .question:focus-within,
-.jump input:focus {
+.jump .chapterSearch:focus-within {
   border-color: #609386;
   box-shadow: 0 0 0 3px #60938612;
 }
@@ -612,7 +607,6 @@ mark {
   border-radius: 15px;
 }
 .mobileAgent,
-.closeAside,
 .veil {
   display: none;
 }
@@ -716,24 +710,132 @@ dialog p {
   font: 17px/2.1 var(--serif);
   white-space: pre-wrap;
 }
+@media (min-width: 841px) {
+  .layout.solo {
+    grid-template-columns: minmax(0, 900px);
+    justify-content: center;
+  }
+  .solo .asideWrap {
+    display: none;
+  }
+  .desktopAgent[aria-expanded="true"] {
+    background: var(--pale);
+    color: var(--green);
+  }
+}
+body:has(.contentsPanel[open]) {
+  overflow: hidden;
+}
+.contentsPanel {
+  width: min(410px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border-radius: 0 16px 16px 0;
+}
+.contentsPanel::backdrop {
+  backdrop-filter: none;
+  background: #172a2926;
+}
+.contentsPanel section {
+  padding-bottom: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.contentsPanel .dialogHead {
+  margin-bottom: 8px;
+}
+.contentsInfo,
+.contentsTools,
+.jump .chapterSearch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.contentsInfo,
+.contentsTools {
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+}
+.contentsInfo strong {
+  font: 600 20px var(--serif);
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.contentsInfo span {
+  flex-shrink: 0;
+}
 .jump {
-  height: 39px;
+  margin: 20px 0 12px;
   gap: 10px;
 }
+.jump .chapterSearch {
+  flex: 1;
+  height: 39px;
+  background: white;
+}
+.contentsTools {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.contentsTools button {
+  color: var(--green);
+  padding: 7px 0;
+}
 .toc {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin-top: 18px;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 2px 20px;
+  scrollbar-width: thin;
 }
-.toc button {
-  background: #f0f2ec;
-  height: 38px;
-  border-radius: 6px;
+.toc > button {
+  width: 100%;
+  padding: 0 10px;
+  min-height: 48px;
+  justify-content: start;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }
-.toc button[aria-pressed="true"] {
-  color: white;
-  background: var(--green);
+.toc > button:hover,
+.toc > button[aria-current] {
+  background: var(--pale);
+  border-radius: 8px;
+  color: var(--green);
+}
+.toc > button[aria-current] {
+  font-weight: 600;
+}
+.toc .chapterNo {
+  color: var(--muted);
+  flex: 0 0 5.6em;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.toc .chapterName {
+  flex: 1;
+  padding: 10px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.toc svg,
+.toc small {
+  color: var(--green);
+  flex-shrink: 0;
+}
+@media (max-width: 840px) {
+  .contentsPanel {
+    width: 100vw;
+    border-radius: 0;
+  }
 }
 .toast {
   position: fixed;
@@ -757,6 +859,10 @@ dialog p {
   color: var(--green);
 }
 @media (max-width: 1040px) {
+  .brand small,
+  .divider {
+    display: none;
+  }
   .layout {
     gap: 16px;
     grid-template-columns: minmax(0, 1fr) 325px;
@@ -775,8 +881,6 @@ dialog p {
   }
 }
 @media (max-width: 840px) {
-  .brand small,
-  .divider,
   .crumb {
     display: none;
   }
@@ -807,8 +911,8 @@ dialog p {
     max-height: 86dvh;
     min-height: 55dvh;
   }
-  .closeAside {
-    display: flex;
+  .desktopAgent {
+    display: none;
   }
   .mobileAgent {
     display: flex;
@@ -873,7 +977,6 @@ dialog p {
     height: 54px;
   }
   .count {
-    padding-left: 11px;
     font-size: 12px;
   }
   .readState,
@@ -911,5 +1014,25 @@ dialog p {
   }
   dialog section {
     padding: 19px;
+  }
+}
+
+@media (max-width: 440px) {
+  .bar .primary span {
+    display: none;
+  }
+  .bar .primary {
+    padding: 0 9px;
+  }
+}
+
+@media (max-width: 360px) {
+  .bar {
+    gap: 3px;
+    padding: 0 9px;
+  }
+  .bar .navBtn {
+    gap: 4px;
+    padding: 5px;
   }
 }

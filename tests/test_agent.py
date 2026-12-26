@@ -347,3 +347,18 @@ def test_direct_plot_question_respects_scope(client):
     mark(client, path, 2, end)
     assert ask(question, 2).status_code == 409
     assert ask("钥匙交给了谁？", 3).json()["items"] == []
+
+
+def test_contents_returns_titles_without_changing_scope(client):
+    text = "\n　第一章 归来\n甲。\n第2章\n乙。\nChapter 3 Departure\n丙。"
+    path = import_book(client, text)
+    before = client.get(path + "/page").json()["book"]
+    assert client.get(path + "/contents").json() == {"titles": ["归来", "", "Departure"]}
+    assert client.get(path + "/page").json()["book"] == before
+    assert client.post(path + "/find", json={"term": "Departure", "revision": 0}).json() == {
+        "selection": None
+    }
+    plain = import_book(client, "海" * 5300)
+    assert client.get(plain + "/contents").json() == {"titles": ["", "", ""]}
+    assert client.delete(path).status_code == 204
+    assert client.get(path + "/contents").status_code == 404

@@ -46,7 +46,7 @@ export async function resume() {
   assert.match(q(".bounds").textContent, /第 1 章.*第 6 段/);
   const saved = await book();
   await click("目录");
-  await click("第 2 章");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
   await wait(() => q("h1").textContent === "晴天", "Second chapter");
   assert(!q("dialog"));
   await lastProgress.response;
