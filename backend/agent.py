@@ -12,7 +12,18 @@ import httpx
 from .comparison import comparison, lookup_comparison
 from .evidence import needs_explanation, select_evidence
 from .inference import Action, Answer
-from .planning import Rejected, Session, Span, needs_planning, route, trace_relations
+from .planning import (
+    Rejected,
+    Session,
+    Span,
+    chain_evidence,
+    matches_transfer,
+    needs_planning,
+    relation_evidence,
+    route,
+    trace_relations,
+    transferred,
+)
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
 
@@ -42,9 +53,27 @@ class ReadingTools:
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
-    def relations(self, *, prioritize=True, predicate=None, incoming=None):
+    def relations(self, *, prioritize=True, predicate=None, incoming=None, question=""):
         self.calls.append("relations")
         spans = self.search("")
+        if question and predicate:
+            # Middle chapters may be outside the first/last mention window.
+            spans = sorted(set(spans + self.search(question)))
+            # A frequent speaker may crowd a rare handoff out of both windows.
+            # Probe only the first and last visible occurrence of the named item.
+            item = transferred(question) if predicate == "GIVE" else None
+            text = self.prefix.text
+            if item and item not in {"它", "他", "她"} and not any(
+                item in text[a:b] and self.term in text[a:b] for a, b in spans
+            ):
+                for pos in {text.find(item), text.rfind(item)}:
+                    if pos >= 0:
+                        spans.extend(
+                            (a, b)
+                            for a, b in self.prefix.nearby(pos)
+                            if a <= pos < b and self.term in text[a:b]
+                        )
+                spans = sorted(set(spans))
         positions = [a for a, b in spans] + [self.sel.start] if prioritize else []
         found = self.get_links(
             self.prefix.scope, self.term, positions, predicate=predicate, incoming=incoming
@@ -56,6 +85,12 @@ class ReadingTools:
             and (incoming is None or (edge[2] == self.term) == incoming)
         ]
         links = sorted(set(found + literal), key=lambda v: (-v[4], v[0], v[1], v[2]))
+        if predicate == "GIVE":
+            links = [
+                link
+                for link in links
+                if matches_transfer(question, self.prefix.text[link[3] : link[4]], link[0], link[2])
+            ]
         return [
             {"subject": s, "predicate": p, "object": o, "start": a, "end": b}
             for s, p, o, a, b in links[:8]
@@ -136,6 +171,11 @@ class ReadingAgent:
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
             spans = select_evidence(session, spans, model=engine == "model")
+        if spans and engine == "model":
+            if intent == "chain":
+                spans = chain_evidence(session, spans)
+            elif intent == "relations":
+                spans = relation_evidence(session, spans)
         items = tools.verify(spans)
         self.store.meta(key, revision)
         status = "INSUFFICIENT" if not items else ("EVIDENCE" if engine == "model" else "RAW_ONLY")

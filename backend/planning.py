@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from .comparison import comparison
 from .evidence import needs_explanation
 from .inference import Action
+from .joins import normalize_item, secondary_clue, supports_action, transfer_item
 from .joint import evidence_groups, prioritize_group
-from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS
+from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS, literal_links
 
 MAX_STEPS = 4
 MAX_QUOTES = 8
@@ -28,12 +29,18 @@ def route(question):
         return "abstain"
     if followup(question):
         return "chain"
+    # A time word may modify the thing asked about, not a mention lookup.
+    if re.search("哪年|哪一年|哪天|几月|相隔|相差|早几|晚几|实际.*日期|[报开喊出]价多少", question):
+        return "search"
     if PREVIOUS.search(question):
         return "previous"
     if FIRST.search(question):
         return "first"
     # A relation alone cannot explain why or how many times it occurred.
-    if needs_explanation(question):
+    if needs_explanation(question) or re.search(
+        "亲属关系|师生关系|什么关系|有(?:什么|何)帮助|最终的?目的|谁借给|谁寄.*给|收到的.*谁赠",
+        question,
+    ):
         return "search"
     if RELATION.search(question):
         return "relations"
@@ -48,12 +55,21 @@ def needs_planning(intent, question):
     return True
 
 
+def needs_third_lookup(question):
+    return bool(
+        re.search("以什么名字|以什么化名|用什么名字", question)
+        or (re.search("几点|何时", question) and re.search("要求|通知|指示|命令|提醒", question))
+    )
+
+
 def followup(question):
-    """Recognize explicit two-hop questions without guessing arbitrary entities."""
+    """Recognize explicit follow-ups without guessing arbitrary entities."""
     for join in FOLLOW.finditer(question):
         left, right = question[: join.start()], question[join.end() :]
         if not RELATION.search(left):
             continue
+        if needs_third_lookup(right):
+            return left, "search", right
         if FIRST.search(right):
             return left, "first", right
         if PREVIOUS.search(right):
@@ -90,6 +106,58 @@ def relation_filter(term, question):
     return verb.lastgroup, incoming
 
 
+TRANSFER = re.compile(rf"[把将]([\w·]{{1,12}}?)(?:{VERBS['GIVE']})")
+
+
+def transferred(text):
+    match = TRANSFER.search(text)
+    if not match:
+        return None
+    return normalize_item(match[1])
+
+
+def matches_transfer(question, text, subject, recipient):
+    requested = transferred(question)
+    if not requested or requested in {"它", "他", "她"}:
+        return True
+    actual = transfer_item(text, subject, recipient)
+    if not actual or not actual.endswith(requested):
+        return False
+    # A question may omit a possessor or color. Keep the original item for
+    # comparing handoffs, so e.g. a red ticket cannot become a blue one.
+    modifier = actual.removesuffix(requested)
+    return (
+        not modifier
+        or modifier.endswith("的")
+        or bool(re.fullmatch("[红橙黄绿青蓝紫白黑灰粉棕褐金银]色?", modifier))
+    )
+
+
+def relation_evidence(session, spans):
+    """A model may select a search quote instead of using the relations tool."""
+    question = session.question
+    term = session.tools.term
+    predicate, incoming = relation_filter(term, question)
+    text = session.tools.prefix.text
+    links = [
+        (edge["subject"], edge["predicate"], edge["object"], session.spans[edge["id"]])
+        for step in session.observations
+        if step["term"] == term
+        for edge in step.get("links", [])
+    ]
+    links.extend(
+        (sub, pred, obj, (a, b)) for sub, pred, obj, a, b in literal_links(text, spans, term)
+    )
+    valid = {
+        span
+        for sub, pred, obj, span in links
+        if (not predicate or pred == predicate)
+        and (incoming is None or (sub != term) == incoming)
+        and (pred != "GIVE" or matches_transfer(question, text[slice(*span)], sub, obj))
+    }
+    return [span for span in spans if span in valid]
+
+
 def partners(step):
     """Yield only endpoints actually observed on matching relation edges."""
     for link in step["links"]:
@@ -99,9 +167,75 @@ def partners(step):
         yield link["object" if outgoing else "subject"], link["id"]
 
 
-def trace_relations(session):
+def _third_span(session, allowed, right, person, eid):
+    clue = secondary_clue(right, person, session.quote(eid))
+    if not clue:
+        return None
+    for step in session.observations:
+        if (step["source"], step["term"], step["tool"]) != (eid, clue, "search"):
+            continue
+        for rid in step["ids"]:
+            span = session.spans[rid]
+            if (
+                span in allowed
+                and span[0] > session.spans[eid][0]
+                and supports_action(right, clue, session.quote(rid))
+            ):
+                return span
+    return None
+
+
+def chain_evidence(session, spans):
+    """Accept only selected paths whose follow-ups cite the preceding evidence ID."""
     left, tool, right = followup(session.question)
     sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
+    allowed = set(spans)
+    roots = {
+        (partner, source)
+        for step in session.observations
+        if step["tool"] == "relations" and not step["source"]
+        for partner, source in partners(step)
+        if session.spans[source] in allowed
+    }
+    for step in session.observations:
+        person, source = step["term"], step["source"]
+        if step["tool"] != tool or (person, source) not in roots:
+            continue
+        start = session.spans[source]
+        if tool == "relations":
+            targets = [(other, eid) for other, eid in partners(step) if other != session.tools.term]
+        else:
+            targets = [(None, eid) for eid in step["ids"]]
+        for other, eid in targets:
+            end = session.spans[eid]
+            if end not in allowed or (sequential and end[0] <= start[0]):
+                continue
+            if (
+                tool == "relations"
+                and relation_filter(session.tools.term, left) == ("GIVE", False)
+                and relation_filter(person, right) == ("GIVE", False)
+            ):
+                item = transfer_item(session.quote(source), session.tools.term, person)
+                if (
+                    end <= start
+                    or not item
+                    or transfer_item(session.quote(eid), person, other) != item
+                ):
+                    continue
+            if tool == "search":
+                if needs_third_lookup(right):
+                    last = _third_span(session, allowed, right, person, eid)
+                    if last and start != end and start != last:
+                        return [start, end, last]
+                    continue
+                if not any(person + cue in session.quote(eid) for cue in SPEECH_MARKERS):
+                    continue
+            return list(dict.fromkeys([start, end]))
+    return []
+
+
+def trace_relations(session):
+    left, tool, right = followup(session.question)
     first = session.execute(Action(tool="relations"), relation_question=left)
     tried = {session.tools.term}
     for partner, source in partners(first):
@@ -113,25 +247,16 @@ def trace_relations(session):
         step = session.execute(
             Action(tool=tool, source=source, term=partner), relation_question=right
         )
-        if tool == "relations":
-            found = None
-            for other, eid in partners(step):
-                if other == session.tools.term:
-                    continue
-                if sequential and session.spans[eid][0] <= session.spans[source][0]:
-                    continue
-                found = eid
-                break
-        elif tool == "search":
-            cues = [partner + marker for marker in SPEECH_MARKERS]
-            found = next(
-                (eid for eid in step["ids"] if any(cue in session.quote(eid) for cue in cues)),
-                None,
-            )
-        else:
-            found = next(iter(step["ids"]), None)
-        if found:
-            return session.select(list(dict.fromkeys([source, found])))
+        if tool == "search" and needs_third_lookup(right):
+            for eid in step["ids"]:
+                clue = secondary_clue(right, partner, session.quote(eid))
+                if session.remaining and clue and clue not in tried:
+                    tried.add(clue)
+                    session.execute(Action(tool="search", source=eid, term=clue))
+                    break
+        path = chain_evidence(session, session.spans.values())
+        if path:
+            return path
     return []
 
 
@@ -247,7 +372,15 @@ class Session:
             and route(self.question) == "search"
             and not comparison(self.question)
         )
-        if not single and not self.observations:
+        if not single and (
+            not self.observations
+            or (
+                len(self.observations) == 1
+                and needs_third_lookup(self.question)
+                and count > 1
+                and budget > 1
+            )
+        ):
             # Plain searches may need both a statement and its attribution.
             # Leave two slots and a quarter of the text budget for a follow-up.
             if plain:
@@ -263,8 +396,19 @@ class Session:
             # while retrieving, then charge only new IDs against the budget below.
             spans = target.search(self.question, count + len(self.spans), budget + self.chars)
         elif name == "relations":
+            if not relation_question:
+                plan = followup(self.question)
+                if plan:
+                    relation_question = plan[2] if action.source else plan[0]
+                elif route(self.question) == "relations":
+                    relation_question = self.question
             predicate, incoming = relation_filter(target.term, relation_question)
-            edges = target.relations(prioritize=single, predicate=predicate, incoming=incoming)
+            edges = target.relations(
+                prioritize=single,
+                predicate=predicate,
+                incoming=incoming,
+                question=relation_question,
+            )
             spans = [(e["start"], e["end"]) for e in edges]
         elif name in {"first", "previous"}:
             hit = target.mentions()[name]
