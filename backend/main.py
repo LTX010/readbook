@@ -33,6 +33,7 @@ class Change(Version):
     view_offset: int | None = None
     cursor: int | None = None
     confirm: bool = False
+    auto_chapter: int | None = Field(default=None, ge=1)
 
 
 class Selected(Version):
@@ -152,11 +153,17 @@ def create_app(directory=None, model=None, samples=None):
             **idx.page(start, limit, chapter),
             book=meta,
             read_position=idx.position(meta["cursor"] - 1) if meta["cursor"] else None,
+            unread_chapter=idx.position(meta["cursor"])["chapter"]
+            if meta["cursor"] < meta["n_chars"]
+            else None,
         )
 
     @api.patch("/api/books/{key}/progress")
     async def progress(key: str, data: Change):
-        return store.progress(key, data)
+        result = store.progress(key, data)
+        if data.auto_chapter is not None:
+            result["read_position"] = store.index(key).position(result["cursor"] - 1)
+        return result
 
     @api.post("/api/books/{key}/mentions")
     async def mentions(key: str, data: Lookup):

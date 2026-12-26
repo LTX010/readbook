@@ -16,7 +16,6 @@ import {
   X,
   Trash2,
   List,
-  Bookmark,
   BookmarkCheck,
   Type,
   Sparkles,
@@ -38,18 +37,12 @@ import {
   chars,
   progress,
 } from "./api";
+import { useAutoRead } from "./useAutoRead";
 import { Assistant } from "./Assistant";
 import { Harbor } from "./Illustrations";
 import "./style.css";
 
-type Modal =
-  | "library"
-  | "contents"
-  | "mark"
-  | "delete"
-  | "source"
-  | "type"
-  | "import";
+type Modal = "library" | "contents" | "delete" | "source" | "type" | "import";
 
 function Dialog({
   children,
@@ -109,8 +102,8 @@ function App() {
   const [modal, updateModal] = useState<Modal>();
   const [remove, setRemove] = useState<Book>();
   const [source, setSource] = useState<Quote & Position>();
-  const [end, setEnd] = useState(0);
-  const [sample, setSample] = useState("");
+  const [navigating, setNavigating] = useState(false);
+  const [corrected, setCorrected] = useState<Page>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [size, setSize] = useState(
@@ -123,9 +116,16 @@ function App() {
   const restoreOffset = useRef<number | null>(null);
   const request = useRef(0);
   // Chapter navigation must read the revision committed by a pending mark.
-  const pendingMarks = useRef(new Map<string, Promise<Book>>());
+  const pendingProgress = useRef(new Map<string, Promise<Book>>());
   const dialog = useRef(0);
   const book = page?.book;
+  const auto = useAutoRead(
+    page,
+    reading,
+    !!modal || navigating || corrected === page,
+    openAside,
+    completeChapter,
+  );
   const controller = useRef<BroadcastChannel | null>(null);
   // A preview belongs to the selection and dialog that requested it.
   const setAnchor = (next: Span | null) => {
@@ -160,14 +160,16 @@ function App() {
   async function load(
     b: Book,
     params = "start=" + b.view_offset,
-    scroll = true,
     preserve: Span | null = null,
+    correction = false,
   ) {
+    auto.stop.current();
     const id = ++request.current;
+    setNavigating(true);
     clear();
     setAside(false);
     try {
-      const pending = pendingMarks.current.get(b.id);
+      const pending = pendingProgress.current.get(b.id);
       if (pending) {
         await pending;
         if (id !== request.current) return;
@@ -177,8 +179,10 @@ function App() {
       const viewedAt = params.startsWith("start=")
         ? Number(params.slice(6))
         : p.start;
-      restoreOffset.current = scroll ? viewedAt : null;
+      restoreOffset.current = viewedAt;
+      setCorrected(correction ? p : undefined);
       setPage(p);
+      setNavigating(false);
       setAnchor(preserve);
       setAside(!!preserve);
       setReady(true);
@@ -194,7 +198,10 @@ function App() {
         });
       }
     } catch (e) {
-      if (id === request.current) fail(e);
+      if (id === request.current) {
+        setNavigating(false);
+        fail(e);
+      }
     }
   }
   async function init() {
@@ -320,49 +327,74 @@ function App() {
       fail(e);
     }
   }
-  function mark(at: number) {
-    if (!page) return;
-    if (at === page.book.cursor) {
-      setError("已读标记就在这里");
-      return;
-    }
-    const here = chars(page.text);
-    setSample(
-      at
-        ? here
-            .slice(Math.max(0, at - page.start - 36), at - page.start)
-            .join("")
-            .trim()
-        : "",
-    );
-    setEnd(at);
-    setModal("mark");
+  function saveProgress(
+    b: Book,
+    change: { auto_chapter: number; view_offset?: number },
+  ): Promise<Book & { read_position: Position }>;
+  function saveProgress(
+    b: Book,
+    change: { confirm: true; cursor: number },
+  ): Promise<Book>;
+  function saveProgress(b: Book, change: object) {
+    const write = api<Book>(
+      "/" + b.id + "/progress",
+      "PATCH",
+      {
+        revision: b.revision,
+        ...change,
+      },
+      { keepalive: true },
+    ).finally(() => pendingProgress.current.delete(b.id));
+    pendingProgress.current.set(b.id, write);
+    return write;
   }
-  async function confirmMark() {
-    if (!page || !book || pendingMarks.current.has(book.id)) return;
-    // A newer navigation must win even if this write finishes afterwards.
-    const id = ++request.current;
+
+  async function completeChapter(current: Page) {
+    const previous = current.book;
+    if (pendingProgress.current.has(previous.id)) return;
+    const id = request.current;
+    try {
+      const updated = await saveProgress(previous, {
+        auto_chapter: current.chapter,
+        view_offset: visiblePosition(reading.current, current.start),
+      });
+      controller.current?.postMessage(previous.id);
+      if (id !== request.current) return;
+      // Keep the viewport in place. Only the assistant's authorized scope changes.
+      setPage({
+        ...current,
+        book: updated,
+        read_position: updated.read_position,
+        unread_chapter:
+          updated.cursor === updated.n_chars ? null : current.chapter + 1,
+      });
+    } catch (e) {
+      if (id === request.current) fail(e);
+    }
+  }
+
+  async function rollback(end: number) {
+    if (
+      !book ||
+      !page ||
+      end >= book.cursor ||
+      pendingProgress.current.has(book.id)
+    )
+      return;
     const keep = anchor && anchor.end <= end ? anchor : null;
-    // Include a pending scroll in the same revision change. Rollback positions
-    // are set by the server, independently of the current viewport.
-    const view_offset =
-      end < book.cursor
-        ? undefined
-        : visiblePosition(reading.current, page.start);
+    const id = ++request.current;
+    auto.stop.current();
+    setNavigating(true);
     clear();
     setAside(false);
     try {
-      const write = api<Book>("/" + book.id + "/progress", "PATCH", {
-        revision: book.revision,
+      const b = await saveProgress(book, {
         confirm: true,
         cursor: end,
-        view_offset,
       });
-      pendingMarks.current.set(book.id, write);
-      const b = await write.finally(() => pendingMarks.current.delete(book.id));
       controller.current?.postMessage(book.id);
       if (id !== request.current) return;
-      await load(b, undefined, end < book.cursor, keep);
+      await load(b, undefined, keep, true);
     } catch (e) {
       if (id !== request.current) return;
       fail(e);
@@ -412,7 +444,7 @@ function App() {
     const end = offset(range.endContainer, range.endOffset);
     if (start < 0 || end <= start) return;
     if (end - start > 24 || /\s/.test(selection.toString())) {
-      mark(end);
+      setAnchor(null);
       return;
     }
     setAnchor({ start, end });
@@ -498,18 +530,26 @@ function App() {
                 第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
               </span>
               <div className="space" />
-              <button
-                className="markBtn"
-                onClick={() => mark(page.end)}
-                disabled={page.end === book.cursor}
-              >
-                {page.end === book.cursor ? (
-                  <BookmarkCheck size={16} />
-                ) : (
-                  <Bookmark size={16} />
-                )}
-                {page.end === book.cursor ? "已读至本页" : "标记本页已读"}
-              </button>
+              {auto.gap ? (
+                <button
+                  className="resumeRead"
+                  onClick={() => load(book, "start=" + book.cursor)}
+                >
+                  继续读第 {page.unread_chapter} 章
+                </button>
+              ) : (
+                <span className="readState">
+                  {book.cursor >= page.chapter_end ? (
+                    <>
+                      <BookmarkCheck size={15} /> 已读
+                    </>
+                  ) : corrected === page ? (
+                    "已回退"
+                  ) : (
+                    "读到章末自动记录"
+                  )}
+                </span>
+              )}
             </div>
             <article>
               <div className="hero">
@@ -529,7 +569,6 @@ function App() {
               >
                 {rows.map(({ text, start, end, i }) => {
                   if (!text.trim() || (i === 0 && heading)) return null;
-                  const active = book.cursor > start && book.cursor <= end;
                   const cuts = [
                     ...new Set(
                       [
@@ -542,10 +581,7 @@ function App() {
                     ),
                   ].sort((a, b) => a - b);
                   return (
-                    <div
-                      className={"line" + (active ? " current" : "")}
-                      key={i}
-                    >
+                    <div className="line" key={i}>
                       <p data-pos={start}>
                         {cuts.slice(1).map((to, k) => {
                           const from = cuts[k];
@@ -567,35 +603,10 @@ function App() {
                           );
                         })}
                       </p>
-                      <button
-                        className="markLine"
-                        aria-label={
-                          "标记读到第 " + (i + page.paragraph) + " 段"
-                        }
-                        title="已读至此"
-                        onClick={() => mark(end)}
-                      >
-                        <Bookmark
-                          size={17}
-                          fill={active ? "currentColor" : "none"}
-                        />
-                      </button>
                     </div>
                   );
                 })}
               </div>
-              {anchor &&
-                anchor.start >= page.start &&
-                anchor.end <= page.end &&
-                anchor.end !== book.cursor && (
-                  <button
-                    className="floatingMark"
-                    onClick={() => mark(anchor.end)}
-                  >
-                    <Bookmark size={14} />
-                    {anchor.end < book.cursor ? "回退到选区" : "已读至选区"}
-                  </button>
-                )}
               <div className="pageNav">
                 <button
                   disabled={!page.start}
@@ -607,7 +618,10 @@ function App() {
                 <span>{progress(book)}% 已读</span>
                 <button
                   disabled={page.end === book.n_chars}
-                  onClick={() => load(book, "start=" + page.end)}
+                  onClick={() => {
+                    auto.stop.current(true);
+                    void load(book, "start=" + page.end);
+                  }}
                 >
                   下一页
                   <ChevronRight size={17} />
@@ -625,7 +639,8 @@ function App() {
               anchor={anchor}
               setAnchor={setAnchor}
               preview={preview}
-              mark={mark}
+              rollback={rollback}
+              gap={auto.gap}
               fail={fail}
               close={() => setAside(false)}
             />
@@ -713,25 +728,6 @@ function App() {
             <button onClick={hide}>取消</button>
             <button className="primary danger" onClick={destroy}>
               确认移除
-            </button>
-          </div>
-        </Dialog>
-      )}
-      {modal === "mark" && book && (
-        <Dialog
-          heading={end < book.cursor ? "回退已读位置？" : "标记已读至此？"}
-          close={hide}
-        >
-          {sample && <blockquote>…{sample}</blockquote>}
-          <p>
-            {end < book.cursor
-              ? "助手将收起之后的内容，重新按已读范围查找。"
-              : "从开头到这里都会用于前情查询。请确认你已经读过这些内容。"}
-          </p>
-          <div className="actions">
-            <button onClick={hide}>取消</button>
-            <button className="primary" onClick={confirmMark}>
-              {end < book.cursor ? "确认回退" : "确认已读"}
             </button>
           </div>
         </Dialog>

@@ -24,7 +24,7 @@
 flowchart TD
     UI[阅读器] -->|翻页或导入| Reader[正文服务]
     Reader --> Raw[(规范化正文和章节)]
-    UI -->|确认进度或回退| Progress[进度管理]
+    UI -->|自动记录进度或回退| Progress[进度管理]
     Progress --> DB[(SQLite)]
     UI -->|划词或提问| Gate[读取服务端已读快照]
     Gate --> Scope[有界原文与知识查询]
@@ -71,9 +71,13 @@ docs/                   本组文档
 文本只在导入时规范化一次，严格解码 UTF-8、去开头 BOM、CRLF 和 CR 转 LF。空行、引号、缩进保留，不执行全半角转换或 Unicode 归一化。之后所有位置都基于这份不可变正文，计量单位是 Unicode 码点，区间为左闭右开 `[start, end)`。
 
 - `view_offset` 记录读者实际打开的位置，可大于或小于已读边界。视口移动不增加权限。
-- `cursor` 是从正文开头连续确认读完的第一个未读位置。助手可以看到 `text[0:cursor]`，初始为 0。
+- `cursor` 是从正文开头连续读完后的第一个未读位置。助手可以看到 `text[0:cursor]`，初始为 0。
 - `revision` 每次修改已读边界时递增。每次导入生成新 `book_id`，即使文件名相同也不继承任何知识。前端每次导航增加请求序号。同一本书的跳章会等待尚未完成的已读标记写入，再读取新版本的页面。切换到其他书无需等待，原书的迟到响应不会触发跳转。
 - 后端 Python 使用码点切片。前端 DOM 选区偏移是 UTF-16 代码单元，按当前渲染片段计算 `Array.from(text.slice(0, domOffset)).length` 并加片段起点。反向定位也由片段内的码点到 DOM 偏移表转换。测试覆盖 emoji、扩展汉字、组合字符和跨节点选择。
+
+章节长度按换行归一化后的 Unicode 码点计算，包含标题和空白。服务端返回整章阈值 `min(10, 1 + ceil(章节长度 / 500))` 秒。前端用单调时钟累计同一本书、同一进度版本、同一章内连续翻页的阅读时间。页面隐藏、失焦、打开对话框或窄屏助手遮挡正文时暂停。切章或刷新后重新计时，不持久化尚未完成的分页记录。
+
+前端在末页底部可见或从末页向后翻页时检查时长。自动记录只提交章序号和视口，服务端根据进度版本和首个未读位置校验章节，自行计算章末。原有的 `cursor, confirm=true` 接口保留兼容性，阅读器仅在回退、重置时使用。回退后定位到新的已读边界。
 
 所有助手操作绑定服务端从数据库读出的 `(book_id, revision, cursor)` 快照。客户端的版本号用于检测过期，不用于授权。进度更新通过条件写入防止旧标签页覆盖新状态。
 
@@ -153,7 +157,7 @@ class ReadingScope:
 
 - 按前向扫描构造稳定块。累计到 1,500 字后遇自然段末即可封块，最长 3,000 字，必要时退到最近完整句末。超长无标点文本保留搜索能力，跨切点的不完整句不提取关系。
 - 已读边界处未封块的部分按需即时查询，不等待后文，也不因为全文后面有标点就扩大块。补充前文时最多向前取约 200 字完整句，记录实际输入的最大结束位置。
-- 问答优先同步读取候选证据。关系图优先提取当前命中的片段，其次最近已读块，再逐步补历史。不要在用户刚确认长进度时同时提交几千次推理。
+- 问答优先同步读取候选证据。关系图优先提取当前命中的片段，其次最近已读块，再逐步补历史。不要在进度大幅推进时同时提交几千次推理。
 - 一个后台消费者一次只领取一个任务。前台有请求等待时暂停领取，已开始的后台请求设超时。前台并发初值 2，后台 1，D1 依据实际 GPU 延迟和显存校准。限制队列数量，按完成情况续加。
 - 回退时停止发放超界任务，撤销旧版本的在途写入。已经计算的历史数据可以保留，读取时按 `max_input_end` 过滤。切回早期进度找不到可用的整块记录时即时查询早期前缀，禁止复用完整块的结论。
 - 每个任务以书籍、输入区间和处理版本唯一标识。`queued → running → done`，超时或格式异常最多重试 1 次，之后 `failed` 待手动重试。重启时将遗留的运行中任务恢复为待执行，重新核对当前进度。成功写事实与标记完成必须在同一事务。
@@ -336,8 +340,8 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 | `POST /books` | multipart 的 `file` | 201，`id, n_chars, chapter_count` | FR-01 |
 | `GET /books` | 无 | 书架条目、视口与进度 | FR-01 |
 | `DELETE /books/{id}` | 用户确认后执行 | 204，副本与任务已清理 | FR-01、FR-08 |
-| `GET /books/{id}/page` | `start, limit` 或章序号 | 正文、起止位置、段落序号，不作为助手证据接口 | FR-02 |
-| `PATCH /books/{id}/progress` | `revision, view_offset`，显式标记时额外提交 `cursor, confirm=true` | `view_offset, cursor, revision` | FR-02、FR-08 |
+| `GET /books/{id}/page` | `start, limit` 或章序号 | 正文、起止位置、段落序号、章节范围、首个未读章、整章阈值 `read_seconds` | FR-02 |
+| `PATCH /books/{id}/progress` | `revision`、可选 `view_offset`，自动记录用 `auto_chapter`，回退用 `cursor, confirm=true` | `view_offset, cursor, revision`，自动记录另返回 `read_position` | FR-02、FR-08 |
 | `POST /books/{id}/mentions` | `revision, selection, before`，最后一项可选 | 首次、此前最近一次、已读命中分页及来源 | FR-03 |
 | `POST /books/{id}/ask` | `revision, selection, question` | 状态、来源类别、原句与位置、执行步骤和回退原因 | FR-04 |
 | `GET /books/{id}/source` | `revision, start, end` | 经边界限制的来源原文及上下文 | FR-05 |

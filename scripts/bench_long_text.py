@@ -20,7 +20,7 @@ from playwright.async_api import async_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.main import create_app
+from backend.main import Change, create_app
 from backend.rules import literal_links
 from backend.text import sentences
 
@@ -138,10 +138,9 @@ async def jump(page, chapter):
     await expect(page.locator("h1")).to_have_text(f"航程{chapter}")
 
 
-async def mark(page, chapter):
-    await click(page, "标记本页已读")
-    await click(page, "确认已读")
-    await expect(page.locator(".bounds")).to_contain_text(f"已读至第 {chapter} 章")
+async def finish_chapter(page, chapter):
+    await page.locator(".pageNav").scroll_into_view_if_needed()
+    await expect(page.locator(".bounds")).to_contain_text(f"已读至第 {chapter} 章", timeout=15000)
 
 
 async def find(page, name, *, missing=False):
@@ -171,7 +170,7 @@ async def import_txt(page, source, store):
 
 
 async def exercise(page, store, key, text):
-    await mark(page, 1)
+    await finish_chapter(page, 1)
     await jump(page, 1000)
     first_half = await page.locator(".prose p").first.text_content()
     await click(page, "下一页")
@@ -182,7 +181,15 @@ async def exercise(page, store, key, text):
     await expect(page.locator(".prose p").last).to_have_text(ENDING)
     await find(page, "守灯人", missing=True)
     assert store.meta(key)["cursor"] == 2500
-    await mark(page, 2000)
+    # Seed the intervening 1,998 chapters for the full-prefix timing run.
+    # The UI must never grant this range merely because we jumped to the end.
+    await expect(page.locator(".resumeRead")).to_contain_text("第 2 章")
+    store.progress(
+        key, Change(revision=store.meta(key)["revision"], cursor=SIZE - 2500, confirm=True)
+    )
+    await page.reload()
+    await expect(page.locator("h1")).to_have_text("航程2000")
+    await finish_chapter(page, 2000)
     meta = store.meta(key)
     assert meta["cursor"] == SIZE
     before = store.analysis(key, meta["revision"])

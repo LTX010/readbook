@@ -11,7 +11,15 @@ export type Book = {
 export type Position = { chapter: number; paragraph: number };
 export type Span = { start: number; end: number };
 export type Page = Span &
-  Position & { book: Book; text: string; read_position: Position | null };
+  Position & {
+    book: Book;
+    text: string;
+    read_position: Position | null;
+    chapter_start: number;
+    chapter_end: number;
+    unread_chapter: number | null;
+    read_seconds: number;
+  };
 export type Quote = Span & {
   text: string;
   left: string;

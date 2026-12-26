@@ -81,20 +81,31 @@ class TextIndex:
         )
         return {"chapter": chapter, "paragraph": paragraph}
 
+    def chapter_bounds(self, chapter):
+        if not 1 <= chapter <= len(self.starts):
+            raise Problem()
+        start = self.starts[chapter - 1]
+        stop = self.starts[chapter] if chapter < len(self.starts) else len(self.text)
+        return start, stop
+
     def page(self, start, limit, chapter):
         if chapter is not None:
-            if not 1 <= chapter <= len(self.starts):
-                raise Problem()
-            start = self.starts[chapter - 1]
+            start, _ = self.chapter_bounds(chapter)
         if not 0 <= start <= len(self.text):
             raise Problem()
         start = min(start, len(self.text) - 1)
-        ch = bisect_right(self.starts, start) - 1
-        base = self.starts[ch]
-        stop = self.starts[ch + 1] if ch + 1 < len(self.starts) else len(self.text)
+        base, stop = self.chapter_bounds(bisect_right(self.starts, start))
         start = base + ((start - base) // limit) * limit
         end = min(stop, start + limit)
-        return dict(start=start, end=end, text=self.text[start:end], **self.position(start))
+        return dict(
+            start=start,
+            end=end,
+            text=self.text[start:end],
+            **self.position(start),
+            chapter_start=base,
+            chapter_end=stop,
+            read_seconds=min(10, 1 + (stop - base + 499) // 500),
+        )
 
     def prefix(self, snap):
         if snap.cursor < self._bm25.cursor:
