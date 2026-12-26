@@ -233,7 +233,8 @@ def select_evidence(session, spans, *, model=False):
         return []
     # A local search arrives in BM25 order. For single facts, break ties on
     # statement-level coverage by relevance instead of returning every tie.
-    if not model and not creator and not re.search("哪些|分别|各自|所有|说[过了]什么", question):
+    multi = re.search("哪些|分别|各自|所有|说[过了]什么|谁.*谁", question)
+    if not model and not creator and not multi:
         return [max(eligible, key=lambda item: item[0])[1]]
     eligible.sort(reverse=True)
     return [span for score, span in eligible if model or creator or score == eligible[0][0]][:3]

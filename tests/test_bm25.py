@@ -92,6 +92,24 @@ def test_single_fact_uses_rarity_to_break_overlap_tie_without_citing_heading(tmp
         store.db.close()
 
 
+def test_two_endpoint_question_preserves_both_equally_relevant_quotes(tmp_path):
+    store = Store(tmp_path, "rules")
+    lines = ["时雨把木牌送给程安。", "程安把木牌交给周巧。"]
+    text = "\n".join(lines)
+    try:
+        key = store.add("story.txt", text.encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(text), confirm=True))
+        start = text.index("木牌")
+        result = asyncio.run(
+            ReadingAgent(store).run(
+                key, 1, Span(start, start + 2), "木牌经程安的手从谁那里转到了谁那里？"
+            )
+        )
+        assert [item["text"] for item in result["items"]] == lines
+    finally:
+        store.db.close()
+
+
 def test_local_and_model_paths_receive_distant_evidence_within_budget(tmp_path):
     store = Store(tmp_path, "rules")
     noise = "掌柜收起竹笛。\n" * 150
