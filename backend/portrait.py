@@ -5,6 +5,8 @@ import base64
 import binascii
 import json
 import os
+from collections import OrderedDict
+from secrets import token_urlsafe
 from weakref import WeakValueDictionary
 
 import httpx
@@ -91,6 +93,26 @@ class Portraits:
         self.service = service
         self.mode = service.mode if service else "disabled"
         self.locks = WeakValueDictionary()
+        self.cards = OrderedDict()
+
+    def remember(self, binding, card):
+        """Keep exactly the reviewed evidence for a click, without re-running a paid model."""
+        ref = token_urlsafe(18)
+        self.cards[ref] = (binding, card)
+        if len(self.cards) > 32:
+            self.cards.popitem(last=False)
+        return ref
+
+    def reviewed(self, binding, ref):
+        saved = self.cards.get(ref)
+        if not saved or saved[0] != binding:
+            raise Problem("PROFILE_EXPIRED", 422)
+        return saved[1]
+
+    def forget(self, key):
+        for ref, (binding, _) in list(self.cards.items()):
+            if binding[0].book_id == key:
+                del self.cards[ref]
 
     async def resolve(self, scope, card, candidate, generate=False):
         details = card["appearance"]
@@ -101,7 +123,8 @@ class Portraits:
 
         subject = json.dumps([card["name"], candidate], ensure_ascii=False)
         prompt = STYLE + "、".join(item["value"] for item in details)
-        end = max(item["source"]["end"] for item in details)
+        # The identity revelation may be later than the description itself.
+        end = max(max(item["source"]["end"], item.get("via", {}).get("end", 0)) for item in details)
         key = (scope.book_id, subject)
 
         def cached():

@@ -508,6 +508,15 @@ class Session:
         else:
             raise Rejected("invalid_action")
 
+        return self.record(action, target, spans, count, budget, edges)
+
+    def record(self, action, target, spans, count, budget, edges=()):
+        """Share the evidence registry and hard limits across reading tasks."""
+        if not self.remaining:
+            raise Rejected("budget")
+        name = action.tool
+        count = min(count, MAX_QUOTES - len(self.spans))
+        budget = min(budget, MAX_CHARS - self.chars)
         ids = {}
         known = {span: eid for eid, span in self.spans.items()}
         for a, b in spans:

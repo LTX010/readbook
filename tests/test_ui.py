@@ -262,3 +262,47 @@ def test_character_card_and_late_portraits(tmp_path, monkeypatch):
     assert len(prompts) == 3
     assert prompts[0] == prompts[1]
     assert "刨子" in prompts[2]
+
+
+def test_character_model_opt_in_and_trace(tmp_path, monkeypatch):
+    calls = []
+
+    class TextService(ExternalModel):
+        ready = True
+
+        def __init__(self):
+            pass
+
+        async def choose(self, data):
+            calls.append("review")
+            assert data["task"] == "profile"
+            return {
+                "identity": data["eligible"]["identity"],
+                "appearance": data["eligible"]["appearance"][:1],
+                "highlights": data["eligible"]["highlights"],
+            }
+
+        async def close(self):
+            pass
+
+    class ImageService:
+        mode = "local"
+
+        async def generate(self, prompt):
+            calls.append("image")
+            assert "青色长衫" in prompt and "折扇" not in prompt
+            return "data:image/png;base64,AA=="
+
+    monkeypatch.setattr("backend.main.configured_service", ImageService)
+    store = Store(tmp_path, "v1-rules")
+    try:
+        key = store.add("旧事.txt", "医师林安穿青色长衫。林安手持折扇。林安决定留下。".encode())[
+            "id"
+        ]
+        store.progress(key, Change(revision=0, auto_chapter=1))
+    finally:
+        store.db.close()
+    run_reader(
+        tmp_path, "reviewProfile", app=create_app(tmp_path, model=TextService(), samples=False)
+    )
+    assert calls == ["review", "image"]

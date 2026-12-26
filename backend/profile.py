@@ -5,19 +5,30 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 
+from .inference import Action, ProfileSelection
+from .planning import MAX_CHARS, MAX_QUOTES, Rejected, Session
 from .rules import GUESS, REPORTED
 from .text import HEADING, Problem, chapters
 
 ROLE = (
     r"医师|医生|医者|大夫|药师|木匠|铁匠|裁缝|书生|教师|老师|学生|掌柜|船夫|渔夫|"
     r"捕快|护法|使臣|师父|村长|骑士|道士|将领|镖师|丞相|邮差|侦探|警察|记者|画师|剑客|将军|侍卫|护卫|城主|族长|长老|宗主|门主|掌门|"
-    r"弟子|团长|佣兵|炼药师|拍卖师|导师|公主|皇子|皇帝|女王|陛下|使者|统领|队长|队员"
+    r"盟主|阁主|殿主|弟子|团长|佣兵|炼药师|拍卖师|导师|公主|皇子|皇帝|女王|陛下|使者|统领|队长|队员"
 )
 ORG = r"[\u4e00-\u9fff·]{1,10}?(?:佣兵团|学院|公会|家族|门派|商会|军团|宗|门|派|帮|阁|盟|族|家|殿|府|堂|寨)"
 BEFORE = re.compile(rf"(?:(?P<org>{ORG})的?)?(?P<role>{ROLE})$")
 AFTER = re.compile(
     rf"^(?:是[^，。！？]{{1,12}}的(?:父亲|母亲|师父|兄弟|朋友)，)?(?:，)?(?P<claim>自称|自言)?(?:原来|曾经|曾|现|又|也)?(?:是|为|担任|任|身为|乃)"
     rf"(?:一名|一位|个)?(?:(?P<org>{ORG})的?)?(?P<role>{ROLE})(?=$|[，。；！、])"
+)
+# Introductions can put the name last, after the office and other titles.
+INTRODUCTION = re.compile(
+    rf"(?:^|，)(?:他|她|此人|来人)(?:正|便|就)?是(?P<org>{ORG})?(?:的|现任)?(?P<role>{ROLE})"
+    r"(?:，(?:同时也是[\w·]{2,6}的(?:父亲|母亲|师父)|[一二三四五六七八九][星级品阶]\w{1,5})){0,2}，$"
+)
+FAMILY_ORDER = re.compile(r"^(?:在家中|在家里|家中)?排行(老?[一二三四五六七八九十]+)(?=[，。！])")
+ADDRESS = re.compile(
+    r"^(少爷|小姐|公子|先生|师兄|师弟|师姐|师妹|前辈|阁下|盟主|大人)(?=[，。！？、：”」])"
 )
 AFFILIATION = re.compile(
     rf"^(?:加入了?|拜入了?|来自|隶属于?|效力于|出身于?)({ORG})(?=$|[，。；！])"
@@ -130,9 +141,23 @@ def attributed(line, name):
     before, _, after = line.partition(name)
     if before.count("“") != before.count("”") or before.count("「") != before.count("」"):
         return None, None
+    if after in ("。", "！", "") and (intro := INTRODUCTION.search(before)):
+        return after, intro
     lead = re.split(r"[，,；]", before)[-1].strip()
     role = BEFORE.fullmatch(lead.removeprefix("另一个"))
-    if role or lead in ("", "另一个", "这时", "随后", "此时", "只见", "而"):
+    if role or lead in (
+        "",
+        "另一个",
+        "这时",
+        "随后",
+        "此时",
+        "只见",
+        "而",
+        "毕竟",
+        "原来",
+        "如今",
+        "其实",
+    ):
         return after, role
     if PARTNER.search(before) and re.match("同行|一起|一同|并肩|结伴|约定", after):
         return after, None
@@ -195,8 +220,22 @@ def belongs_to(chosen, roles, p, role):
     return [label for label in roles if label.endswith(title)] == [chosen]
 
 
-def profile(prefix, selection, candidate=None):
-    name = prefix.selection(selection)
+@dataclass(frozen=True)
+class ProfileTask:
+    candidate: int | None = None
+    allow_model: bool = False
+
+
+QUERIES = {
+    "identity": "身份 职务 担任 出任 所属 来自 化名 别名 本名 真名 自称",
+    "appearance": "外貌 身材 头发 眉毛 穿着 身穿 身着 衣衫 长袍 手持 佩戴",
+    "highlights": "说过什么 决定 选择 拒绝 保护 救下 交给 一同 承诺",
+}
+
+
+def collect(tools, candidate=None, *, follow=False):
+    """Get ranked, attributable evidence. Keep exact matches for rare descriptions."""
+    prefix, selection, name = tools.prefix, tools.sel, tools.term
     text = prefix.text
     # Derive even the location labels from the prefix. Later chapter headings
     # must not affect a previously issued card.
@@ -230,9 +269,21 @@ def profile(prefix, selection, candidate=None):
             "highlights": [],
         }
 
+    if follow:
+        hits = tools.search(" ".join(QUERIES.values()))
+        retrieval = dict.fromkeys(QUERIES, hits)
+    else:
+        retrieval = {field: tools.search(question) for field, question in QUERIES.items()}
+
+    def rank(field, p):
+        return next(
+            (i for i, (a, b) in enumerate(retrieval[field]) if a <= p.start < b), MAX_QUOTES
+        )
+
     identity = {}
     features = {}
     moments = {}
+    additional = {}
     anchor = roles[chosen] if chosen else Passage(selection.start, name)
 
     def add(kind, value, p):
@@ -249,6 +300,11 @@ def profile(prefix, selection, candidate=None):
                         add("别名", pair["nick"], p)
                     if pair["nick"] == name:
                         add("本名", pair["name"], p)
+        if certain:
+            before, _, suffix = p.text.partition(name)
+            # A form of address is evidence of a title in use, not a verified post.
+            if before.endswith(("“", "「")) and (title := ADDRESS.match(suffix)):
+                add("称谓", title[1], p)
         if tail is None:
             continue
         if certain:
@@ -257,6 +313,13 @@ def profile(prefix, selection, candidate=None):
                 add("自称" if claim else "身份", role["role"], p)
                 if role["org"] and not claim:
                     add("所属", role["org"], p)
+            # BM25 can surface uncommon office names outside our role vocabulary.
+            if not role and rank("identity", p) < MAX_QUOTES:
+                office = re.match(r"^(?:被任命为|出任|担任)([\w·]{2,12})(?=[，。；！]|$)", tail)
+                if office:
+                    add("身份", office[1], p)
+            if order := FAMILY_ORDER.match(tail):
+                add("排行", order[1], p)
             if match := AFFILIATION.match(tail):
                 add("所属", match[1], p)
             if match := re.match(
@@ -264,6 +327,11 @@ def profile(prefix, selection, candidate=None):
             ):
                 add("自称", match[1], p)
             description = tail[role.end() :] if role and role.re is AFTER else tail
+            if rank("appearance", p) < MAX_QUOTES:
+                # A short movement may precede a description of the same subject.
+                description = re.sub(
+                    r"^(?:走进屋内|走上前来|站起身来|推门而入|转过身来|缓步走来)，", "", description
+                )
             if not (role and role.groupdict().get("claim")):
                 for kind, value in visual_details(description):
                     if name not in value:
@@ -277,8 +345,9 @@ def profile(prefix, selection, candidate=None):
                 if speech
                 else (2 if re.search("决定|拒绝|救|帮助|保护|一同|交给|选择", tail) else 1)
             )
-            moments.setdefault(p.text, (score, p, "对白" if speech else "行动"))
-            if len(moments) > 3:
+            priority = (score, -rank("highlights", p), p.start)
+            moments.setdefault(p.text, (priority, p, "对白" if speech else "行动"))
+            if len(moments) > MAX_QUOTES:
                 # Prefer to retain a mix of speech and action.
                 weakest = min(
                     moments,
@@ -289,7 +358,23 @@ def profile(prefix, selection, candidate=None):
                     ),
                 )
                 del moments[weakest]
+        elif (
+            certain
+            and rank("highlights", p) < MAX_QUOTES
+            and re.match(r"^(?:把|将|替|为了|向|为)[^，。！？]{3,}", tail)
+            and not role
+        ):
+            # A directly attributed action outside the local verb list may
+            # still be representative. Let the selector judge the exact quote.
+            additional.setdefault(p.text, p)
 
+    ranked = sorted(moments.values(), key=lambda m: m[0], reverse=True)
+    if ranked:
+        # Keep one of each type in the local selection when both are available.
+        other = next((m for m in ranked if m[2] != ranked[0][2]), None)
+        if other:
+            ranked.remove(other)
+            ranked.insert(1, other)
     return {
         "name": name,
         "choices": [],
@@ -298,8 +383,147 @@ def profile(prefix, selection, candidate=None):
             *identity.values(),
         ],
         "appearance": list(features.values()),
-        "highlights": [
-            {"kind": kind, "source": source(p)}
-            for _, p, kind in sorted(moments.values(), key=lambda m: m[1].start)
-        ],
+        "highlights": [{"kind": kind, "source": source(p)} for _, p, kind in ranked]
+        + [{"kind": "行动", "source": source(p), "review": True} for p in additional.values()],
     }
+
+
+def interval(item):
+    return item["source"]["start"], item["source"]["end"]
+
+
+class ProfileSession(Session):
+    """Three targeted searches, plus at most one grounded alias follow-up."""
+
+    def __init__(self, tools, task):
+        super().__init__(tools, "整理人物身份、立绘依据和代表性言行")
+        self.task = task
+        self.pool = {field: {} for field in QUERIES}
+        self.aliases = []
+        self.links = {}
+
+    def prepare(self):
+        self.tools.calls.append("disambiguate")
+        self.base = collect(self.tools, self.task.candidate)
+        if self.base["choices"]:
+            return
+        # Several facts can share one citation. Reserve space for later fields.
+        self.anchor = self.base["identity"].pop(0)
+        self.base["identity"].sort(key=lambda item: item["kind"] == "称谓")
+        available = [field for field in QUERIES if self.base[field]]
+        for field in QUERIES:
+            if not self.remaining:
+                break
+            if field in available:
+                available.remove(field)
+            reserve = sum(min(480, len(self.base[f][0]["source"]["text"])) for f in available)
+            count = MAX_QUOTES - len(self.spans) - len(available)
+            budget = MAX_CHARS - self.chars - reserve
+            if field != "highlights":
+                count = min(3, count)
+            elif self.aliases and count > 1:
+                count -= 1
+                budget = max(480, budget - 480)
+            self.register(
+                Action(tool="search"), self.tools, {field: self.base[field]}, count, budget
+            )
+
+    def register(self, action, target, fields, count, budget):
+        spans = [interval(item) for items in fields.values() for item in items]
+        known = set(self.spans)
+        step = self.record(action, target, spans, count, budget)
+        step["facet"] = "alias" if action.source else next(iter(fields))
+        ids = {self.spans[eid]: eid for eid in step["ids"]}
+        for field, items in fields.items():
+            for item in items:
+                eid = ids.get(interval(item))
+                if not eid:
+                    continue
+                if action.source:
+                    if eid in known:
+                        continue
+                    self.links[eid] = action.source
+                elif (
+                    field == "identity"
+                    and item["kind"] in ("本名", "别名")
+                    and self.task.candidate is None
+                ):
+                    self.aliases.append({"source": eid, "term": item["value"]})
+                self.pool[field].setdefault(eid, []).append(item)
+
+    def follow(self, action):
+        if action.tool == "finish" and not action.source and not action.term:
+            return
+        if (
+            action.tool != "search"
+            or {"source": action.source, "term": action.term} not in self.aliases
+        ):
+            raise Rejected("invalid_action")
+        target = self.resolve(action)
+        data = collect(target, follow=True)
+        if data["choices"]:
+            return
+        fields = {
+            "appearance": data["appearance"],
+            "highlights": data["highlights"],
+            "identity": [i for i in data["identity"] if i["kind"] in ("身份", "所属")],
+        }
+        self.register(action, target, fields, MAX_QUOTES, MAX_CHARS)
+
+    def payload(self):
+        return {
+            "task": "profile",
+            "anchor": self.tools.term,
+            "question": self.question,
+            "observations": self.observations.copy(),
+            "evidence": {eid: self.quote(eid) for eid in self.spans},
+            "eligible": {k: list(v) for k, v in self.pool.items()},
+            "aliases": self.aliases,
+            "reading_order": sorted(self.spans, key=self.spans.get),
+        }
+
+    def trace(self):
+        return [
+            dict(step, facet=obs["facet"])
+            for step, obs in zip(super().trace(), self.observations, strict=True)
+        ]
+
+    def local_selection(self):
+        return ProfileSelection(
+            **{
+                field: [eid for eid, group in items.items() if not group[0].get("review")][:3]
+                for field, items in self.pool.items()
+            }
+        )
+
+    def materialize(self, selection):
+        """Models may choose IDs only. Re-read every quotation from the snapshot."""
+        if self.base["choices"]:
+            return self.base
+        output = {
+            "name": self.tools.term,
+            "choices": [],
+            "identity": [self.anchor],
+            "appearance": [],
+            "highlights": [],
+        }
+        for field, ids in selection.model_dump().items():
+            if not set(ids) <= self.pool[field].keys():
+                raise Rejected("invalid_selection")
+            if any(eid in self.links and self.links[eid] not in selection.identity for eid in ids):
+                raise Rejected("invalid_selection")
+            verified = {
+                (item["start"], item["end"]): item for item in self.tools.verify(self.select(ids))
+            }
+            for eid in sorted(ids, key=self.spans.get):
+                quote = verified[self.spans[eid]]
+                for item in self.pool[field][eid]:
+                    if item.get("value", "") not in quote["text"]:
+                        raise Rejected("invalid_selection")
+                    result = {**item, "source": {**item["source"], "text": quote["text"]}}
+                    result.pop("review", None)
+                    if eid in self.links:
+                        proof = self.links[eid]
+                        result["via"] = self.pool["identity"][proof][0]["source"]
+                    output[field].append(result)
+        return output

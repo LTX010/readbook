@@ -10,6 +10,48 @@ type Props = {
   fail: (e: unknown) => void;
 };
 
+const facets = {
+  identity: "基本身份",
+  appearance: "立绘依据",
+  highlights: "代表性言行",
+  alias: "沿已确认的别名补查",
+};
+
+function ProfileTrace({ card }: { card: Character }) {
+  const mode =
+    card.engine === "rules"
+      ? "本地规则"
+      : card.external
+        ? "外部模型"
+        : "本机模型";
+  return (
+    <>
+      {card.fallback && (
+        <p className="notice fallback" role="status">
+          {card.fallback === "timeout"
+            ? "模型响应超时"
+            : card.fallback === "unavailable"
+              ? "模型暂不可用"
+              : "模型选证未通过校验"}
+          ，已改用本地规则。
+        </p>
+      )}
+      <details className="toolTrace notice">
+        <summary>
+          {mode} · {card.steps.length} 次查找
+        </summary>
+        <ol>
+          {card.steps.map((step) => (
+            <li key={step.facet}>
+              {facets[step.facet]} · {step.ids.length} 条候选原文
+            </li>
+          ))}
+        </ol>
+      </details>
+    </>
+  );
+}
+
 function Location({ source }: { source: Citation }) {
   return (
     <span className="characterLocation">
@@ -29,8 +71,9 @@ export function CharacterProfile({
   const [candidate, setCandidate] = useState<number>();
   const [card, setCard] = useState<Character | null>();
   const resolved = useRef<Span | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"review" | "image" | null>(null);
   const [error, setError] = useState("");
+  const [imageError, setImageError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const active = useRef<AbortController | null>(null);
   const path = "/" + bookId + "/profile";
@@ -39,8 +82,9 @@ export function CharacterProfile({
     const controller = new AbortController();
     active.current = controller;
     setCard(undefined);
-    setPending(false);
+    setPending(null);
     setError("");
+    setImageError("");
     const { signal } = controller;
     async function load() {
       try {
@@ -78,20 +122,23 @@ export function CharacterProfile({
     return () => controller.abort();
   }, [bookId, path, revision, selection, candidate, attempt, fail]);
 
-  async function generate() {
+  async function submit(action: "review" | "image") {
     const signal = active.current?.signal;
     if (!signal || signal.aborted || !card || pending) return;
-    setPending(true);
+    setPending(action);
     setError("");
+    setImageError("");
     try {
       const data = await api<Character>(
-        path + "/portrait",
+        action === "image" ? path + "/portrait" : path,
         "POST",
         {
           revision,
           selection: resolved.current,
           candidate,
-          service: card.service,
+          ...(action === "image"
+            ? { service: card.service, profile_ref: card.profile_ref }
+            : { use_external: true }),
         },
         { signal },
       );
@@ -99,10 +146,12 @@ export function CharacterProfile({
     } catch (e) {
       if (signal.aborted) return;
       if (e instanceof ApiError && [404, 409].includes(e.status)) fail(e);
-      else
-        setError(e instanceof ApiError ? e.message : "生成失败，请稍后重试。");
+      else {
+        const report = action === "image" ? setImageError : setError;
+        report(e instanceof ApiError ? e.message : "请求失败，请稍后重试。");
+      }
     } finally {
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) setPending(null);
     }
   }
 
@@ -158,11 +207,34 @@ export function CharacterProfile({
     );
   }
 
-  const visualSources = new Map(
-    card.appearance.map(({ source }) => [source.start, source]),
-  );
+  const visualSources = new Map<number, Citation>();
+  for (const { source, via } of card.appearance) {
+    visualSources.set(source.start, source);
+    if (via) visualSources.set(via.start, via);
+  }
   return (
     <div className="character" aria-label="人物形象" role="region">
+      {card.external &&
+        card.engine === "rules" &&
+        card.steps.some((step) => step.ids.length > 0) && (
+          <div className="profileReview">
+            <p className="notice">
+              使用外部文字模型时，会发送人名和相关已读候选原文。
+            </p>
+            <button
+              className="soft"
+              disabled={!!pending}
+              onClick={() => submit("review")}
+            >
+              {pending === "review" ? "正在核对证据…" : "用外部模型整理"}
+            </button>
+          </div>
+        )}
+      {error && (
+        <p className="notice fallback" role="status">
+          {error}
+        </p>
+      )}
       <section>
         <h3>
           <UserRound size={16} />
@@ -205,9 +277,9 @@ export function CharacterProfile({
             )}
             <details>
               <summary>立绘依据 · {visualSources.size} 处原文</summary>
-              {[...visualSources.values()].map((source) =>
-                quote(source, "原文"),
-              )}
+              {[...visualSources.values()]
+                .sort((a, b) => a.start - b.start)
+                .map((source) => quote(source, "原文"))}
             </details>
             {!card.image && (
               <>
@@ -225,18 +297,18 @@ export function CharacterProfile({
                     </p>
                     <button
                       className="soft"
-                      disabled={pending}
-                      onClick={generate}
+                      disabled={!!pending}
+                      onClick={() => submit("image")}
                     >
-                      {pending
+                      {pending === "image"
                         ? "正在生成立绘…"
-                        : error
+                        : imageError
                           ? "重新生成"
                           : "生成立绘"}
                     </button>
-                    {error && (
+                    {imageError && (
                       <p className="notice" role="status">
-                        {error}
+                        {imageError}
                       </p>
                     )}
                   </>
@@ -257,6 +329,7 @@ export function CharacterProfile({
           <p className="notice">暂未找到能明确归于此人的言行。</p>
         )}
       </section>
+      <ProfileTrace card={card} />
     </div>
   );
 }

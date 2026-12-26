@@ -436,3 +436,25 @@ export async function characterFromUnreadPage() {
   assert(!q(".character") && !q(".portrait"));
   assert.equal((await book()).revision, revision);
 }
+
+export async function reviewProfile() {
+  await click("形象");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(
+    () => q(".visualTraits")?.textContent.includes("折扇"),
+    "Original profile",
+  );
+  assert.match(q(".character .toolTrace").textContent, /本地规则.*3 次查找/);
+  assert.match(q(".profileReview").textContent, /人名和相关已读候选原文/);
+  await click("用外部模型整理");
+  await wait(
+    () => q(".character .toolTrace")?.textContent.includes("外部模型"),
+    "Model review",
+  );
+  assert.equal(q(".visualTraits").textContent, "穿青色长衫");
+  assert(!q(".portrait img"));
+  await click("生成立绘");
+  await wait(() => q(".portrait img"), "Use reviewed image traits");
+  assert.match(q(".character .toolTrace").textContent, /外部模型/);
+}

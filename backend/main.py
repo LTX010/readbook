@@ -15,9 +15,9 @@ from .external import ExternalModel, load_external_model
 from .inference import Model, Strict, monitor
 from .jobs import worker
 from .portrait import Portraits, configured_service
-from .profile import profile
+from .profile import ProfileTask
 from .storage import Store
-from .text import MAX_BYTES, Problem
+from .text import MAX_BYTES, Problem, Snapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,12 +42,17 @@ class Selected(Version):
     selection: Range
 
 
-class ProfileRequest(Selected):
+class CharacterRequest(Selected):
     candidate: int | None = Field(default=None, ge=0)
 
 
-class PortraitRequest(ProfileRequest):
+class ProfileRequest(CharacterRequest):
+    use_external: bool = False
+
+
+class PortraitRequest(CharacterRequest):
     service: str
+    profile_ref: str | None = Field(default=None, max_length=64)
 
 
 class Lookup(Selected):
@@ -157,6 +162,7 @@ def create_app(directory=None, model=None, samples=None):
     @api.delete("/api/books/{key}", status_code=204)
     async def delete(key: str):
         store.delete(key)
+        api.state.portraits.forget(key)
         return Response(status_code=204)
 
     @api.get("/api/books/{key}/contents")
@@ -184,17 +190,29 @@ def create_app(directory=None, model=None, samples=None):
     @api.patch("/api/books/{key}/progress")
     async def progress(key: str, data: Change):
         result = store.progress(key, data)
+        if result["revision"] != data.revision:
+            api.state.portraits.forget(key)
         if data.auto_chapter is not None:
             result["read_position"] = store.index(key).position(result["cursor"] - 1)
         return result
 
-    async def character(key: str, data: ProfileRequest, generate=False):
-        prefix = store.visible(key, data.revision)
-        card = await asyncio.to_thread(profile, prefix, data.selection, data.candidate)
-        store.meta(key, data.revision)
+    async def character(key: str, data: ProfileRequest | PortraitRequest):
         portraits = api.state.portraits
-        image = await portraits.resolve(prefix.scope, card, data.candidate, generate)
-        return {**card, "image": image, "service": portraits.mode, **prefix.scope.fields()}
+        generate = isinstance(data, PortraitRequest)
+        scope = Snapshot(key, data.revision, store.meta(key, data.revision)["cursor"])
+        binding = (scope, data.selection.start, data.selection.end, data.candidate)
+        external = isinstance(llm, ExternalModel)
+        if generate and data.profile_ref:
+            card = portraits.reviewed(binding, data.profile_ref)
+        else:
+            task = ProfileTask(
+                data.candidate, allow_model=not generate and (not external or data.use_external)
+            )
+            card = await agent.run(key, data.revision, data.selection, task)
+            if card["engine"] == "model" and card["appearance"]:
+                card["profile_ref"] = portraits.remember(binding, card)
+        image = await portraits.resolve(scope, card, data.candidate, generate)
+        return {**card, "image": image, "service": portraits.mode, "external": external}
 
     @api.post("/api/books/{key}/profile")
     async def get_profile(key: str, data: ProfileRequest):
@@ -204,7 +222,7 @@ def create_app(directory=None, model=None, samples=None):
     async def generate_portrait(key: str, data: PortraitRequest):
         if data.service != api.state.portraits.mode:
             raise Problem("PORTRAIT_CONFIG_CHANGED", 422)
-        return await character(key, data, generate=True)
+        return await character(key, data)
 
     @api.post("/api/books/{key}/mentions")
     async def mentions(key: str, data: Lookup):

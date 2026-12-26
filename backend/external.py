@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from .inference import ASK, PLAN, Action, Answer
+from .inference import ASK, PLAN, PROFILE_PLAN, PROFILE_SELECT, Action, Answer, ProfileSelection
 
 
 def load_external_model(path: Path):
@@ -64,9 +64,12 @@ class ExternalModel:
         await self.client.aclose()
 
     async def plan(self, data):
-        return await self._request(Action, PLAN, data)
+        prompt = PROFILE_PLAN if data.get("task") == "profile" else PLAN
+        return await self._request(Action, prompt, data)
 
     async def choose(self, data):
+        if data.get("task") == "profile":
+            return await self._request(ProfileSelection, PROFILE_SELECT, data)
         return await self._request(Answer, ASK, data)
 
     async def _request(self, schema, prompt, data):
