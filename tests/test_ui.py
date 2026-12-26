@@ -185,6 +185,7 @@ def test_assistant_degradation_and_recovery(tmp_path, scenario):
         "restoreBeforeMark",
         "retryAutoSave",
         "cancelAutoSaveRetry",
+        "nextOnSaveFailure",
     ],
 )
 def test_automatic_chapter_progress(tmp_path, scenario):
@@ -240,3 +241,27 @@ def test_external_mode_in_all_question_fields(tmp_path):
     run_reader(tmp_path, "externalQuestions", app=create_app(tmp_path, model=model, samples=False))
     assert model.questions == ["谁捡起了伞？", "谁留下了信？", "谁捡起了伞？"]
     assert model.plans == [q for q in model.questions for _ in range(2)]
+
+
+@pytest.mark.parametrize("scenario", ["immersive", "typography", "interruptedChapter"])
+def test_reading_controls(tmp_path, scenario):
+    seed_story(tmp_path)
+    run_reader(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("scenario", ["immersiveAssistant", "immersiveMobile"])
+def test_immersive_assistant(tmp_path, scenario):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, scenario)
+
+
+def test_partial_progress_and_large_chapter(tmp_path):
+    store = Store(tmp_path, "v1-rules")
+    try:
+        first = "第一章 岸边\n".ljust(29, "海") + "\n"
+        text = first + "第二章 远航\n" + "🌊" * 55000 + "终点"
+        key = store.add("海路.txt", text.encode())["id"]
+        store.progress(key, Change(revision=0, auto_chapter=1, view_offset=len(first) + 3010))
+    finally:
+        store.db.close()
+    run_reader(tmp_path, "partialProgress")

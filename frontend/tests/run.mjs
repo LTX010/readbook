@@ -23,6 +23,10 @@ try {
     globalThis.setInterval = (fn, ms, ...args) =>
       schedule(fn, ms === 3500 ? 100 : ms, ...args);
   }
+  if (scenario === "immersiveMobile") {
+    window.matchMedia = () =>
+      Object.assign(new window.EventTarget(), { matches: true });
+  }
   await mountReader();
   await scenarios[scenario]();
   process.exit(0);

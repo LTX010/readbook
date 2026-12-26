@@ -1,0 +1,492 @@
+:root[data-theme="paper"] {
+  --bg: #e9e1d0;
+  --paper: #fbf3de;
+  --ink: #352c23;
+  --muted: #6a5946;
+  --accent: #87501b;
+  --line: #d8cbb3;
+  --selection: #f3dfb7;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131416;
+  --paper: #202124;
+  --ink: #e6e6e8;
+  --muted: #b0b1b7;
+  --accent: #87bfff;
+  --on-accent: #101e30;
+  --line: #414247;
+  --selection: #283f5b;
+}
+:root[data-theme="dark"] .notice.fallback {
+  color: #ffaaa0;
+}
+:root[data-theme="dark"] .danger {
+  color: white;
+}
+
+/* Reading progress is computed from the viewport, never used for authorization. */
+.bar {
+  gap: 10px;
+}
+.bar .bookName {
+  min-width: 0;
+  max-width: 23vw;
+}
+.bar .icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+.bar .focusToggle[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selection);
+}
+.assistantToggle {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.assistantToggle[aria-expanded="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.chapterMeter {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  margin-left: 6px;
+}
+.chapterMeter progress {
+  position: absolute;
+  inset: auto 0 -1px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  appearance: none;
+  width: 100%;
+  height: 2px;
+}
+.chapterMeter progress::-webkit-progress-bar {
+  background: transparent;
+}
+.chapterMeter progress::-webkit-progress-value {
+  background: var(--accent);
+}
+.chapterMeter progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.readerBar {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  height: auto;
+  min-height: 62px;
+}
+.readerBar .navBtn {
+  min-height: 44px;
+}
+.count {
+  padding-left: 12px;
+}
+.readState {
+  color: var(--muted);
+}
+.reader article {
+  overflow-anchor: none;
+}
+.reader .pageNav {
+  padding-block: 10px 0;
+  max-width: calc(var(--measure) + 10%);
+  margin: auto;
+}
+.reader .pageNav button {
+  min-height: 44px;
+}
+.bookProgress,
+.chapterLoading {
+  text-align: center;
+  padding: 8px 0 22px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.loadFailed {
+  display: flex;
+  margin: 10px auto;
+  color: var(--accent);
+  min-height: 44px;
+}
+
+/* Hide the chrome without shifting paragraphs underneath the pointer. */
+:root[data-immersive="true"] {
+  background: var(--paper);
+}
+[data-immersive="true"] .layout {
+  margin: 0 auto 56px;
+}
+[data-immersive="true"] .reader {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-immersive="true"] :is(.readerBar, .readingTitle, .prose, .pageNav) {
+  box-sizing: border-box;
+  width: calc(100% - 44px);
+  max-width: var(--measure);
+  margin-inline: auto;
+  padding-inline: 0;
+}
+[data-immersive="true"] .readerBar {
+  padding-top: 12px;
+}
+.readingTitle {
+  font: 700 clamp(28px, 3vw, 36px) / 1.4 var(--reading-font);
+  margin-top: 12px;
+}
+[data-immersive="true"] .top {
+  transition: transform 0.18s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-immersive="true"] .top {
+    transition: none;
+  }
+}
+@media (min-width: 841px) {
+  .quiet .top {
+    transform: translateY(-102%);
+    pointer-events: none;
+  }
+  /* Keep the assistant next to the text unless the reader explicitly folds it. */
+  [data-immersive="true"] .layout {
+    width: min(94%, calc(var(--measure) + 440px));
+    grid-template-columns: minmax(0, 1fr) clamp(325px, 30vw, 380px);
+    gap: clamp(20px, 3vw, 44px);
+  }
+  [data-immersive="true"] .layout.solo {
+    grid-template-columns: minmax(0, 900px);
+    justify-content: center;
+  }
+  [data-immersive="true"] :is(.readerBar, .readingTitle, .prose, .pageNav) {
+    width: 100%;
+  }
+  [data-immersive="true"] .asideWrap {
+    min-width: 0;
+    margin-top: 24px;
+  }
+  [data-immersive="true"] .assistant {
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 4px 0 0 clamp(16px, 2vw, 28px);
+    overflow: auto;
+  }
+}
+@media (max-width: 840px) {
+  [data-immersive="true"] .layout {
+    width: 100%;
+  }
+  body:has(.asideWrap.show) {
+    overflow: hidden;
+  }
+}
+
+/* Typography controls are live and scoped to reading surfaces. */
+.settings {
+  display: grid;
+  gap: 14px;
+}
+.sampleText {
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--bg);
+  font: var(--reading-size) / var(--leading) var(--reading-font);
+}
+.preference {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.preference > span {
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 500;
+}
+.preference > div {
+  display: flex;
+  align-items: center;
+  background: var(--bg);
+  padding: 3px;
+  border-radius: 12px;
+}
+.preference button,
+.preference output {
+  flex: 1;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.preference button {
+  border-radius: 9px;
+}
+.preference button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px #0002;
+}
+.preference button:hover:enabled {
+  color: var(--accent);
+}
+.preference i {
+  width: 20px;
+  height: 20px;
+  border: 1px solid #84848466;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+[data-swatch="light"] {
+  background: white;
+  color: #0066cc;
+}
+[data-swatch="paper"] {
+  background: #fbf3de;
+  color: #87501b;
+}
+[data-swatch="dark"] {
+  background: #202124;
+  color: #87bfff;
+}
+.settingsFooter {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.settingsFooter button,
+.settingsFooter summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding-block: 10px;
+}
+.settingsFooter details[open] {
+  width: 100%;
+}
+.settingsFooter p {
+  font-size: 14px;
+  margin: 0;
+}
+@media (max-width: 950px) {
+  .bar .divider,
+  .bar .primary span,
+  .bar .crumb {
+    display: none;
+  }
+  .bar .primary {
+    min-width: 44px;
+  }
+  .bar .bookName {
+    max-width: 18vw;
+  }
+}
+@media (max-width: 840px) {
+  .bar .bookName {
+    display: none;
+  }
+  .assistantToggle span {
+    display: none;
+  }
+  .preference button {
+    min-height: 44px;
+  }
+  .assistant {
+    overflow: auto;
+  }
+  .bar {
+    gap: 4px;
+  }
+  .bar .primary {
+    min-height: 44px;
+  }
+}
+@media (max-width: 620px) {
+  .bar {
+    height: 60px;
+    gap: 0;
+    padding-inline: 10px;
+  }
+  .bar .navBtn svg {
+    display: none;
+  }
+  .bar .navBtn {
+    font-size: 15px;
+  }
+  .chapterMeter {
+    flex: 1;
+    min-width: 0;
+    justify-content: center;
+    margin-left: 0;
+    white-space: nowrap;
+  }
+  .chapterMeter .chapterIndex {
+    display: none;
+  }
+  .bar .space {
+    flex: 0;
+  }
+  .readerBar {
+    padding-block: 10px;
+    gap: 4px 10px;
+  }
+  .count {
+    padding-left: 10px;
+  }
+  .settings {
+    gap: 10px;
+  }
+  .preference {
+    gap: 6px;
+    grid-template-columns: 2.25em minmax(0, 1fr);
+  }
+  .preference button {
+    font-size: 14px;
+    gap: 4px;
+  }
+  .preference i {
+    width: 17px;
+    height: 17px;
+  }
+  .settingsFooter summary {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .count em {
+    margin: 0;
+  }
+  .preference.theme {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .preference.theme div {
+    flex: 1 0 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .bar .brand b {
+    display: none;
+  }
+  .bar .brand {
+    min-width: 44px;
+  }
+  .bar .navBtn {
+    padding-inline: 4px;
+    min-width: 44px;
+  }
+}
+@media (max-width: 355px) {
+  .bar .brand {
+    display: none;
+  }
+  .bar .primary {
+    padding-inline: 2px;
+  }
+  .bar {
+    padding-inline: 6px;
+  }
+}
+
+/* Keep the close action reachable when a short screen scrolls the settings. */
+dialog:has(.settings) .dialogHead {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 1;
+  padding-block: 6px;
+}
+.readingTitle,
+.sampleText {
+  overflow-wrap: anywhere;
+}
+
+/* Keep the chapter position and assistant reachable without covering text. */
+@media (max-width: 840px) {
+  .quiet .bar > :not(.chapterMeter, .assistantToggle) {
+    display: none;
+  }
+  .quiet .bar {
+    justify-content: space-between;
+    padding-inline: 14px;
+  }
+  .quiet .chapterMeter {
+    flex: 0 1 auto;
+    margin: 0;
+    flex-wrap: wrap;
+    justify-content: start;
+  }
+  .quiet .chapterMeter .chapterIndex,
+  [data-immersive="true"] .assistantToggle span {
+    display: inline;
+  }
+  [data-immersive="true"] .assistantToggle {
+    color: var(--accent);
+    min-width: max-content;
+    font-size: 15px;
+    font-weight: 500;
+  }
+}
+
+@media (max-width: 510px) {
+  [data-immersive="true"] .bar .brand {
+    display: none;
+  }
+}
+@media (max-width: 380px) {
+  [data-immersive="true"]:not(.quiet) .assistantToggle svg {
+    display: none;
+  }
+  [data-immersive="true"] .chapterMeter {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+  }
+}
+
+@media (max-width: 310px) {
+  :root:not(.quiet) .bar:has(.chapterMeter) {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    justify-items: center;
+    height: auto;
+  }
+  .bar .space {
+    display: none;
+  }
+  .bar .assistantToggle {
+    grid-area: 1 / 3;
+  }
+  .chapterMeter {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+  }
+  .preference {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preference > div {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+}

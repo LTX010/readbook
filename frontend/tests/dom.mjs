@@ -43,7 +43,11 @@ window.HTMLDialogElement.prototype.close = function () {
   this.open = false;
 };
 window.HTMLElement.prototype.showPopover = () => {};
-window.scrollTo = () => {};
+window.scrollTo = (_, y) => {
+  window.scrollY = y;
+};
+window.scrollBy = () => {};
+window.Range.prototype.getBoundingClientRect = () => ({ top: 88 });
 const wait = async (fn, name) => {
   for (let i = 0; i < 150; i++) {
     const result = await fn();
@@ -70,6 +74,7 @@ export function fill(selector, value) {
 }
 
 function scrollToRow(row) {
+  window.scrollY = position(row);
   // jsdom has no layout. Put all earlier paragraphs above the sticky header.
   for (const el of document.querySelectorAll(".line p")) {
     el.getBoundingClientRect = () => ({

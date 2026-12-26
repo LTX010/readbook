@@ -1,66 +1,64 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { Page } from "./api";
+import type { Reader } from "./readingPosition";
 
-type Visit = {
-  key: string;
-  elapsed: number;
-  through: number;
-};
+// Only save active milliseconds, never a wall-clock start time. Time spent
+// away from the reader cannot advance the assistant's authorized prefix.
+export const clockKey = (id: string) => "chapter-time:" + id;
 
-// A visit spans sequential pages, never books, progress versions or chapters.
 export function useAutoRead(
   page: Page | undefined,
-  reader: RefObject<HTMLElement | null>,
+  reader: Reader,
   blocked: boolean,
-  aside: boolean,
   onRead: (page: Page) => Promise<boolean>,
 ) {
-  const visit = useRef<Visit | null>(null);
   const stop = useRef<(next?: boolean) => void>(() => {});
   const complete = useRef(onRead);
-  const [gap, setGap] = useState(false);
+  const gap = !!page && page.chapter_start > page.book.cursor;
   useLayoutEffect(() => {
     complete.current = onRead;
   });
 
   useLayoutEffect(() => {
-    if (!page || page.book.cursor >= page.chapter_end) {
-      visit.current = null;
-      setGap(false);
-      return;
-    }
-    const key = [page.book.id, page.book.revision, page.chapter].join(":");
-    if (visit.current?.key !== key) {
-      visit.current = { key, elapsed: 0, through: page.book.cursor };
-    }
-    const current = visit.current;
-    const skipped = page.start > current.through;
-    setGap(skipped);
-    if (skipped || blocked) return;
-
+    if (!page || gap || blocked || page.book.cursor >= page.chapter_end) return;
+    const key = clockKey(page.book.id);
+    const prefix = page.book.revision + ":" + page.chapter + ":";
+    const saved = localStorage.getItem(key);
     const threshold = page.read_seconds * 1000;
-    const narrow = window.matchMedia?.("(max-width: 840px)");
+    const previous = saved?.startsWith(prefix)
+      ? Number(saved.slice(prefix.length))
+      : 0;
+    let elapsed = previous > 0 && previous <= threshold ? previous : 0;
     let since: number | null = null;
     let timer: number | undefined;
     let stopped = false;
     let saving = false;
     let retried = false;
     let retry: number | undefined;
-    const pause = () => {
-      if (since !== null) current.elapsed += window.performance.now() - since;
+    function pause() {
+      if (since !== null)
+        elapsed = Math.min(
+          threshold,
+          elapsed + window.performance.now() - since,
+        );
       since = null;
       window.clearTimeout(timer);
-    };
+    }
+    function save() {
+      pause();
+      if (!stopped && !saving) localStorage.setItem(key, prefix + elapsed);
+    }
     const check = (next = false) => {
       if (stopped || saving || retry !== undefined) return;
-      pause();
       if (
         document.visibilityState !== "visible" ||
         !document.hasFocus() ||
-        document.activeElement?.closest(".question, .find") ||
-        (narrow?.matches && aside)
-      )
+        document.activeElement?.closest(".question,.find")
+      ) {
+        save();
         return;
+      }
+      pause();
       const rect = reader.current?.getBoundingClientRect();
       const atEnd =
         next ||
@@ -68,16 +66,13 @@ export function useAutoRead(
           rect.height > 0 &&
           rect.bottom > 0 &&
           rect.bottom <= window.innerHeight + 1);
-      if (atEnd) current.through = Math.max(current.through, page.end);
-      if (
-        atEnd &&
-        current.elapsed >= threshold &&
-        page.end === page.chapter_end
-      ) {
+      if (atEnd && page.end === page.chapter_end && elapsed >= threshold) {
         saving = true;
+        localStorage.removeItem(key);
         void complete.current(page).then((done) => {
           saving = false;
           if (stopped) return;
+          if (!done) save();
           if (done || retried) {
             stopped = true;
             return;
@@ -91,26 +86,23 @@ export function useAutoRead(
         return;
       }
       since = window.performance.now();
-      if (current.elapsed < threshold)
-        timer = window.setTimeout(
-          check,
-          Math.ceil(threshold - current.elapsed),
-        );
+      if (elapsed < threshold)
+        timer = window.setTimeout(check, Math.ceil(threshold - elapsed));
     };
     const update = () => check();
     const leave = (next = false) => {
       if (next) check(true);
-      stopped = true;
       window.clearTimeout(retry);
-      pause();
+      save();
+      stopped = true;
     };
     stop.current = leave;
     check();
     document.addEventListener("visibilitychange", update);
     document.addEventListener("focusin", update);
     document.addEventListener("focusout", update);
-    window.addEventListener("pagehide", pause);
-    window.addEventListener("blur", pause);
+    window.addEventListener("pagehide", save);
+    window.addEventListener("blur", save);
     window.addEventListener("pageshow", update);
     window.addEventListener("focus", update);
     window.addEventListener("scroll", update);
@@ -121,14 +113,13 @@ export function useAutoRead(
       document.removeEventListener("visibilitychange", update);
       document.removeEventListener("focusin", update);
       document.removeEventListener("focusout", update);
-      window.removeEventListener("pagehide", pause);
-      window.removeEventListener("blur", pause);
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("blur", save);
       window.removeEventListener("pageshow", update);
       window.removeEventListener("focus", update);
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
     };
-  }, [page, reader, blocked, aside]);
-
+  }, [page, reader, blocked, gap]);
   return { gap, stop };
 }

@@ -156,7 +156,7 @@ def create_app(directory=None, model=None, samples=None):
     async def page(
         key: str,
         start: int = 0,
-        limit: int = Query(3000, ge=1, le=5000),
+        limit: int = Query(3000, ge=1, le=24000),
         chapter: int | None = None,
     ):
         meta = store.meta(key)

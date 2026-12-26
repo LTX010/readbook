@@ -17,11 +17,10 @@ import {
   Trash2,
   List,
   BookmarkCheck,
-  Type,
-  PanelRight,
+  Maximize,
+  Minimize,
   MessageCircleQuestion,
-  Plus,
-  Minus,
+  PanelRight,
   Check,
   ShieldCheck,
   FileText,
@@ -30,6 +29,7 @@ import {
   api,
   ApiError,
   Book,
+  ShelfBook,
   Page,
   Span,
   Quote,
@@ -38,10 +38,16 @@ import {
   chars,
   progress,
 } from "./api";
-import { useAutoRead } from "./useAutoRead";
-import { Contents } from "./Contents";
+import { useReaderSettings, ReaderSettings } from "./ReaderSettings";
+import { useReadingControls } from "./useReadingControls";
+import { ChapterMeter } from "./ChapterMeter";
+import { useReadingPosition, visiblePosition } from "./readingPosition";
+import { chapterPage, useChapterWindow } from "./useChapterWindow";
+import { clockKey, useAutoRead } from "./useAutoRead";
 import { Assistant } from "./Assistant";
+import { Contents } from "./Contents";
 import "./style.css";
+import "./reading.css";
 
 type Modal = "library" | "contents" | "delete" | "source" | "type" | "import";
 
@@ -89,25 +95,15 @@ function Dialog({
 const cnTitle =
   /^\s*(第\s*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+\s*[章节回卷]|chapter\s+\d+)\s*(.*)$/i;
 
-function visiblePosition(reader: HTMLElement | null, start: number) {
-  if (!reader) return;
-  const rows = reader.querySelectorAll<HTMLElement>("[data-pos]");
-  for (const row of rows) {
-    if (row.getBoundingClientRect().bottom > 100) {
-      if (row === rows[0] && window.scrollY === 0) return start;
-      return Number(row.dataset.pos);
-    }
-  }
-}
-
-const narrowScreen = window.matchMedia?.("(max-width: 840px)");
+const narrow = window.matchMedia?.("(max-width: 840px)");
 
 function App() {
   const [page, setPage] = useState<Page>();
-  const [books, setBooks] = useState<Book[]>([]);
+  const [books, setBooks] = useState<ShelfBook[]>([]);
   const [ready, setReady] = useState(false);
   const [anchor, updateAnchor] = useState<Span | null>(null);
-  const [openAside, setAside] = useState(false);
+  const [smallScreen, setSmallScreen] = useState(!!narrow?.matches);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [modal, updateModal] = useState<Modal>();
   const [remove, setRemove] = useState<Book>();
   const [source, setSource] = useState<Quote & Position>();
@@ -115,36 +111,32 @@ function App() {
   const [corrected, setCorrected] = useState<Page>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [size, setSize] = useState(
-    Number(localStorage.getItem("text-size")) || 20,
-  );
-  const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem("assistant-collapsed") === "true",
-  );
-  const mobileButton = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!openAside || !narrowScreen) return;
-    const trigger = mobileButton.current;
-    panel.current
-      ?.querySelector<HTMLElement>(".closeAside")
-      ?.focus({ preventScroll: true });
-    const close = () => setAside(false);
-    narrowScreen.addEventListener("change", close);
-    return () => {
-      narrowScreen.removeEventListener("change", close);
-      if (narrowScreen.matches) trigger?.focus({ preventScroll: true });
-    };
-  }, [openAside]);
-  const readingAnchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
-  const restoreOffset = useRef<number | null>(null);
+  const settings = useReaderSettings(reading);
+  const { immersive } = settings.prefs;
+  const { collapsed, toggleAssistant } = settings;
+  const sidebarHidden = !smallScreen && collapsed;
+  const assistantButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const { restoreOffset, flush } = useReadingPosition(page, reading);
+  const chapterWindow = useChapterWindow(page, reading, setPage, navigating);
   const request = useRef(0);
   // Chapter navigation must read the revision committed by a pending mark.
-  const pendingProgress = useRef(new Map<string, Promise<Book>>());
+  const pendingProgress = useRef(
+    new Map<string, { write: Promise<Book>; automatic: boolean }>(),
+  );
   const dialog = useRef(0);
   const book = page?.book;
+  const auto = useAutoRead(
+    page,
+    reading,
+    !!modal ||
+      navigating ||
+      (!!corrected && corrected.book === book) ||
+      drawerOpen,
+    completeChapter,
+  );
   const controller = useRef<BroadcastChannel | null>(null);
   // A preview belongs to the selection and dialog that requested it.
   const setAnchor = (next: Span | null) => {
@@ -186,14 +178,25 @@ function App() {
     const id = ++request.current;
     setNavigating(true);
     clear();
-    setAside(false);
+    setDrawerOpen(false);
     try {
+      await flush.current();
+      if (id !== request.current) return;
       const pending = pendingProgress.current.get(b.id);
       if (pending) {
-        await pending;
+        try {
+          await pending.write;
+        } catch (e) {
+          if (id !== request.current) return;
+          if (!pending.automatic || (e instanceof ApiError && e.status < 500))
+            throw e;
+          // A temporary auto-save failure must not block navigation. Fetch
+          // the server's actual cursor so an unsaved chapter remains a gap.
+          fail(e);
+        }
         if (id !== request.current) return;
       }
-      const p = await api<Page>("/" + b.id + "/page?" + params);
+      const p = await chapterPage(b.id, params);
       if (id !== request.current) return;
       const viewedAt = params.startsWith("start=")
         ? Number(params.slice(6))
@@ -203,7 +206,7 @@ function App() {
       setPage(p);
       setNavigating(false);
       setAnchor(preserve);
-      setAside(!!preserve && !!narrowScreen?.matches);
+      setDrawerOpen(!!preserve && !!narrow?.matches);
       setReady(true);
       document.title = title(p.book) + " · 前情";
       if (
@@ -225,7 +228,7 @@ function App() {
   }
   async function init() {
     try {
-      const all = await api<Book[]>("");
+      const all = await api<ShelfBook[]>("");
       setBooks(all);
       if (all.length) await load(all[0]);
       else {
@@ -248,71 +251,10 @@ function App() {
     return () => channel.close();
   }, [book?.id]);
 
-  useLayoutEffect(() => {
-    if (!page) return;
-    const {
-      book: { id, revision },
-      start,
-    } = page;
-    // Restore only after the new page's paragraphs are mounted.
-    const offset = restoreOffset.current;
-    if (offset !== null) {
-      restoreOffset.current = null;
-      window.scrollTo(0, 0);
-      if (offset > start && reading.current) {
-        const target = [
-          ...reading.current.querySelectorAll<HTMLElement>("[data-pos]"),
-        ]
-          .reverse()
-          .find((row) => Number(row.dataset.pos) <= offset);
-        target?.scrollIntoView({ block: "start" });
-      }
-    }
-    let timer: number | undefined;
-    function flush() {
-      if (timer === undefined) return;
-      window.clearTimeout(timer);
-      timer = undefined;
-      const view_offset = visiblePosition(reading.current, start);
-      if (view_offset !== undefined)
-        api(
-          "/" + id + "/progress",
-          "PATCH",
-          { view_offset, revision },
-          { keepalive: true },
-        ).catch(() => {});
-    }
-    function save() {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 250);
-    }
-    function onVisibilityChange() {
-      if (document.visibilityState === "hidden") flush();
-    }
-    window.addEventListener("scroll", save);
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.removeEventListener("scroll", save);
-      window.removeEventListener("pagehide", flush);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.clearTimeout(timer);
-    };
-  }, [page]);
-
-  // Restore the new viewport before the first chapter-end measurement.
-  const auto = useAutoRead(
-    page,
-    reading,
-    !!modal || navigating || corrected === page,
-    openAside,
-    completeChapter,
-  );
-
   async function library() {
     const id = ++dialog.current;
     try {
-      const all = await api<Book[]>("");
+      const all = await api<ShelfBook[]>("");
       if (id !== dialog.current) return;
       setBooks(all);
       setModal("library");
@@ -345,6 +287,7 @@ function App() {
     if (!remove) return;
     try {
       await api("/" + remove.id, "DELETE");
+      localStorage.removeItem(clockKey(remove.id));
       controller.current?.postMessage(remove.id);
       if (book?.id === remove.id) {
         clear();
@@ -373,7 +316,10 @@ function App() {
       },
       { keepalive: true },
     ).finally(() => pendingProgress.current.delete(b.id));
-    pendingProgress.current.set(b.id, write);
+    pendingProgress.current.set(b.id, {
+      write,
+      automatic: "auto_chapter" in change,
+    });
     return write;
   }
 
@@ -389,13 +335,17 @@ function App() {
       controller.current?.postMessage(previous.id);
       if (id !== request.current) return true;
       // Keep the viewport in place. Only the assistant's authorized scope changes.
-      setPage({
-        ...current,
-        book: updated,
-        read_position: updated.read_position,
-        unread_chapter:
-          updated.cursor === updated.n_chars ? null : current.chapter + 1,
-      });
+      setPage((latest) =>
+        latest?.book === previous
+          ? {
+              ...latest,
+              book: updated,
+              read_position: updated.read_position,
+              unread_chapter:
+                updated.cursor === updated.n_chars ? null : current.chapter + 1,
+            }
+          : latest,
+      );
       return true;
     } catch (e) {
       if (id === request.current) fail(e);
@@ -419,8 +369,9 @@ function App() {
     auto.stop.current();
     setNavigating(true);
     clear();
-    setAside(false);
+    setDrawerOpen(false);
     try {
+      localStorage.removeItem(clockKey(book.id));
       const b = await saveProgress(book, {
         confirm: true,
         cursor: end,
@@ -481,11 +432,11 @@ function App() {
       return;
     }
     setAnchor({ start, end });
-    if (narrowScreen?.matches) setAside(true);
+    setDrawerOpen(!!narrow?.matches);
   }
   const lines = page?.text.split("\n") || [];
   const heading =
-    page?.paragraph === 1 && lines[0]?.length <= 88
+    page && page.start === page.chapter_start && lines[0]?.length <= 88
       ? lines[0]?.match(cnTitle)
       : null;
   let cumulative = page?.start || 0;
@@ -495,52 +446,72 @@ function App() {
     cumulative = end + 1;
     return { text, start, end, i };
   });
-  const contentsButton = (
-    <button
-      className="navBtn"
-      aria-haspopup="dialog"
-      onClick={() => setModal("contents")}
-    >
-      <List size={18} />
-      目录
-    </button>
-  );
+  function changeChapter(direction: number, fromEnd = false) {
+    if (!page || navigating) return;
+    const n = page.chapter + direction;
+    if (n < 1 || n > page.book.chapter_count) return;
+    if (fromEnd) auto.stop.current(true);
+    void load(page.book, "chapter=" + n);
+  }
   const homeImport = (
     <button
-      className="primary"
       aria-label="导入 TXT"
+      className="primary"
       onClick={() => setModal("import")}
     >
       <Upload size={16} />
       <span>导入 TXT</span>
     </button>
   );
-  function toggleAssistant() {
-    if (narrowScreen?.matches) {
-      setAside(false);
+  const chapterList = () => setModal("contents");
+  function showAssistant() {
+    if (smallScreen) {
+      setDrawerOpen(true);
       return;
     }
-    // Keep the visible paragraph in place as the reading column changes width.
-    const row =
-      reading.current &&
-      Array.from(
-        reading.current.querySelectorAll<HTMLElement>("[data-pos]"),
-      ).find((item) => item.getBoundingClientRect().bottom > 100);
-    if (row && window.scrollY > 0)
-      readingAnchor.current = { row, top: row.getBoundingClientRect().top };
-    localStorage.setItem("assistant-collapsed", String(!collapsed));
-    setCollapsed(!collapsed);
+    if (collapsed) toggleAssistant();
+    requestAnimationFrame(() =>
+      panel.current
+        ?.querySelector<HTMLInputElement>(".find input, .question input")
+        ?.focus({ preventScroll: true }),
+    );
   }
-  useLayoutEffect(() => {
-    const anchor = readingAnchor.current;
-    if (anchor) {
-      window.scrollBy(0, anchor.row.getBoundingClientRect().top - anchor.top);
-      readingAnchor.current = null;
-    }
-  }, [collapsed]);
+  const toggleMode = () => settings.change({ immersive: !immersive });
+  useReadingControls({
+    page,
+    immersive,
+    blocked: !!modal || navigating,
+    drawer: drawerOpen,
+    sidebarHidden,
+    turn: changeChapter,
+    contents: chapterList,
+    assistant: showAssistant,
+    closeAssistant: () => setDrawerOpen(false),
+    toggle: toggleMode,
+  });
+  useEffect(() => {
+    if (!narrow) return;
+    const resize = () => {
+      setSmallScreen(narrow.matches);
+      setDrawerOpen(false);
+    };
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
+  }, []);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const button = assistantButton.current;
+    panel.current
+      ?.querySelector<HTMLElement>(".closeAside")
+      ?.focus({ preventScroll: true });
+    return () => {
+      if (narrow?.matches) button?.focus({ preventScroll: true });
+    };
+  }, [drawerOpen]);
+
   return (
     <>
-      <header className="top" inert={openAside}>
+      <header className="top" inert={drawerOpen}>
         <div className="shell bar">
           <button className="brand" onClick={library} aria-label="前情书架">
             <BookOpen size={24} strokeWidth={2} />
@@ -555,41 +526,52 @@ function App() {
             <>
               <ChevronRight className="crumb" size={14} />
               <span className="bookName">{title(book)}</span>
+              {page && <ChapterMeter page={page} reader={reading} />}
             </>
           )}
           <div className="space" />
           {book && (
-            <button
-              className="icon textbtn"
-              onClick={() => setModal("type")}
-              aria-label="字号设置"
-            >
-              Aa
-            </button>
-          )}
-          {book && (
-            <button
-              className="navBtn desktopAgent"
-              aria-controls="reader-assistant"
-              aria-expanded={!collapsed}
-              onClick={toggleAssistant}
-            >
-              <PanelRight size={18} />
-              前情助手
-            </button>
-          )}
-          {book && (
-            <button
-              className="navBtn mobileAgent"
-              ref={mobileButton}
-              aria-label="前情助手"
-              aria-controls="reader-assistant"
-              aria-expanded={openAside}
-              onClick={() => setAside(true)}
-            >
-              <MessageCircleQuestion size={20} />
-              <span>前情助手</span>
-            </button>
+            <>
+              <button
+                className="icon focusToggle"
+                aria-pressed={immersive}
+                aria-label={immersive ? "退出沉浸" : "沉浸阅读"}
+                title={immersive ? "退出沉浸 (Esc)" : "沉浸阅读 (I)"}
+                onClick={toggleMode}
+              >
+                {immersive ? <Minimize size={19} /> : <Maximize size={19} />}
+              </button>
+              <button
+                className="icon textbtn"
+                onClick={() => setModal("type")}
+                aria-label="阅读设置"
+                title="阅读设置"
+              >
+                Aa
+              </button>
+              <button
+                ref={assistantButton}
+                className={
+                  smallScreen
+                    ? "icon assistantToggle"
+                    : "navBtn assistantToggle"
+                }
+                aria-label="前情助手"
+                aria-controls="reader-assistant"
+                aria-expanded={smallScreen ? drawerOpen : !collapsed}
+                title={
+                  smallScreen || collapsed ? "展开前情助手 (A)" : "收起前情助手"
+                }
+                onClick={smallScreen ? showAssistant : toggleAssistant}
+              >
+                {smallScreen ? (
+                  <MessageCircleQuestion size={21} />
+                ) : (
+                  <PanelRight size={18} />
+                )}
+                <span>前情助手</span>
+              </button>
+            </>
           )}
           {homeImport}
         </div>
@@ -605,13 +587,21 @@ function App() {
         }}
       />
       {page && book ? (
-        <main className={"shell layout" + (collapsed ? " solo" : "")}>
-          <div className="reader" inert={openAside}>
+        <main className={"shell layout" + (sidebarHidden ? " solo" : "")}>
+          <div className="reader" inert={drawerOpen}>
             <div className="readerBar">
-              {contentsButton}
+              <button
+                className="navBtn"
+                aria-haspopup="dialog"
+                onClick={chapterList}
+              >
+                <List size={18} />
+                目录
+              </button>
               <span className="count">
                 第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
               </span>
+              <div className="space" />
               {auto.gap ? (
                 <button
                   className="resumeRead"
@@ -625,7 +615,7 @@ function App() {
                     <>
                       <BookmarkCheck size={15} /> 已读
                     </>
-                  ) : corrected === page ? (
+                  ) : corrected?.book === book ? (
                     "已回退"
                   ) : (
                     "读到章末自动记录"
@@ -634,11 +624,19 @@ function App() {
               )}
             </div>
             <article>
-              <h1 className="chapter">{heading?.[2]?.trim() || title(book)}</h1>
+              {page.start === page.chapter_start && (
+                <h1 className={immersive ? "readingTitle" : "chapter"}>
+                  {heading?.[2]?.trim() || title(book)}
+                </h1>
+              )}
+              {chapterWindow.failed && page.start > page.chapter_start && (
+                <button className="loadFailed" onClick={chapterWindow.retry}>
+                  正文加载失败，重试
+                </button>
+              )}
               <div
                 ref={reading}
                 className="prose"
-                style={{ fontSize: size }}
                 onMouseUp={select}
                 onTouchEnd={() => setTimeout(select, 100)}
                 onKeyUp={select}
@@ -657,7 +655,7 @@ function App() {
                     ),
                   ].sort((a, b) => a - b);
                   return (
-                    <div className="line" key={i}>
+                    <div className="line" key={start}>
                       <p data-pos={start}>
                         {cuts.slice(1).map((to, k) => {
                           const from = cuts[k];
@@ -683,42 +681,49 @@ function App() {
                   );
                 })}
               </div>
-              <div className="pageProgress">{progress(book)}% 已读</div>
-              <div className="pageNav">
-                <button
-                  disabled={!page.start}
-                  onClick={() => load(book, "start=" + (page.start - 1))}
-                >
-                  <ChevronLeft size={17} />
-                  上一页
+              {page.end === page.chapter_end ? (
+                <nav className="pageNav" aria-label="章节导航">
+                  <button
+                    disabled={page.chapter === 1}
+                    onClick={() => changeChapter(-1)}
+                  >
+                    <ChevronLeft size={17} />
+                    上一章
+                  </button>
+                  <button aria-haspopup="dialog" onClick={chapterList}>
+                    目录
+                  </button>
+                  <button
+                    disabled={page.chapter === book.chapter_count}
+                    onClick={() => changeChapter(1, true)}
+                  >
+                    下一章
+                    <ChevronRight size={17} />
+                  </button>
+                </nav>
+              ) : chapterWindow.failed ? (
+                <button className="loadFailed" onClick={chapterWindow.retry}>
+                  正文加载失败，重试
                 </button>
-                {contentsButton}
-                <button
-                  disabled={page.end === book.n_chars}
-                  onClick={() => {
-                    auto.stop.current(true);
-                    void load(book, "start=" + page.end);
-                  }}
-                >
-                  下一页
-                  <ChevronRight size={17} />
-                </button>
-              </div>
+              ) : (
+                <p className="chapterLoading" role="status">
+                  正在接续本章…
+                </p>
+              )}
+              <p className="bookProgress">全书已读 {progress(book)}</p>
             </article>
           </div>
-          {openAside && (
-            <div className="veil" onClick={() => setAside(false)} />
+          {drawerOpen && (
+            <div className="veil" onClick={() => setDrawerOpen(false)} />
           )}
           <div
             id="reader-assistant"
+            hidden={sidebarHidden}
             ref={panel}
-            role={openAside ? "dialog" : undefined}
-            aria-modal={openAside || undefined}
-            aria-label={openAside ? "前情助手" : undefined}
-            onKeyDown={(e) => {
-              if (openAside && e.key === "Escape") setAside(false);
-            }}
-            className={"asideWrap" + (openAside ? " show" : "")}
+            className={"asideWrap" + (drawerOpen ? " show" : "")}
+            role={drawerOpen ? "dialog" : undefined}
+            aria-modal={drawerOpen || undefined}
+            aria-label={drawerOpen ? "前情助手" : undefined}
           >
             <Assistant
               key={book.id + ":" + book.revision}
@@ -729,7 +734,7 @@ function App() {
               rollback={rollback}
               gap={auto.gap}
               fail={fail}
-              close={toggleAssistant}
+              close={drawerOpen ? () => setDrawerOpen(false) : undefined}
             />
           </div>
         </main>
@@ -755,8 +760,11 @@ function App() {
                 <div>
                   {title(b)}
                   <small>
-                    {b.chapter_count} 章　·　{b.n_chars.toLocaleString()}{" "}
-                    字　·　{progress(b)}% 已读
+                    {b.view_offset || b.cursor
+                      ? "上次读到第 " + b.view_chapter + " 章"
+                      : "尚未开始"}{" "}
+                    · 共 {b.chapter_count} 章 · {b.n_chars.toLocaleString()} 字
+                    · 已读 {progress(b)}
                   </small>
                 </div>
                 {book?.id === b.id && <Check size={16} />}
@@ -827,36 +835,8 @@ function App() {
         </Dialog>
       )}
       {modal === "type" && (
-        <Dialog heading="阅读字号" close={hide}>
-          <div className="typeRow">
-            <Type size={20} />
-            <button
-              className="icon"
-              aria-label="减小字号"
-              disabled={size <= 14}
-              onClick={() => {
-                setSize(size - 1);
-                localStorage.setItem("text-size", String(size - 1));
-              }}
-            >
-              <Minus />
-            </button>
-            {size} px
-            <button
-              className="icon"
-              aria-label="增大字号"
-              disabled={size >= 30}
-              onClick={() => {
-                setSize(size + 1);
-                localStorage.setItem("text-size", String(size + 1));
-              }}
-            >
-              <Plus />
-            </button>
-          </div>
-          <p className="original" style={{ fontSize: size }}>
-            一页一页，读到哪里，记到哪里。
-          </p>
+        <Dialog heading="阅读设置" close={hide}>
+          <ReaderSettings {...settings} />
         </Dialog>
       )}
       {modal === "contents" && book && page && (

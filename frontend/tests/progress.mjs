@@ -59,7 +59,7 @@ export async function resume() {
 export async function reopen() {
   assert.equal(q("h1").textContent, "晴天");
   assert.match(q(".bounds").textContent, /第 1 章.*第 6 段/);
-  await click("上一页");
+  await click("上一章");
   await wait(() => q("h1").textContent === "归途", "Previous page");
   await click("重置");
   await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Reset");
@@ -125,7 +125,7 @@ export async function skipAhead() {
   const clock = readingClock();
   clock.atEnd();
   clock.advance(1500);
-  await click("下一页");
+  await click("下一章");
   await wait(() => q("h1").textContent === "晴天", "Next chapter");
   clock.atEnd();
   clock.advance(10000);
@@ -137,7 +137,7 @@ export async function skipAhead() {
   );
   clock.atEnd(false);
   clock.advance(2000, false);
-  await click("下一页");
+  await click("下一章");
   await wait(() => q("h1").textContent === "晴天", "Sequential read");
   const saved = await book();
   assert.equal(saved.cursor, saved.view_offset);
@@ -156,7 +156,7 @@ export async function skipAhead() {
   );
   const finished = await book();
   assert.equal(finished.cursor, finished.n_chars);
-  await click("上一页");
+  await click("上一章");
   await wait(() => q("h1").textContent === "归途", "Revisit");
   clock.atEnd();
   clock.advance(10000);
@@ -168,10 +168,10 @@ export async function longChapter() {
   clock.atEnd();
   clock.advance(6000);
   assert.equal((await book()).cursor, 0);
-  await click("下一页");
-  await wait(() => q(".prose").textContent.includes("终点"), "Final page");
-  await lastProgress.response;
-  clock.atEnd();
+  assert(q(".prose").textContent.includes("终点"));
+  assert.equal(q(".prose p").textContent.length, 4992);
+  assert.doesNotMatch(q(".prose").textContent, /到达|归家/);
+  assert.equal(q(".pageNav button:last-child").textContent, "下一章");
   clock.advance(3999);
   assert.equal((await book()).cursor, 0);
   clock.advance(1);
@@ -182,27 +182,71 @@ export async function longChapter() {
   assert.equal((await book()).cursor, 5000);
 }
 
+export async function interruptedChapter() {
+  const clock = readingClock();
+  clock.advance(1200);
+  await click("下一章");
+  await wait(() => q("h1").textContent === "晴天", "Leave chapter");
+  clock.advance(60000);
+  await click("上一章");
+  await wait(
+    () => q("h1").textContent === "归途",
+    "Return to unfinished chapter",
+  );
+  clock.atEnd();
+  clock.advance(799);
+  assert.equal((await book()).cursor, 0);
+  clock.advance(1);
+  await wait(
+    () => q(".readState")?.textContent.includes("已读"),
+    "Resume active time only",
+  );
+  assert.equal((await book()).revision, 1);
+}
+
+export async function partialProgress() {
+  assert.equal(q("h1").textContent, "远航");
+  assert(!q(".resumeRead"));
+  assert.equal(q(".bookProgress").textContent, "全书已读 0.05%");
+  const clock = readingClock();
+  clock.advance(15000);
+  assert.equal((await book()).revision, 1);
+  assert.equal(q(".prose p").textContent.slice(0, 2), "🌊");
+  await wait(() => q(".prose").textContent.includes("终点"), "Prefetch to end");
+  clock.atEnd();
+  await wait(
+    () => q(".readState")?.textContent.includes("已读"),
+    "Long chapter read",
+  );
+  assert.equal((await book()).revision, 2);
+}
+
 export async function restoreBeforeMark() {
   const clock = readingClock();
-  clock.atEnd();
   clock.advance(11000);
-  // React reuses the prose element. Until the scroll reset, its geometry
-  // still describes the bottom of the previous page.
+  assert.equal((await book()).cursor, 0);
+  await click("目录");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
+  await wait(() => q("h1").textContent === "到达", "Jump ahead");
+  clock.atEnd();
+  // The first chapter already has enough active time. The previous chapter's
+  // end geometry must not be reused when restoring the top of the long one.
   window.scrollTo = () => {
     q(".prose").getBoundingClientRect = () => ({ height: 3200, bottom: 3400 });
   };
-  await click("下一页");
-  await wait(() => q(".prose").textContent.includes("终点"), "Last page");
+  await click("上一章");
+  await wait(() => q("h1").textContent === "长路", "Return to long chapter");
   await lastProgress.response;
-  assert.equal((await book()).cursor, 0, "New page is still at its top");
+  assert.equal((await book()).cursor, 0, "Still at the top of chapter 1");
   clock.atEnd();
   await wait(async () => (await book()).cursor === 5000, "Actual page end");
 }
 
-export const retryAutoSave = () => transientSave(false);
-export const cancelAutoSaveRetry = () => transientSave(true);
+export const retryAutoSave = () => transientSave("stay");
+export const cancelAutoSaveRetry = () => transientSave("jump");
+export const nextOnSaveFailure = () => transientSave("next");
 
-async function transientSave(navigate) {
+async function transientSave(action) {
   const clock = readingClock();
   const send = globalThis.fetch;
   let attempts = 0;
@@ -213,17 +257,35 @@ async function transientSave(navigate) {
       JSON.parse(init.body).auto_chapter &&
       ++attempts === 1
     ) {
-      return Promise.resolve(
-        Response.json({ code: "STORAGE_UNAVAILABLE" }, { status: 503 }),
+      const error = Response.json(
+        { code: "STORAGE_UNAVAILABLE" },
+        { status: 503 },
       );
+      return action === "next"
+        ? new Promise((resolve) => setTimeout(() => resolve(error), 80))
+        : Promise.resolve(error);
     }
     return send(url, init);
   };
+  if (action === "next") {
+    clock.advance(2500, false);
+    await click("下一章");
+    await wait(
+      () => q("h1").textContent === "晴天",
+      "Navigate after failed save",
+    );
+    assert.match(q(".resumeRead").textContent, /第 1 章/);
+    clock.atEnd();
+    clock.advance(6000);
+    assert.equal((await book()).cursor, 0);
+    assert.equal(attempts, 1);
+    return;
+  }
   clock.atEnd();
   clock.advance(2500);
   await wait(() => attempts === 1, "Transient write failure");
   assert.equal((await book()).cursor, 0);
-  if (navigate) {
+  if (action === "jump") {
     await click("目录");
     (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
     await wait(() => q("h1").textContent === "晴天", "Jump to chapter two");

@@ -8,6 +8,7 @@ export type Book = {
   view_offset: number;
   touched: number;
 };
+export type ShelfBook = Book & { view_chapter: number };
 export type Position = { chapter: number; paragraph: number };
 export type Span = { start: number; end: number };
 export type Page = Span &
@@ -59,7 +60,12 @@ export type Analysis = {
 };
 export const title = (b: Book) => b.filename.replace(/\.txt$/i, "");
 export const chars = (s: string) => Array.from(s);
-export const progress = (b: Book) => Math.floor((100 * b.cursor) / b.n_chars);
+export function progress(b: Book) {
+  if (b.cursor === b.n_chars) return "100%";
+  if (b.cursor === 0) return "0%";
+  const hundredths = Math.floor((10000 * b.cursor) / b.n_chars);
+  return hundredths ? hundredths / 100 + "%" : "<0.01%";
+}
 const messages: Record<string, string> = {
   INVALID_TEXT: "请选择非空的 UTF-8 编码 TXT 文件",
   INVALID_RANGE: "请检查文字选区和已读范围",

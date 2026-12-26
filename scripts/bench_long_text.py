@@ -169,14 +169,25 @@ async def import_txt(page, source, store):
     return ms, book["id"]
 
 
+def hold_extraction(store):
+    # Reserve a real in-flight write before the worker can finish the queue
+    # during the 100 queries. Deliver its result after restart and deletion.
+    while job := store.claim():
+        key, _, a, b = job
+        text = store.index(key).text
+        edges = list(literal_links(text, sentences(text, a, b)))
+        if edges:
+            return job, edges
+        store.finish(job, [])
+    raise AssertionError("No pending extraction with evidence for the late-write check")
+
+
 async def exercise(page, store, key, text):
     await finish_chapter(page, 1)
     await jump(page, 1000)
-    first_half = await page.locator(".prose p").first.text_content()
-    await click(page, "下一页")
-    await expect(page.locator(".prose p").first).to_have_text("海" * 1198 + "。")
-    second_half = await page.locator(".prose p").first.text_content()
-    assert first_half + second_half == text.split("第1000章 航程1000\n")[1].split("\n", 1)[0]
+    whole = text.split("第1000章 航程1000\n")[1].split("\n", 1)[0]
+    await expect(page.locator(".prose p")).to_have_text(whole)
+    await expect(page.locator(".pageNav button").last).to_have_text("下一章")
     await jump(page, 2000)
     await expect(page.locator(".prose p").last).to_have_text(ENDING)
     await find(page, "守灯人", missing=True)
@@ -194,6 +205,7 @@ async def exercise(page, store, key, text):
     assert meta["cursor"] == SIZE
     before = store.analysis(key, meta["revision"])
     assert before["total"] > before["done"]
+    delayed = hold_extraction(store)
     await find(page, "守灯人")
     await page.locator(".excerpt").first.click()
     await expect(page.locator(".original")).to_contain_text(ENDING)
@@ -218,7 +230,8 @@ async def exercise(page, store, key, text):
     assert store.index(key).text == text
     after = store.analysis(key, meta["revision"])
     assert 0 < after["done"] < after["total"] and after["failed"] == 0
-    return {"queries_ms": samples, "queue_before": before, "queue_after": after}
+    assert after["done"] > before["done"], "Expected concurrent extraction during queries"
+    return {"queries_ms": samples, "queue_before": before, "queue_after": after}, delayed
 
 
 def counts(db):
@@ -228,7 +241,7 @@ def counts(db):
     }
 
 
-async def remove(page, store, key, saved):
+async def remove(page, store, key, saved, delayed):
     await expect(page.locator("h1")).to_have_text("航程2000")
     await expect(page.locator(".bounds")).to_contain_text("已读至第 2000 章")
     current = store.meta(key)
@@ -243,16 +256,8 @@ async def remove(page, store, key, saved):
     await expect(page.locator(".original mark")).to_have_text(EDGE)
     await click(page, "关闭")
 
-    # Capture a real queued block, holding only its writeback until after UI deletion.
-    while job := store.claim():
-        _, _, a, b = job
-        text = store.index(key).text
-        edges = list(literal_links(text, sentences(text, a, b)))
-        if edges:
-            break
-        store.finish(job, [])
-    else:
-        raise AssertionError("No pending extraction with evidence for the late-write check")
+    job, edges = delayed
+    assert job[:2] == (key, saved["revision"]) and edges
     before = counts(store.db)
     assert all(before.values()), before
     await click(page, "书架")
@@ -332,11 +337,12 @@ async def main():
                     print(f"Import {i + 1}: {ms} ms", flush=True)
                     if i < 2:
                         continue
-                    report.update(await exercise(page, store, key, text))
+                    timings, delayed = await exercise(page, store, key, text)
+                    report.update(timings)
                     meta = store.meta(key)
                     saved = {field: meta[field] for field in ("cursor", "revision", "view_offset")}
                 async with reader(browser, folder) as (page, store):
-                    report.update(await remove(page, store, key, saved))
+                    report.update(await remove(page, store, key, saved, delayed))
                 with closing(sqlite3.connect(folder / "reader.sqlite")) as db:
                     assert not any(counts(db).values())
                 assert source.read_bytes() == text.encode()
