@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from . import handoff
 from .comparison import comparison
 from .evidence import ACTION, needs_explanation, statements
 from .inference import Action
@@ -27,8 +28,16 @@ COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后
 def route(question):
     if FUTURE.search(question) or re.search("会不会|后文|揭晓|接下来|未来|结尾", question):
         return "abstain"
-    if followup(question):
+    if handoff.request(question) or followup(question):
         return "chain"
+    # A second action needs its own support. Role questions, however, can be
+    # answered by one explicit statement of both roles.
+    second = re.search(
+        r"(?:谁|哪位).*?[，,；;？?].*?(?:什么|谁|哪|几|多久|何时|为何|何处|如何|怎么|多少|是否|有没有)",
+        question,
+    )
+    if second and RELATION_VERB.search(question):
+        return "abstain"
     # A time word may modify the thing asked about, not a mention lookup.
     if re.search("哪年|哪一年|哪天|几月|相隔|相差|早几|晚几|实际.*日期|[报开喊出]价多少", question):
         return "search"
@@ -43,7 +52,7 @@ def route(question):
     ):
         return "search"
     if RELATION.search(question):
-        return "relations"
+        return "abstain" if second else "relations"
     return "search"
 
 
@@ -187,6 +196,8 @@ def _third_span(session, allowed, right, person, eid):
 
 def chain_evidence(session, spans):
     """Accept only selected paths whose follow-ups cite the preceding evidence ID."""
+    if session.handoff:
+        return handoff.evidence(session, session.handoff, spans)
     left, tool, right = followup(session.question)
     sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
     allowed = set(spans)
@@ -235,6 +246,8 @@ def chain_evidence(session, spans):
 
 
 def trace_relations(session):
+    if session.handoff:
+        return handoff.trace(session, session.handoff)
     left, tool, right = followup(session.question)
     first = session.execute(Action(tool="relations"), relation_question=left)
     tried = {session.tools.term}
@@ -304,12 +317,8 @@ def question_subject(question):
 
 def direct_tools(tools, question, intent):
     """Bind a literal question subject inside the same authorized snapshot."""
-    # An unsupported second question cannot be answered by one relation edge.
-    if intent == "relations" and re.search(
-        r"(?:谁|哪位).*?[，,？?].*?(?:什么|谁|哪|几|多久|何时)", question
-    ):
-        return tools, "abstain"
-    subject = question_subject(question)
+    task = handoff.request(question) if intent == "chain" else None
+    subject = task.subject(tools.prefix.text) if task else question_subject(question)
     if subject:
         start = tools.prefix.text.rfind(subject)
         if start >= 0:
@@ -363,6 +372,7 @@ class Session:
     def __init__(self, tools, question):
         self.tools = tools
         self.question = question
+        self.handoff = handoff.request(question)
         self.spans = {}
         self.observations = []
         self.seen = set()
@@ -379,6 +389,14 @@ class Session:
         return self.tools.prefix.text[a:b]
 
     def payload(self):
+        groups = []
+        if self.handoff and self.spans:
+            path = handoff.evidence(self, self.handoff, self.spans.values())
+            if path:
+                by_span = {span: eid for eid, span in self.spans.items()}
+                groups = [[by_span[span] for span in path]]
+        elif self.spans:
+            groups = evidence_groups(self)
         return {
             "anchor": self.tools.term,
             "question": self.question,
@@ -386,7 +404,7 @@ class Session:
             "observations": self.observations.copy(),
             "evidence": {eid: self.quote(eid) for eid in self.spans},
             "reading_order": sorted(self.spans, key=self.spans.get),
-            "joint_candidates": evidence_groups(self) if self.spans else [],
+            "joint_candidates": groups,
         }
 
     def repeats_root_search(self, action):
