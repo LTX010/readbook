@@ -181,3 +181,60 @@ export async function longChapter() {
   );
   assert.equal((await book()).cursor, 5000);
 }
+
+export async function restoreBeforeMark() {
+  const clock = readingClock();
+  clock.atEnd();
+  clock.advance(11000);
+  // React reuses the prose element. Until the scroll reset, its geometry
+  // still describes the bottom of the previous page.
+  window.scrollTo = () => {
+    q(".prose").getBoundingClientRect = () => ({ height: 3200, bottom: 3400 });
+  };
+  await click("下一页");
+  await wait(() => q(".prose").textContent.includes("终点"), "Last page");
+  await lastProgress.response;
+  assert.equal((await book()).cursor, 0, "New page is still at its top");
+  clock.atEnd();
+  await wait(async () => (await book()).cursor === 5000, "Actual page end");
+}
+
+export const retryAutoSave = () => transientSave(false);
+export const cancelAutoSaveRetry = () => transientSave(true);
+
+async function transientSave(navigate) {
+  const clock = readingClock();
+  const send = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (url, init) => {
+    if (
+      url.endsWith("/progress") &&
+      init?.method === "PATCH" &&
+      JSON.parse(init.body).auto_chapter &&
+      ++attempts === 1
+    ) {
+      return Promise.resolve(
+        Response.json({ code: "STORAGE_UNAVAILABLE" }, { status: 503 }),
+      );
+    }
+    return send(url, init);
+  };
+  clock.atEnd();
+  clock.advance(2500);
+  await wait(() => attempts === 1, "Transient write failure");
+  assert.equal((await book()).cursor, 0);
+  if (navigate) {
+    await click("目录");
+    (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
+    await wait(() => q("h1").textContent === "晴天", "Jump to chapter two");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.equal(attempts, 1);
+    assert.equal((await book()).cursor, 0);
+    return;
+  }
+  await wait(async () => (await book()).revision === 1, "Retry at chapter end");
+  clock.atEnd();
+  clock.advance(4000);
+  assert.equal(attempts, 2);
+  assert.equal((await book()).revision, 1);
+}

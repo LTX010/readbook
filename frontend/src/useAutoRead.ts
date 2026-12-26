@@ -13,7 +13,7 @@ export function useAutoRead(
   reader: RefObject<HTMLElement | null>,
   blocked: boolean,
   aside: boolean,
-  onRead: (page: Page) => void,
+  onRead: (page: Page) => Promise<boolean>,
 ) {
   const visit = useRef<Visit | null>(null);
   const stop = useRef<(next?: boolean) => void>(() => {});
@@ -43,13 +43,16 @@ export function useAutoRead(
     let since: number | null = null;
     let timer: number | undefined;
     let stopped = false;
+    let saving = false;
+    let retried = false;
+    let retry: number | undefined;
     const pause = () => {
       if (since !== null) current.elapsed += window.performance.now() - since;
       since = null;
       window.clearTimeout(timer);
     };
     const check = (next = false) => {
-      if (stopped) return;
+      if (stopped || saving || retry !== undefined) return;
       pause();
       if (
         document.visibilityState !== "visible" ||
@@ -71,8 +74,20 @@ export function useAutoRead(
         current.elapsed >= threshold &&
         page.end === page.chapter_end
       ) {
-        stopped = true;
-        complete.current(page);
+        saving = true;
+        void complete.current(page).then((done) => {
+          saving = false;
+          if (stopped) return;
+          if (done || retried) {
+            stopped = true;
+            return;
+          }
+          retried = true;
+          retry = window.setTimeout(() => {
+            retry = undefined;
+            check();
+          }, 750);
+        });
         return;
       }
       since = window.performance.now();
@@ -86,6 +101,7 @@ export function useAutoRead(
     const leave = (next = false) => {
       if (next) check(true);
       stopped = true;
+      window.clearTimeout(retry);
       pause();
     };
     stop.current = leave;

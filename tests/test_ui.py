@@ -176,9 +176,19 @@ def test_assistant_degradation_and_recovery(tmp_path, scenario):
     assert model.attempts == 3
 
 
-@pytest.mark.parametrize("scenario", ["activeTime", "skipAhead", "longChapter"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "activeTime",
+        "skipAhead",
+        "longChapter",
+        "restoreBeforeMark",
+        "retryAutoSave",
+        "cancelAutoSaveRetry",
+    ],
+)
 def test_automatic_chapter_progress(tmp_path, scenario):
-    if scenario == "longChapter":
+    if scenario in {"longChapter", "restoreBeforeMark"}:
         store = Store(tmp_path, "v1-rules")
         try:
             text = "第一章 长路\n".ljust(4997, "海") + "终点\n第二章 到达\n归家。"

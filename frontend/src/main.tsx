@@ -145,13 +145,6 @@ function App() {
   const pendingProgress = useRef(new Map<string, Promise<Book>>());
   const dialog = useRef(0);
   const book = page?.book;
-  const auto = useAutoRead(
-    page,
-    reading,
-    !!modal || navigating || corrected === page,
-    openAside,
-    completeChapter,
-  );
   const controller = useRef<BroadcastChannel | null>(null);
   // A preview belongs to the selection and dialog that requested it.
   const setAnchor = (next: Span | null) => {
@@ -307,6 +300,15 @@ function App() {
     };
   }, [page]);
 
+  // Restore the new viewport before the first chapter-end measurement.
+  const auto = useAutoRead(
+    page,
+    reading,
+    !!modal || navigating || corrected === page,
+    openAside,
+    completeChapter,
+  );
+
   async function library() {
     const id = ++dialog.current;
     try {
@@ -377,7 +379,7 @@ function App() {
 
   async function completeChapter(current: Page) {
     const previous = current.book;
-    if (pendingProgress.current.has(previous.id)) return;
+    if (pendingProgress.current.has(previous.id)) return false;
     const id = request.current;
     try {
       const updated = await saveProgress(previous, {
@@ -385,7 +387,7 @@ function App() {
         view_offset: visiblePosition(reading.current, current.start),
       });
       controller.current?.postMessage(previous.id);
-      if (id !== request.current) return;
+      if (id !== request.current) return true;
       // Keep the viewport in place. Only the assistant's authorized scope changes.
       setPage({
         ...current,
@@ -394,8 +396,13 @@ function App() {
         unread_chapter:
           updated.cursor === updated.n_chars ? null : current.chapter + 1,
       });
+      return true;
     } catch (e) {
       if (id === request.current) fail(e);
+      // Only retry transient failures while the same view is active.
+      return (
+        id !== request.current || (e instanceof ApiError && e.status < 500)
+      );
     }
   }
 
