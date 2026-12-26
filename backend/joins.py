@@ -105,6 +105,9 @@ def alias_evidence(term, question, quotes):
     """Pair a pen name or self-reported alias with the action disambiguating it."""
     if not re.search("笔名|化名|原来叫什么|名字.*本人", question):
         return None
+    if not term:
+        # Unbound semantic hits cannot establish who owns a name.
+        return []
     definitions = []
     usage = []
     for span, q in quotes.items():
