@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from .evidence import needs_explanation
 from .inference import Action
 from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS
 
@@ -29,6 +30,9 @@ def route(question):
         return "previous"
     if FIRST.search(question):
         return "first"
+    # A relation alone cannot explain why or how many times it occurred.
+    if needs_explanation(question):
+        return "search"
     if RELATION.search(question):
         return "relations"
     return "search"

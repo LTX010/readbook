@@ -6,10 +6,10 @@ prefix, never from a planner's free-form text.
 
 import asyncio
 import logging
-import re
 
 import httpx
 
+from .evidence import comparison, lookup_comparison, needs_explanation, select_evidence
 from .inference import Action, Answer
 from .planning import Rejected, Session, Span, needs_planning, route, trace_relations
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
@@ -131,6 +131,10 @@ class ReadingAgent:
             session = Session(tools, question)
         if engine == "rules":
             spans = self.run_local(session, intent)
+        if spans and (
+            intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
+        ):
+            spans = select_evidence(session, spans, model=engine == "model")
         items = tools.verify(spans)
         self.store.meta(key, revision)
         status = "INSUFFICIENT" if not items else ("EVIDENCE" if engine == "model" else "RAW_ONLY")
@@ -178,28 +182,9 @@ class ReadingAgent:
             return []
         if intent == "chain":
             return trace_relations(session)
+        if intent == "search" and comparison(session.question):
+            return lookup_comparison(session)
         step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
         if intent == "search":
-            return self.rank(session.tools, session.spans.values(), session.question)
+            return list(session.spans.values())
         return session.select(step["ids"][:3])
-
-    @staticmethod
-    def rank(tools, spans, question):
-        text = tools.prefix.text
-        words = {question[i : i + 2] for i in range(len(question) - 1)}
-        writing = bool(re.search("谁写|作者|写信人|谁.*写的", question))
-
-        def weight(span):
-            a, b = span
-            content = text[a:b]
-            return (sum(s in content for s in words), tools.term in content, b)
-
-        selected = []
-        for a, b in sorted(spans, key=weight, reverse=True):
-            if writing:
-                if "写" not in text[a:b]:
-                    continue
-            elif tools.term not in text[a:b]:
-                continue
-            selected.append((a, b))
-        return selected[:3]

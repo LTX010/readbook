@@ -79,11 +79,11 @@ def test_no_evidence_and_fallback(suite):
     assert grade(case, books[case.book], result) == (["fallback", "wrong_status"], 0)
 
 
-def test_rules_baseline_is_local_and_checks_both_endings(tmp_path, monkeypatch):
+def test_rules_pass_strict_evaluation_locally_and_check_both_endings(tmp_path, monkeypatch):
     monkeypatch.setenv("ENABLE_INFERENCE", "1")
     monkeypatch.setattr("scripts.eval_semantic.Model", lambda: pytest.fail("unexpected model"))
     output = tmp_path / "results.json"
-    monkeypatch.setattr("sys.argv", ["eval_semantic.py", "--output", str(output)])
+    monkeypatch.setattr("sys.argv", ["eval_semantic.py", "--strict", "--output", str(output)])
     assert asyncio.run(main()) == 0
     report = json.loads(output.read_text(encoding="utf8"))["summary"]
     assert report["overall"]["total"] == 45
