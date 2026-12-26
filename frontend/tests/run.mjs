@@ -10,6 +10,10 @@ if (!Object.hasOwn(scenarios, scenario)) {
 }
 
 try {
+  if (scenario === "immersiveMobile") {
+    window.matchMedia = () =>
+      Object.assign(new window.EventTarget(), { matches: true });
+  }
   await mountReader();
   await scenarios[scenario]();
   process.exit(0);

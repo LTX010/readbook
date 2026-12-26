@@ -97,7 +97,7 @@ function App() {
   const [books, setBooks] = useState<ShelfBook[]>([]);
   const [ready, setReady] = useState(false);
   const [anchor, updateAnchor] = useState<Span | null>(null);
-  const [openAside, setAside] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [modal, updateModal] = useState<Modal>();
   const [remove, setRemove] = useState<Book>();
   const [source, setSource] = useState<Quote & Position>();
@@ -126,7 +126,7 @@ function App() {
     !!modal ||
       navigating ||
       (!!corrected && corrected.book === book) ||
-      openAside,
+      drawerOpen,
     completeChapter,
   );
   const controller = useRef<BroadcastChannel | null>(null);
@@ -170,7 +170,7 @@ function App() {
     const id = ++request.current;
     setNavigating(true);
     clear();
-    setAside(false);
+    setDrawerOpen(false);
     try {
       await flush.current();
       if (id !== request.current) return;
@@ -189,7 +189,7 @@ function App() {
       setPage(p);
       setNavigating(false);
       setAnchor(preserve);
-      setAside(!!preserve && (immersive || !!narrow?.matches));
+      setDrawerOpen(!!preserve && !!narrow?.matches);
       setReady(true);
       document.title = title(p.book) + " · 前情";
       if (
@@ -340,7 +340,7 @@ function App() {
     auto.stop.current();
     setNavigating(true);
     clear();
-    setAside(false);
+    setDrawerOpen(false);
     try {
       localStorage.removeItem(clockKey(book.id));
       const b = await saveProgress(book, {
@@ -403,7 +403,7 @@ function App() {
       return;
     }
     setAnchor({ start, end });
-    setAside(immersive || !!narrow?.matches);
+    setDrawerOpen(!!narrow?.matches);
   }
   const lines = page?.text.split("\n") || [];
   const heading =
@@ -442,7 +442,7 @@ function App() {
     }
   };
   function showAssistant() {
-    if (immersive || narrow?.matches) setAside(true);
+    if (narrow?.matches) setDrawerOpen(true);
     else
       panel.current
         ?.querySelector<HTMLInputElement>(".find input")
@@ -453,30 +453,30 @@ function App() {
     page,
     immersive,
     blocked: !!modal || navigating,
-    drawer: openAside,
+    drawer: drawerOpen,
     turn: changeChapter,
     contents: chapterList,
     assistant: showAssistant,
-    closeAssistant: () => setAside(false),
+    closeAssistant: () => setDrawerOpen(false),
     toggle: toggleMode,
   });
   useEffect(() => {
-    if (!openAside) return;
+    if (!drawerOpen) return;
     const button = assistantButton.current;
     panel.current
       ?.querySelector<HTMLElement>(".closeAside")
       ?.focus({ preventScroll: true });
-    const close = () => setAside(false);
+    const close = () => setDrawerOpen(false);
     narrow?.addEventListener("change", close);
     return () => {
       narrow?.removeEventListener("change", close);
-      button?.focus({ preventScroll: true });
+      if (narrow?.matches) button?.focus({ preventScroll: true });
     };
-  }, [openAside]);
+  }, [drawerOpen]);
 
   return (
     <>
-      <header className="top" inert={openAside}>
+      <header className="top" inert={drawerOpen}>
         <div className="shell bar">
           <button className="brand" onClick={library} aria-label="前情书架">
             <BookOpen size={24} strokeWidth={2} />
@@ -518,11 +518,13 @@ function App() {
                 ref={assistantButton}
                 className="icon assistantToggle"
                 aria-label="前情助手"
-                aria-expanded={openAside}
+                aria-controls="reader-assistant"
+                aria-expanded={drawerOpen}
                 title="前情助手 (A)"
                 onClick={showAssistant}
               >
                 <MessageCircleQuestion size={21} />
+                <span>前情助手</span>
               </button>
             </>
           )}
@@ -541,7 +543,7 @@ function App() {
       />
       {page && book ? (
         <main className="shell layout">
-          <div className="reader" inert={openAside}>
+          <div className="reader" inert={drawerOpen}>
             <div className="readerBar">
               <button className="navBtn" onClick={chapterList}>
                 <List size={18} />
@@ -671,15 +673,16 @@ function App() {
               <p className="bookProgress">全书已读 {progress(book)}</p>
             </article>
           </div>
-          {openAside && (
-            <div className="veil" onClick={() => setAside(false)} />
+          {drawerOpen && (
+            <div className="veil" onClick={() => setDrawerOpen(false)} />
           )}
           <div
+            id="reader-assistant"
             ref={panel}
-            className={"asideWrap" + (openAside ? " show" : "")}
-            role={openAside ? "dialog" : undefined}
-            aria-modal={openAside || undefined}
-            aria-label={openAside ? "前情助手" : undefined}
+            className={"asideWrap" + (drawerOpen ? " show" : "")}
+            role={drawerOpen ? "dialog" : undefined}
+            aria-modal={drawerOpen || undefined}
+            aria-label={drawerOpen ? "前情助手" : undefined}
           >
             <Assistant
               key={book.id + ":" + book.revision}
@@ -690,7 +693,7 @@ function App() {
               rollback={rollback}
               gap={auto.gap}
               fail={fail}
-              close={() => setAside(false)}
+              close={() => setDrawerOpen(false)}
             />
           </div>
         </main>

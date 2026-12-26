@@ -66,7 +66,8 @@
   color: var(--accent);
   background: var(--pale);
 }
-.assistantToggle {
+.assistantToggle,
+.assistantToggle span {
   display: none;
 }
 .chapterMeter {
@@ -149,9 +150,7 @@
   background: var(--paper);
 }
 [data-immersive="true"] .layout {
-  display: block;
   margin: 0 auto 56px;
-  width: 100%;
 }
 [data-immersive="true"] .reader {
   border: 0;
@@ -172,18 +171,8 @@
   font: 700 clamp(28px, 3vw, 36px) / 1.4 var(--reading-font);
   margin-top: 12px;
 }
-[data-immersive="true"] .asideWrap:not(.show) {
-  display: none;
-}
-[data-immersive="true"] .assistantToggle {
-  display: flex;
-}
 [data-immersive="true"] .top {
   transition: transform 0.18s ease;
-}
-.quiet .top {
-  transform: translateY(-102%);
-  pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-immersive="true"] .top {
@@ -191,28 +180,39 @@
   }
 }
 @media (min-width: 841px) {
-  [data-immersive="true"] .veil {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 7;
+  .quiet .top {
+    transform: translateY(-102%);
+    pointer-events: none;
   }
-  [data-immersive="true"] .asideWrap.show {
-    display: block;
-    position: fixed;
-    inset: 16px 16px auto auto;
-    width: min(420px, 90vw);
-    z-index: 8;
+  /* The assistant stays in the reading layout, even with the toolbar hidden. */
+  [data-immersive="true"] .layout {
+    width: min(94%, calc(var(--measure) + 440px));
+    grid-template-columns: minmax(0, 1fr) clamp(325px, 30vw, 380px);
+    gap: clamp(20px, 3vw, 44px);
   }
-  [data-immersive="true"] .closeAside {
-    display: flex;
+  [data-immersive="true"] :is(.readerBar, .readingTitle, .prose, .pageNav) {
+    width: 100%;
+  }
+  [data-immersive="true"] .asideWrap {
+    min-width: 0;
+    margin-top: 24px;
   }
   [data-immersive="true"] .assistant {
-    max-height: calc(100dvh - 32px);
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 4px 0 0 clamp(16px, 2vw, 28px);
+    overflow: auto;
   }
 }
-body:has(.asideWrap.show) {
-  overflow: hidden;
+@media (max-width: 840px) {
+  [data-immersive="true"] .layout {
+    width: 100%;
+  }
+  body:has(.asideWrap.show) {
+    overflow: hidden;
+  }
 }
 
 /* Typography controls are live and scoped to reading surfaces. */
@@ -448,4 +448,47 @@ dialog:has(.settings) .dialogHead {
 .readingTitle,
 .sampleText {
   overflow-wrap: anywhere;
+}
+
+/* Keep the chapter position and assistant reachable without covering text. */
+@media (max-width: 840px) {
+  .quiet .bar > :not(.chapterMeter, .assistantToggle) {
+    display: none;
+  }
+  .quiet .bar {
+    justify-content: space-between;
+    padding-inline: 14px;
+  }
+  .quiet .chapterMeter {
+    flex: 0 1 auto;
+    margin: 0;
+    flex-wrap: wrap;
+    justify-content: start;
+  }
+  .quiet .chapterMeter .chapterIndex,
+  [data-immersive="true"] .assistantToggle span {
+    display: inline;
+  }
+  [data-immersive="true"] .assistantToggle {
+    color: var(--accent);
+    min-width: max-content;
+    font-size: 15px;
+    font-weight: 500;
+  }
+}
+
+@media (max-width: 510px) {
+  [data-immersive="true"] .bar .brand {
+    display: none;
+  }
+}
+@media (max-width: 380px) {
+  [data-immersive="true"]:not(.quiet) .assistantToggle svg {
+    display: none;
+  }
+  [data-immersive="true"] .chapterMeter {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+  }
 }

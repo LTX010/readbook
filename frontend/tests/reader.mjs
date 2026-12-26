@@ -119,9 +119,14 @@ export async function immersive() {
   q("dialog button").click();
   await wait(() => !q("dialog"), "Closed contents");
   key("a");
-  await wait(() => q(".asideWrap.show"), "Assistant shortcut");
-  key("Escape");
-  await wait(() => !q(".asideWrap.show"), "Close assistant");
+  const search = q(".find input");
+  await wait(
+    () => document.activeElement === search,
+    "Focus the inline assistant",
+  );
+  assert(!q(".veil") && !q(".reader[inert]") && !q(".asideWrap[role=dialog]"));
+  key("Escape", search);
+  assert.notEqual(document.activeElement, search);
   assert(active());
   key("Escape");
   await wait(() => !active(), "Normal reading");
@@ -170,4 +175,63 @@ export async function typography() {
     () => saved().size === 20 && saved().theme === "light",
     "Restore defaults",
   );
+}
+
+export async function immersiveAssistant() {
+  const root = document.documentElement;
+  q(".focusToggle").click();
+  await wait(
+    () => root.dataset.immersive === "true",
+    "Enter immersive reading",
+  );
+  window.scrollY = 200;
+  window.dispatchEvent(new window.Event("scroll"));
+  select(line("林安是医生。"), "林安");
+  await wait(() => q(".term")?.textContent === "林安", "Inline character card");
+  assert(root.classList.contains("quiet"));
+  assert(!q(".veil") && !q(".reader[inert]"));
+  await click("问前文");
+  await click("第一次出现在哪里？");
+  await wait(() => q(".excerpt")?.textContent.includes("医生"), "Answer");
+  q(".excerpt").click();
+  await wait(() => q("dialog .original"), "Source");
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Back to the chapter");
+  assert.equal(window.scrollY, 200);
+  assert(root.classList.contains("quiet"));
+  assert.equal(root.dataset.immersive, "true");
+  assert.equal(q(".prose .selected").textContent, "林安");
+  q(".focusToggle").click();
+  await wait(() => root.dataset.immersive === "false", "Normal mode");
+  assert.match(q(".excerpt").textContent, /林安是医生/);
+}
+
+export async function immersiveMobile() {
+  const root = document.documentElement;
+  q(".focusToggle").click();
+  await wait(() => root.dataset.immersive === "true", "Immersive mobile");
+  window.scrollY = 240;
+  window.dispatchEvent(new window.Event("scroll"));
+  const trigger = q(".assistantToggle");
+  assert.equal(trigger.textContent, "前情助手");
+  trigger.click();
+  await wait(
+    () => q(".asideWrap[role=dialog]") && q(".reader[inert]"),
+    "Mobile drawer",
+  );
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  q(".closeAside").click();
+  await wait(
+    () => !q(".reader[inert]") && document.activeElement === trigger,
+    "Restore mobile focus",
+  );
+  assert.equal(window.scrollY, 240);
+  assert(root.classList.contains("quiet"));
+  assert.equal(root.dataset.immersive, "true");
+  select(line("林安是医生。"), "林安");
+  await wait(
+    () => q(".asideWrap.show .term")?.textContent === "林安",
+    "Mobile selection",
+  );
+  assert.equal(root.dataset.immersive, "true");
 }

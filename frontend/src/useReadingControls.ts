@@ -14,7 +14,7 @@ type Controls = {
 };
 
 export function useReadingControls(controls: Controls) {
-  const { page, immersive, blocked, drawer } = controls;
+  const { page, immersive, blocked } = controls;
   const latest = useRef(controls);
   latest.current = controls;
   useEffect(() => {
@@ -34,6 +34,11 @@ export function useReadingControls(controls: Controls) {
       const key = event.key.toLowerCase();
       if (key === "escape" && actions.drawer) {
         actions.closeAssistant();
+      } else if (
+        key === "escape" &&
+        (event.target as Element)?.closest?.(".asideWrap")
+      ) {
+        (event.target as HTMLElement).blur();
       } else {
         if (
           actions.drawer ||
@@ -70,24 +75,42 @@ export function useReadingControls(controls: Controls) {
   }, [!!page, blocked]);
 
   useEffect(() => {
-    if (!page || !immersive || blocked || drawer) return;
+    if (!page || !immersive) return;
     const root = document.documentElement;
     let previous = window.scrollY;
     function scroll() {
       const y = window.scrollY;
+      if (latest.current.blocked || latest.current.drawer) {
+        previous = y;
+        return;
+      }
       if (Math.abs(y - previous) < 18 && y > 20) return;
       root.classList.toggle("quiet", y > 64 && y > previous);
       previous = y;
     }
     function tap(e: MouseEvent) {
-      if (e.detail > 1 || window.getSelection()?.toString()) return;
+      if (
+        latest.current.blocked ||
+        latest.current.drawer ||
+        e.detail > 1 ||
+        window.getSelection()?.toString()
+      )
+        return;
       const el = e.target as Element;
-      if (!el.closest("main") || el.closest("button,input,.asideWrap,dialog"))
+      if (
+        !el.closest("main,.quiet .top") ||
+        el.closest("button,input,.asideWrap,.veil,dialog")
+      )
         return;
       root.classList.toggle("quiet");
     }
     function reveal(event: KeyboardEvent) {
-      if (event.key === "Tab") root.classList.remove("quiet");
+      if (
+        event.key === "Tab" &&
+        !latest.current.blocked &&
+        !latest.current.drawer
+      )
+        root.classList.remove("quiet");
     }
     window.addEventListener("keydown", reveal, true);
     window.addEventListener("scroll", scroll);
@@ -98,5 +121,5 @@ export function useReadingControls(controls: Controls) {
       document.removeEventListener("click", tap);
       root.classList.remove("quiet");
     };
-  }, [page?.book.id, page?.chapter, immersive, blocked, drawer]);
+  }, [page?.book.id, page?.chapter, immersive]);
 }

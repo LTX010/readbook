@@ -153,6 +153,12 @@ def test_reading_controls(tmp_path, scenario):
     run_reader(tmp_path, scenario)
 
 
+@pytest.mark.parametrize("scenario", ["immersiveAssistant", "immersiveMobile"])
+def test_immersive_assistant(tmp_path, scenario):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, scenario)
+
+
 def test_partial_progress_and_large_chapter(tmp_path):
     store = Store(tmp_path, "v1-rules")
     try:
