@@ -11,7 +11,15 @@ export type Book = {
 export type Position = { chapter: number; paragraph: number };
 export type Span = { start: number; end: number };
 export type Page = Span &
-  Position & { book: Book; text: string; read_position: Position | null };
+  Position & {
+    book: Book;
+    text: string;
+    read_position: Position | null;
+    chapter_start: number;
+    chapter_end: number;
+    unread_chapter: number | null;
+    read_seconds: number;
+  };
 export type Quote = Span & {
   text: string;
   left: string;
@@ -34,7 +42,7 @@ export type Answer = {
     ids: string[];
   }[];
   fallback: string | null;
-  items: (Span & { text: string; kind: string })[];
+  items: (Span & { text: string; kind: string; line: number })[];
 };
 export type Relation = Span & {
   subject: string;
@@ -44,6 +52,7 @@ export type Relation = Span & {
 export type Analysis = {
   model: boolean;
   external: boolean;
+  model_state: "disabled" | "connecting" | "ready" | "unavailable";
   done: number;
   total: number;
   failed: number;
@@ -71,7 +80,7 @@ export async function api<T>(
   path: string,
   method = "GET",
   data?: unknown,
-  options?: Pick<RequestInit, "keepalive">,
+  options?: Pick<RequestInit, "keepalive" | "signal">,
 ): Promise<T> {
   const form = data instanceof FormData;
   const response = await fetch("/api/books" + path, {

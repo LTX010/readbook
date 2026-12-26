@@ -39,6 +39,9 @@ window.HTMLElement.prototype.scrollIntoView = function () {
 window.HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };
+window.HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
 window.HTMLElement.prototype.showPopover = () => {};
 window.scrollTo = () => {};
 const wait = async (fn, name) => {
@@ -49,10 +52,22 @@ const wait = async (fn, name) => {
   }
   throw Error("Missing " + name + " " + document.body.textContent.slice(-500));
 };
-const click = async (text) => (await wait(() => byText(text), text)).click();
+const click = async (text) =>
+  (await wait(() => byText(text, "button:enabled"), text)).click();
 const book = async () => (await (await fetch("/api/books")).json())[0];
 const line = (text) => byText(text, ".line p");
 const position = (row) => Number(row.dataset.pos);
+
+// Go through the native setter so React observes the input event.
+export function fill(selector, value) {
+  const input = q(selector);
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  ).set;
+  setter.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
 
 function scrollToRow(row) {
   // jsdom has no layout. Put all earlier paragraphs above the sticky header.
@@ -95,3 +110,39 @@ export {
   restored,
   lastProgress,
 };
+
+// jsdom has no viewport, foreground tab, or layout. Advance only the reader's
+// monotonic clock; leave React, network requests and polling on real time.
+export function readingClock() {
+  let now = 0,
+    visible = true,
+    focused = true,
+    bottom = 1400;
+  window.performance.now = () => now;
+  document.hasFocus = () => focused;
+  Object.defineProperty(document, "visibilityState", {
+    get: () => (visible ? "visible" : "hidden"),
+  });
+  const event = (name) => window.dispatchEvent(new window.Event(name));
+  const atEnd = (yes = true) => {
+    bottom = yes ? 600 : 1400;
+    q(".prose").getBoundingClientRect = () => ({ height: 900, bottom });
+    event("resize");
+  };
+  atEnd(false);
+  return {
+    atEnd,
+    advance(ms, check = true) {
+      now += ms;
+      if (check) event("resize");
+    },
+    visible(next) {
+      visible = next;
+      document.dispatchEvent(new window.Event("visibilitychange"));
+    },
+    focus(next) {
+      focused = next;
+      event(next ? "focus" : "blur");
+    },
+  };
+}

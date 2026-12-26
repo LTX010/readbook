@@ -33,6 +33,7 @@ class Change(Version):
     view_offset: int | None = None
     cursor: int | None = None
     confirm: bool = False
+    auto_chapter: int | None = Field(default=None, ge=1)
 
 
 class Selected(Version):
@@ -47,7 +48,8 @@ class Find(Version):
     term: str = Field(min_length=1, max_length=24)
 
 
-class Ask(Selected):
+class Ask(Version):
+    selection: Range | None = None
     question: str = Field(min_length=1, max_length=200)
 
 
@@ -114,8 +116,15 @@ def create_app(directory=None, model=None, samples=None):
         return JSONResponse({"code": "STORAGE_UNAVAILABLE"}, 503)
 
     def model_status():
+        if llm is None:
+            state = "disabled"
+        elif llm.ready is None:
+            state = "connecting"
+        else:
+            state = "ready" if llm.ready else "unavailable"
         return {
-            "model": bool(llm and llm.ready),
+            "model": state == "ready",
+            "model_state": state,
             "external": isinstance(llm, ExternalModel),
         }
 
@@ -139,6 +148,10 @@ def create_app(directory=None, model=None, samples=None):
         store.delete(key)
         return Response(status_code=204)
 
+    @api.get("/api/books/{key}/contents")
+    async def contents(key: str):
+        return {"titles": store.index(key).chapter_titles()}
+
     @api.get("/api/books/{key}/page")
     async def page(
         key: str,
@@ -152,11 +165,17 @@ def create_app(directory=None, model=None, samples=None):
             **idx.page(start, limit, chapter),
             book=meta,
             read_position=idx.position(meta["cursor"] - 1) if meta["cursor"] else None,
+            unread_chapter=idx.position(meta["cursor"])["chapter"]
+            if meta["cursor"] < meta["n_chars"]
+            else None,
         )
 
     @api.patch("/api/books/{key}/progress")
     async def progress(key: str, data: Change):
-        return store.progress(key, data)
+        result = store.progress(key, data)
+        if data.auto_chapter is not None:
+            result["read_position"] = store.index(key).position(result["cursor"] - 1)
+        return result
 
     @api.post("/api/books/{key}/mentions")
     async def mentions(key: str, data: Lookup):
