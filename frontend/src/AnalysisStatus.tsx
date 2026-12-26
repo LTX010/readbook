@@ -94,7 +94,6 @@ export function AnalysisStatus({
   return (
     <div className="mode" role="status" data-state={state}>
       <div className="modeRow">
-        <i aria-hidden="true" />
         <strong>{analysis.external ? "外部模型" : modes[state]}</strong>
         <span>
           {progress}

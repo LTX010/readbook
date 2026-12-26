@@ -18,7 +18,8 @@ import {
   List,
   BookmarkCheck,
   Type,
-  Sparkles,
+  PanelRight,
+  MessageCircleQuestion,
   Plus,
   Minus,
   Check,
@@ -40,7 +41,6 @@ import {
 import { useAutoRead } from "./useAutoRead";
 import { Contents } from "./Contents";
 import { Assistant } from "./Assistant";
-import { Harbor } from "./Illustrations";
 import "./style.css";
 
 type Modal = "library" | "contents" | "delete" | "source" | "type" | "import";
@@ -57,8 +57,11 @@ function Dialog({
   className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    // Close before unmount so the browser can restore focus to the source.
+    return () => dialog.close();
   }, []);
   return (
     <dialog
@@ -97,6 +100,8 @@ function visiblePosition(reader: HTMLElement | null, start: number) {
   }
 }
 
+const narrowScreen = window.matchMedia?.("(max-width: 840px)");
+
 function App() {
   const [page, setPage] = useState<Page>();
   const [books, setBooks] = useState<Book[]>([]);
@@ -111,11 +116,26 @@ function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [size, setSize] = useState(
-    Number(localStorage.getItem("text-size")) || 18,
+    Number(localStorage.getItem("text-size")) || 20,
   );
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem("assistant-collapsed") === "true",
   );
+  const mobileButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!openAside || !narrowScreen) return;
+    const trigger = mobileButton.current;
+    panel.current
+      ?.querySelector<HTMLElement>(".closeAside")
+      ?.focus({ preventScroll: true });
+    const close = () => setAside(false);
+    narrowScreen.addEventListener("change", close);
+    return () => {
+      narrowScreen.removeEventListener("change", close);
+      if (narrowScreen.matches) trigger?.focus({ preventScroll: true });
+    };
+  }, [openAside]);
   const readingAnchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
@@ -190,7 +210,7 @@ function App() {
       setPage(p);
       setNavigating(false);
       setAnchor(preserve);
-      setAside(!!preserve);
+      setAside(!!preserve && !!narrowScreen?.matches);
       setReady(true);
       document.title = title(p.book) + " · 前情";
       if (
@@ -454,7 +474,7 @@ function App() {
       return;
     }
     setAnchor({ start, end });
-    if (window.matchMedia?.("(max-width: 840px)").matches) setAside(true);
+    if (narrowScreen?.matches) setAside(true);
   }
   const lines = page?.text.split("\n") || [];
   const heading =
@@ -489,7 +509,7 @@ function App() {
     </button>
   );
   function toggleAssistant() {
-    if (window.matchMedia?.("(max-width: 840px)").matches) {
+    if (narrowScreen?.matches) {
       setAside(false);
       return;
     }
@@ -513,12 +533,11 @@ function App() {
   }, [collapsed]);
   return (
     <>
-      <header className="top">
+      <header className="top" inert={openAside}>
         <div className="shell bar">
           <button className="brand" onClick={library} aria-label="前情书架">
             <BookOpen size={24} strokeWidth={2} />
             <b>前情</b>
-            <small>ChapterWise</small>
           </button>
           <div className="divider" />
           <button className="navBtn" onClick={library}>
@@ -548,8 +567,21 @@ function App() {
               aria-expanded={!collapsed}
               onClick={toggleAssistant}
             >
-              <Sparkles size={17} />
+              <PanelRight size={18} />
               前情助手
+            </button>
+          )}
+          {book && (
+            <button
+              className="navBtn mobileAgent"
+              ref={mobileButton}
+              aria-label="前情助手"
+              aria-controls="reader-assistant"
+              aria-expanded={openAside}
+              onClick={() => setAside(true)}
+            >
+              <MessageCircleQuestion size={20} />
+              <span>前情助手</span>
             </button>
           )}
           {homeImport}
@@ -567,13 +599,12 @@ function App() {
       />
       {page && book ? (
         <main className={"shell layout" + (collapsed ? " solo" : "")}>
-          <div className="reader">
+          <div className="reader" inert={openAside}>
             <div className="readerBar">
               {contentsButton}
               <span className="count">
                 第 {page.chapter} 章 <em>/</em> 共 {book.chapter_count} 章
               </span>
-              <div className="space" />
               {auto.gap ? (
                 <button
                   className="resumeRead"
@@ -596,13 +627,7 @@ function App() {
               )}
             </div>
             <article>
-              <div className="hero">
-                <Harbor />
-                <div className="chapter">
-                  <span>{heading?.[1] || "第 " + page.chapter + " 章"}</span>
-                  <h1>{heading?.[2]?.trim() || title(book)}</h1>
-                </div>
-              </div>
+              <h1 className="chapter">{heading?.[2]?.trim() || title(book)}</h1>
               <div
                 ref={reading}
                 className="prose"
@@ -679,6 +704,13 @@ function App() {
           )}
           <div
             id="reader-assistant"
+            ref={panel}
+            role={openAside ? "dialog" : undefined}
+            aria-modal={openAside || undefined}
+            aria-label={openAside ? "前情助手" : undefined}
+            onKeyDown={(e) => {
+              if (openAside && e.key === "Escape") setAside(false);
+            }}
             className={"asideWrap" + (openAside ? " show" : "")}
           >
             <Assistant
@@ -693,15 +725,6 @@ function App() {
               close={toggleAssistant}
             />
           </div>
-          <button
-            className="mobileAgent primary"
-            aria-controls="reader-assistant"
-            aria-expanded={openAside}
-            onClick={() => setAside(true)}
-          >
-            <Sparkles size={18} />
-            前情助手
-          </button>
         </main>
       ) : ready ? (
         <div className="empty">

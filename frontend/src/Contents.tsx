@@ -122,12 +122,9 @@ export function Contents({ page, go }: Props) {
               <span className="chapterName" title={name}>
                 {name}
               </span>
-              {n === chapter ? (
-                <small>当前</small>
-              ) : (
-                (unread_chapter === null || n < unread_chapter) && (
-                  <Check size={15} aria-label="已读" />
-                )
+              {n === chapter && <small>当前</small>}
+              {(unread_chapter === null || n < unread_chapter) && (
+                <Check size={17} role="img" aria-label="已读" />
               )}
             </button>
           ))

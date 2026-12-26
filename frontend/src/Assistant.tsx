@@ -5,7 +5,6 @@ import {
   Search,
   Network,
   Quote as QuoteIcon,
-  Sparkles,
   BookOpen,
   X,
   BookmarkCheck,
@@ -15,7 +14,6 @@ import {
 } from "lucide-react";
 import { api, Answer, Mentions, Quote, Span, Relation, Page } from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
-import { BookDrawing } from "./Illustrations";
 
 type Props = {
   page: Page;
@@ -111,7 +109,6 @@ function AnswerView({
           ，本次已改用本地规则检索。
         </p>
       )}
-      <ToolTrace answer={answer} direct={direct} />
       {answer.items.length === 0 && (
         <p className="notice">在已读内容中未找到足够依据。</p>
       )}
@@ -129,6 +126,7 @@ function AnswerView({
           {q.text}
         </button>
       ))}
+      <ToolTrace answer={answer} direct={direct} />
     </>
   );
 }
@@ -332,9 +330,6 @@ export function Assistant({
   return (
     <aside className="assistant">
       <div className="asideTitle">
-        <span className="spark">
-          <Sparkles size={19} />
-        </span>
         <h2>前情助手</h2>
         <span className="badge">
           <ShieldCheck size={14} /> 仅限已读
@@ -348,8 +343,8 @@ export function Assistant({
         </button>
       </div>
       <div className="bounds">
-        <BookmarkCheck size={17} />
         <span>
+          <BookmarkCheck size={17} />
           {read_position
             ? "已读至第 " +
               read_position.chapter +
@@ -482,7 +477,11 @@ export function Assistant({
           <>
             {!selected && !answer && !busy && (
               <div className="onboard">
-                <BookDrawing />
+                <MessageCircleQuestion
+                  size={36}
+                  strokeWidth={1.4}
+                  aria-hidden
+                />
                 <h3>{book.cursor ? "想回忆哪段情节？" : "暂无已读内容"}</h3>
                 <p>
                   {book.cursor
@@ -518,7 +517,11 @@ export function Assistant({
           <AnswerView answer={lookupAnswer} direct preview={preview} />
         ) : !matches ? (
           <div className="onboard">
-            <BookDrawing />
+            {tab === 0 ? (
+              <BookOpen size={36} strokeWidth={1.4} aria-hidden />
+            ) : (
+              <Network size={36} strokeWidth={1.4} aria-hidden />
+            )}
             {loading ? (
               <h3>正在查找…</h3>
             ) : anchor && !selected ? (

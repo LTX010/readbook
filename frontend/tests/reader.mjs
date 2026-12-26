@@ -23,6 +23,8 @@ export async function agent() {
     () => q(".excerpt")?.textContent.includes("邮差"),
     "Previous quote",
   );
+  assert.equal(q(".toolTrace").open, false);
+  assert(q(".excerpt + .toolTrace"), "Show evidence before retrieval details");
   q(".excerpt").click();
   await wait(() => q("dialog .original"), "Original");
   q("dialog button").click();
@@ -196,6 +198,9 @@ export async function collapseAssistant() {
   assert.equal(q(".question input").value, "第一次出现在哪里？");
   assert.match(q(".excerpt").textContent, /白露捡起伞/);
   assert.equal(q(".prose .selected").textContent, "白露");
+  q(".readerBar button").click();
+  await wait(() => q(".toc [aria-current]"), "Current chapter");
+  assert(q('.toc [aria-current] [aria-label="已读"]'), "Preserve both states");
 }
 
 export async function chapterDirectory() {
