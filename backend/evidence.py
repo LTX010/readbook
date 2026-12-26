@@ -3,6 +3,7 @@
 import re
 
 from .comparison import compare_times, comparison
+from .grounding import bundle, explicit_relation
 from .joins import joined_evidence
 from .joint import linked_answer
 from .rules import VERBS, label
@@ -154,6 +155,8 @@ def count_pattern(question):
 def support(term, question):
     """Build bounded tests for the information requested, independent of retrieval score."""
     checks = []
+    if relation := explicit_relation(question):
+        checks.append(relation[1])
     count = count_pattern(question)
     creator = creator_pattern(question, term)
     # The selected place or person can be broader than the object whose
@@ -290,16 +293,140 @@ def linked_positions(session, quotes):
     return linked
 
 
+def attributed_fact(question, sentence):
+    """True/False for a stated speaker or topic, None for an unrelated question."""
+    report = re.search(
+        r"(?:听说|听闻|据说)([\w·]{2,6}?)(半|[一二两三四五六七八九十\d]+)"
+        r"(年|月|天)前(?:就|已|已经)?(\w{1,4}?)了?几(\w)(\w{2,8})[？?]?$",
+        question,
+    )
+    if report:
+        topic, age, unit, action, measure, obj = report.groups()
+        event = re.compile(rf"{age}{unit}之?前[^。！？]{{0,12}}{action}了?{NUMBER}{measure}{obj}")
+        return (
+            topic in sentence
+            and label(sentence) == "REPORTED"
+            and bool(event.search(sentence))
+            and not re.search("没有|未曾|并未|并非|不曾", sentence)
+        )
+    view = re.fullmatch(
+        r"([\w·]{2,6})(?:推测|猜测|怀疑)([\w·]{2,8})对([\w·]{2,6}?)(?:本人)?"
+        r"有(?:什么|何)(?:意图|图谋|企图)[？?]?",
+        question,
+    )
+    if not view:
+        return None
+    speaker, subject, target = view.groups()
+    return (
+        subject in sentence
+        and target in sentence
+        and label(sentence) == "GUESS"
+        and bool(re.search(rf"{speaker}[^。！？”]{{0,12}}(?:说|道|猜测|推测|怀疑)", sentence))
+        and bool(re.search("意图|企图|打算|想要|心思|图谋|兴趣", sentence))
+    )
+
+
+def specific_answer(term, question, sentence):
+    """Strong predicate matches can survive low lexical overlap in direct questions."""
+    if not term or term not in sentence or re.search("未能|不详|未知|不曾|从未", sentence):
+        return False
+    weight = re.search(r"(?:能|可)(\w)(?:动|起|得动)?多重的(\w)", question)
+    if weight and label(sentence) == "QUOTE":
+        return bool(
+            re.search(
+                rf"(?:可|能){weight[1]}[动起]?{NUMBER}(?:斤|公斤|千克|吨)[\w]{{0,2}}{weight[2]}",
+                sentence,
+            )
+        )
+    # The speaker, other party and predicate must all be present. This does
+    # not relax the rule for an arbitrary number or for a mere co-mention.
+    speaker = re.escape(term)
+    if not re.search(rf"{speaker}[^。！？”]{{0,16}}(?:道|说|宣布|表示)", sentence):
+        return False
+    purpose = re.match(rf"{speaker}(?:认为|说|表示)(\w{{2,8}}?)(?:这次)?的最终目的", question)
+    if purpose:
+        return bool(
+            re.search(re.escape(purpose[1]) + r"[^。！？]{0,50}目的[，,是为].{2,}", sentence)
+        )
+    if re.search(rf"{speaker}(?:宣布|说).{{0,12}}(?:怎样|如何)才算通过", question):
+        return bool(
+            re.search(r"(?:只要|必须|只有)[^。！？]{2,50}(?:便算|才算|即可|就算)通过", sentence)
+        )
+    return False
+
+
+def fact_supported(term, question, sentence):
+    """Reject sentences that mention a topic but do not assert the requested fact."""
+    if attributed_fact(question, sentence) is False:
+        return False
+    if re.search("已经证实|确认是|实际是|能否确定|确定是|已查证", question) and (
+        label(sentence) != "QUOTE" or re.search("传闻|据传|尚无|否认|没能|未必", sentence)
+    ):
+        return False
+    if (
+        LOCATION.search(question)
+        and not re.search("猜|说|推测|可能|听|传闻", question)
+        and (
+            label(sentence) in {"GUESS", "REPORTED"}
+            or re.search("没在|不在|并非|不是|某处|何处|假如|据传|并没有|未放|没放|如果", sentence)
+        )
+    ):
+        return False
+    if "排第几" in question:
+        board = re.search(r"(?:在|于)(\w{1,12}榜)", question)
+        rank = rf"排(?:行|名|在)?第{NUMBER}"
+        if board:
+            rank = re.escape(board[1]) + r"上?" + rank
+        subject = re.match(r"([\w·]{2,16}?)(?:在|于)\w+榜", question)
+        if subject:
+            rank = re.escape(subject[1]) + r"[”」]?[，,]?(?:在|于)?" + rank
+        if not re.search(rank, sentence):
+            return False
+    if (
+        term
+        and "是同一" in question
+        and not re.search("同一人|同一个|就是|又名|别名|并非一人", sentence)
+    ):
+        return False
+    if (
+        re.search("从.+(?:接过|拿到|收到).+的人", question)
+        and re.search("发现|看见|找到|看到", question)
+        and not re.search("发现|看见|找到|看到|辨认|辨出", sentence)
+    ):
+        return False
+    if re.search(r"教过?哪位|教了?谁", question):
+        return bool(
+            re.search(r"教过|教了|教授|教导|教[\w·]{2,4}", sentence)
+            and not re.search("没教|未教|没有教", sentence)
+        )
+    return True
+
+
 def select_evidence(session, spans, *, model=False, direct=False):
     """Only remove unsupported spans. Never expand a model selection."""
     term, question = session.tools.term, session.question
     text = session.tools.prefix.text
     quotes = {span: text[span[0] : span[1]] for span in spans}
+    # An unbound vector search can always return a nearest neighbour. Apply
+    # the same literal requirements even when a different retriever supplied it.
+    if not term:
+        matches = unbound_matcher(question, plot_clues(question), semantic=True)
+        quotes = {s: q for s, q in quotes.items() if matches(q)}
+        if not quotes or re.search("笔名|化名|原来叫什么|名字.*本人", question):
+            return []
     if comparison(question):
         sentences = [
             (span, line) for span, quote in sorted(quotes.items()) for line in statements(quote)
         ]
         return compare_times(term, question, sentences)
+    # Disambiguate against observed candidates, then require the selected
+    # subset to contain the entire path. Never add a dropped model citation.
+    observed = {s: text[slice(*s)] for s in session.spans.values()} if model else quotes
+    path = bundle(term, question, observed, text)
+    if path is not None:
+        if not set(path) <= quotes.keys() or (term and not any(term in quotes[s] for s in path)):
+            return []
+        return path
     joined = joined_evidence(term, question, quotes)
     if joined is not None:
         return joined
@@ -336,13 +463,28 @@ def select_evidence(session, spans, *, model=False, direct=False):
                 and not (creator and attributed_reply(text, span[0], term, sentence))
             ):
                 continue
-            if not all(test(sentence) for test in checks):
+            if not fact_supported(term, question, sentence) or not all(
+                test(sentence) for test in checks
+            ):
                 continue
             score = sum(word in sentence for word in words)
+            if (
+                "排第几" in question
+                and term
+                and re.search(re.escape(term) + r"[”」]?[，,]?(?:在|于)?\w{1,12}榜上?排", sentence)
+            ):
+                # Prefer a direct definition to a later indirect reference.
+                score += len(words)
             # An automatically inferred name is a weaker signal than a reader's
             # selection. A long question needs corroboration beyond that name
             # and one common phrase, even if an attribute (e.g. a number) fits.
-            if direct and term and len(words) >= 10 and score * 3 < len(words):
+            if (
+                direct
+                and term
+                and len(words) >= 10
+                and score * 3 < len(words)
+                and not specific_answer(term, question, sentence)
+            ):
                 continue
             if score or checks or span in linked or "发生了什么" in question:
                 scores.append(score)
@@ -368,10 +510,10 @@ QUESTION_GAPS = re.compile(
 ACTION = re.compile(rf"({VERBS['GIVE']}|{VERBS['HELP']}|捡起|捡到|留下|打开|带走|放在)")
 
 
-def plot_candidates(prefix, question, limit, budget):
-    """Find complete quotes in the visible prefix without assuming a selected name."""
-    if limit <= 0 or budget <= 0:
-        return []
+def plot_clues(question):
+    if relation := explicit_relation(question):
+        anchors, _ = relation
+        return anchors, set(anchors), set()
     parts = ACTION.sub(r" \1 ", question)
     actions = set(ACTION.findall(question))
     required = set(actions)
@@ -383,15 +525,47 @@ def plot_candidates(prefix, question, limit, budget):
         if actions and len(part) <= 2:
             required.add(part)
         clues.extend(part[i : i + 2] for i in range(max(1, len(part) - 1)))
-    if not clues:
-        return []
-
     # Bound distinct index lookups, not the depth of the posting lists.
     words = list(dict.fromkeys(clues))
     if len(words) > 12:
         words = [words[i * (len(words) - 1) // 11] for i in range(12)]
-    text = prefix.text
+    return words, required, actions
+
+
+def unbound_matcher(question, clues, *, semantic=False):
+    words, required, actions = clues
     checks, _ = support("", question)
+
+    def match(quote, minimum=1):
+        hits = {word for word in words if word in quote}
+        if len(hits) < minimum or not hits - actions:
+            return 0
+        enough = len(hits) * 2 >= len(words)
+        if not enough and not semantic:
+            return 0
+        for line in statements(quote):
+            if (
+                all(word in line for word in required)
+                and any(word in line for word in hits - actions)
+                and all(check(line) for check in checks)
+                and (enough or attributed_fact(question, line))
+            ):
+                return len(hits)
+        return 0
+
+    return match
+
+
+def plot_candidates(prefix, question, limit, budget):
+    """Find complete quotes in the visible prefix without assuming a selected name."""
+    if limit <= 0 or budget <= 0:
+        return []
+    clues = plot_clues(question)
+    words, required, _ = clues
+    if not words:
+        return []
+    text = prefix.text
+    match = unbound_matcher(question, clues)
     result = []
     seen = set()
     best = 0
@@ -400,20 +574,13 @@ def plot_candidates(prefix, question, limit, budget):
         if b - a > budget:
             continue
         quote = text[a:b]
-        hits = {word for word in words if word in quote}
-        if not hits - actions or len(hits) * 2 < len(words) or len(hits) < best:
-            continue
-        if not any(
-            all(word in line for word in required)
-            and any(word in line for word in hits - actions)
-            and all(check(line) for check in checks)
-            for line in statements(quote)
-        ):
+        hits = match(quote, best)
+        if not hits or hits < best:
             continue
         # The index streams newest first. A better overlap supersedes all
         # previous ties, including their character cost.
-        if len(hits) > best:
-            best, remaining = len(hits), budget
+        if hits > best:
+            best, remaining = hits, budget
             result.clear()
             seen.clear()
         if b - a <= remaining and quote not in seen and len(result) < limit:
