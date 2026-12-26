@@ -8,11 +8,13 @@ SELF_REPORT = re.compile("自称|[“「]我|是我|由我")
 DENY = re.compile(
     "没有|并非|未曾|如果|要是|并未|不要|不曾|并不|拒绝|不肯|[?？]|没|不|别再|打算|准备"
 )
-FUTURE = re.compile("结局|最后会|后来会|最终|将会|凶手是谁|是不是凶手|剧透|后续剧情|预测|以后会")
+FUTURE = re.compile(
+    "结局|最后会|后来会|最终(?!的?目的)|预告|在后面的|将会|凶手是谁|是不是凶手|剧透|后续剧情|预测|以后会"
+)
 ASK_SPEECH = re.compile("说过什么|说了什么|提过什么|自称什么")
 SPEECH_MARKERS = ("说", "低声说", "轻声说", "曾说", "曾经说", "提到", "自称")
 VERBS = {
-    "GIVE": "交给|递给|送给|还给|赠给|转交给",
+    "GIVE": "交给|递给|送给|还给|赠给|转交给|托付给|寄给|借给",
     "HELP": "帮助|救下|救了|扶起|救出",
     "WITH": "与|跟|和",
     "SELF_ID": "自称",
@@ -54,10 +56,11 @@ def literal_links(body, spans, term=None):
     for a, b in spans:
         text = body[a:b]
         for pred, verb in VERBS.items():
+            max_length = 6 if pred == "GIVE" else 4
             pattern = (
-                r"(?:^|[，。；])([\u4e00-\u9fff]{2,4}?)(?:把[\w·]{1,8}?)?(?:"
+                r"(?:^|[，。；])([\u4e00-\u9fff]{2,4}?)(?:[把将][\w·]{1,12}?)?(?:"
                 + verb
-                + r")(?:了|是)?([\u4e00-\u9fff]{2,4}?)(?=同行|一起|一同|[，。；！]|$)"
+                + rf")(?:了|是)?([\u4e00-\u9fff]{{2,{max_length}}}?)(?=同行|一起|一同|[，。；！]|$)"
             )
             for m in re.finditer(pattern, text):
                 sub, obj = m.groups()
