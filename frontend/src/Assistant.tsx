@@ -221,7 +221,7 @@ export function Assistant({
   }
 
   async function ask(question: string) {
-    if (!question.trim() || busy) return;
+    if (!analysis || !question.trim() || busy) return;
     const id = request.current;
     setBusy(true);
     setQuery(question);
@@ -414,6 +414,11 @@ export function Assistant({
             )}
             {tab === 1 && (
               <>
+                {analysis?.external && (
+                  <p className="notice">
+                    已启用外部模型。提问时，问题、选中的词和相关已读片段可能发送给模型服务商。
+                  </p>
+                )}
                 <form
                   className="question"
                   onSubmit={(e) => {
@@ -435,7 +440,7 @@ export function Assistant({
                   <button
                     className="icon"
                     aria-label="提交问题"
-                    disabled={!query.trim() || busy}
+                    disabled={!analysis || !query.trim() || busy}
                   >
                     {busy ? <LoaderCircle size={18} /> : <ArrowUp size={18} />}
                   </button>
@@ -464,7 +469,11 @@ export function Assistant({
                 )}
                 <div className="suggest">
                   {suggestions.map((q) => (
-                    <button key={q} disabled={busy} onClick={() => ask(q)}>
+                    <button
+                      key={q}
+                      disabled={!analysis || busy}
+                      onClick={() => ask(q)}
+                    >
                       {q}
                     </button>
                   ))}
@@ -513,7 +522,13 @@ export function Assistant({
       </div>
       <div className="mode">
         <i />
-        {analysis?.model ? "本机模型" : "本地规则模式"}
+        {!analysis
+          ? "正在确认提问模式"
+          : analysis.external
+            ? "外部模型"
+            : analysis.model
+              ? "本机模型"
+              : "本地规则模式"}
         <span>
           {pending
             ? "正在整理已读片段"

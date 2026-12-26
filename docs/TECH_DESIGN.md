@@ -6,7 +6,9 @@
 
 ## 1. 设计取舍
 
-单机运行一个 FastAPI 应用，提供静态阅读器、SQLite 持久化、后台任务和只连接本机的 SGLang 客户端。前端使用 React、TypeScript 和浏览器原生 SVG。一个应用进程、一个后台消费者、一本活动书。首版无外部数据库、远程 API、Embedding 模型或独立消息队列。
+单机运行一个 FastAPI 应用，提供静态阅读器、SQLite 持久化、后台任务和只连接本机的 SGLang 客户端。前端使用 React、TypeScript 和浏览器原生 SVG。一个应用进程、一个后台消费者、一本活动书。默认和赛场部署均可断网运行。
+
+可选的[外部模型模式](EXTERNAL_LLM.md)供联网环境使用。仅当 `ENABLE_INFERENCE=external` 时，服务端从独立配置创建 `ExternalModel`，向兼容 Chat Completions 的服务发送前台规划和选证请求。外部客户端不参与后台抽取或轮询探测，关系索引复用本地规则流水线。下文关于自建模型和离线环境的要求适用于赛场部署。
 
 | 决策 | 原因 | 代价 |
 |---|---|---|

@@ -9,5 +9,6 @@ pytest-cache-files-*/
 .cache/
 .data/
 .env
+/llm.local.toml
 *.log
 *.tsbuildinfo
