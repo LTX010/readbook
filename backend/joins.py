@@ -95,6 +95,12 @@ def item_path(term, question, quotes):
     return paths[0] if len(paths) == 1 else []
 
 
+def owns_alias(person, lead):
+    """The name belongs to the subject of the definition, not a bystander."""
+    owner = re.escape(person) + r"(?:的|使用的?|(?:说|自称|表示)[：:“「]*我[^，。？！的]{0,14}的?)?$"
+    return bool(re.search(owner, lead))
+
+
 def alias_evidence(term, question, quotes):
     """Pair a pen name or self-reported alias with the action disambiguating it."""
     if not re.search("笔名|化名|原来叫什么|名字.*本人", question):
@@ -105,7 +111,7 @@ def alias_evidence(term, question, quotes):
         if term not in q or label(q) in {"GUESS", "REPORTED"} or DENY.search(q):
             continue
         alias = ALIAS.search(q)
-        if (alias and (alias[1] == term or term in q[: alias.start()])) or (
+        if (alias and (alias[1] == term or owns_alias(term, q[: alias.start()]))) or (
             label(q) == "SELF_REPORT" and term + "这个名字" in q
         ):
             definitions.append(span)
@@ -129,15 +135,8 @@ def secondary_clue(question, person, statement):
         return None
     if re.search("名字|化名|别名", question):
         alias = ALIAS.search(statement)
-        if alias and alias[1] != person:
-            lead = statement[: alias.start()]
-            # A person reporting someone else's alias is not its bearer.
-            owner = (
-                re.escape(person)
-                + r"(?:的|使用的?|(?:说|自称|表示)[：:“「]*我[^，。？！的]{0,14}的?)$"
-            )
-            if re.search(owner, lead):
-                return alias[1]
+        if alias and alias[1] != person and owns_alias(person, statement[: alias.start()]):
+            return alias[1]
     if TIME.search(statement) and re.search("几点|何时", question):
         item = re.search(
             re.escape(person) + rf"(?:在|于)?(?:上午|早上|晚上|下午)?(?:{TIME.pattern})?"
