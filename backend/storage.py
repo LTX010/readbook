@@ -132,7 +132,7 @@ class Store:
             or (change.cursor is not None and not change.confirm)
         ):
             raise Problem()
-        if cursor < prev["cursor"] and change.view_offset is None:
+        if cursor < prev["cursor"]:
             view = max(0, cursor - 1)
         changed = cursor != prev["cursor"]
         with self.db:

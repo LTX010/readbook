@@ -108,8 +108,14 @@ export async function activeTime() {
   clock.advance(1249);
   assert.equal((await book()).cursor, 0);
   clock.advance(1);
-  await click("撤销");
-  await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Undo");
+  await wait(
+    () => q(".readState")?.textContent.includes("已读"),
+    "Silent save",
+  );
+  assert(!q(".readReceipt") && !q("dialog"));
+  assert.doesNotMatch(document.body.textContent, /撤销/);
+  await click("重置");
+  await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Reset");
   clock.advance(10000);
   assert.equal((await book()).cursor, 0);
   assert(!q("dialog"));
@@ -149,13 +155,6 @@ export async function skipAhead() {
   clock.atEnd();
   clock.advance(10000);
   assert.equal((await book()).revision, 2);
-  await click("下一页");
-  await wait(() => q("h1").textContent === "晴天", "Return to last chapter");
-  await click("撤销");
-  await wait(() => q(".readState")?.textContent === "已回退", "Undo chapter 2");
-  assert.equal(q("h1").textContent, "晴天");
-  clock.advance(10000);
-  assert.equal((await book()).cursor, saved.cursor);
 }
 
 export async function longChapter() {

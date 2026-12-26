@@ -104,12 +104,6 @@ function App() {
   const [source, setSource] = useState<Quote & Position>();
   const [navigating, setNavigating] = useState(false);
   const [corrected, setCorrected] = useState<Page>();
-  const [undo, setUndo] = useState<{
-    bookId: string;
-    revision: number;
-    cursor: number;
-    chapter: number;
-  }>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [size, setSize] = useState(
@@ -132,11 +126,6 @@ function App() {
     openAside,
     completeChapter,
   );
-  useEffect(() => {
-    if (!undo) return;
-    const timer = window.setTimeout(() => setUndo(undefined), 6000);
-    return () => window.clearTimeout(timer);
-  }, [undo]);
   const controller = useRef<BroadcastChannel | null>(null);
   // A preview belongs to the selection and dialog that requested it.
   const setAnchor = (next: Span | null) => {
@@ -171,7 +160,6 @@ function App() {
   async function load(
     b: Book,
     params = "start=" + b.view_offset,
-    scroll = true,
     preserve: Span | null = null,
     correction = false,
   ) {
@@ -191,7 +179,7 @@ function App() {
       const viewedAt = params.startsWith("start=")
         ? Number(params.slice(6))
         : p.start;
-      restoreOffset.current = scroll ? viewedAt : null;
+      restoreOffset.current = viewedAt;
       setCorrected(correction ? p : undefined);
       setPage(p);
       setNavigating(false);
@@ -345,7 +333,7 @@ function App() {
   ): Promise<Book & { read_position: Position }>;
   function saveProgress(
     b: Book,
-    change: { confirm: true; cursor: number; view_offset?: number },
+    change: { confirm: true; cursor: number },
   ): Promise<Book>;
   function saveProgress(b: Book, change: object) {
     const write = api<Book>(
@@ -371,12 +359,6 @@ function App() {
         view_offset: visiblePosition(reading.current, current.start),
       });
       controller.current?.postMessage(previous.id);
-      setUndo({
-        bookId: previous.id,
-        revision: updated.revision,
-        cursor: previous.cursor,
-        chapter: current.chapter,
-      });
       if (id !== request.current) return;
       // Keep the viewport in place. Only the assistant's authorized scope changes.
       setPage({
@@ -391,7 +373,7 @@ function App() {
     }
   }
 
-  async function rollback(end: number, keepView = false) {
+  async function rollback(end: number) {
     if (
       !book ||
       !page ||
@@ -403,20 +385,16 @@ function App() {
     const id = ++request.current;
     auto.stop.current();
     setNavigating(true);
-    setUndo(undefined);
     clear();
     setAside(false);
     try {
       const b = await saveProgress(book, {
         confirm: true,
         cursor: end,
-        view_offset: keepView
-          ? (visiblePosition(reading.current, page.start) ?? page.start)
-          : undefined,
       });
       controller.current?.postMessage(book.id);
       if (id !== request.current) return;
-      await load(b, undefined, !keepView, keep, true);
+      await load(b, undefined, keep, true);
     } catch (e) {
       if (id !== request.current) return;
       fail(e);
@@ -754,15 +732,6 @@ function App() {
           </div>
         </Dialog>
       )}
-      {undo &&
-        book?.id === undo.bookId &&
-        book.revision === undo.revision &&
-        !modal && (
-          <div className="readReceipt" role="status">
-            第 {undo.chapter} 章已自动记录
-            <button onClick={() => rollback(undo.cursor, true)}>撤销</button>
-          </div>
-        )}
       {modal === "source" && source && (
         <Dialog
           heading={

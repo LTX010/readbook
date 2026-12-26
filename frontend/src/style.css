@@ -298,27 +298,6 @@ mark {
 .stop {
   border-right: 2px solid #579680;
 }
-.readReceipt {
-  position: fixed;
-  bottom: 24px;
-  left: 34%;
-  transform: translateX(-50%);
-  z-index: 6;
-  pointer-events: none;
-  padding: 10px 16px;
-  background: #234840;
-  color: white;
-  border-radius: 10px;
-  white-space: nowrap;
-  box-shadow: 0 3px 14px #10201e26;
-}
-.readReceipt button {
-  pointer-events: auto;
-  margin-left: 16px;
-  color: #c8efde;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 .pageNav {
   border-top: 1px solid var(--line);
   padding: 18px 5%;
@@ -827,10 +806,6 @@ dialog p {
   .bar {
     height: 58px;
     gap: 12px;
-  }
-  .readReceipt {
-    left: 50%;
-    bottom: 80px;
   }
   .hero {
     height: clamp(116px, 23vw, 166px);
