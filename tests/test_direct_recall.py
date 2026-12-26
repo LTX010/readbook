@@ -250,6 +250,118 @@ def test_missing_link_is_not_disclosed_to_a_selector(store):
     assert "顾琪" not in str(observed)
 
 
+async def choose_candidates(payload):
+    ids = list(payload.get("selectable_ids", payload["evidence"]))
+    return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids[:3]]}
+
+
+def checked_answers(store, text, question):
+    key, rev = open_book(store, text)
+    for model in (None, SimpleNamespace(ready=True, choose=choose_candidates)):
+        result = run(ReadingAgent(store, model), key, rev, question)
+        assert result["fallback"] is None
+        assert result["engine"] == ("model" if model else "rules")
+        yield [item["text"] for item in result["items"]]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "个好人",
+        "教数学的",
+        "男的",
+        "一位老人",
+        "临时来的",
+        "某人",
+        "一名教师",
+        "数学老师",
+        "位长者",
+        "年轻人",
+        "实习生",
+        "好人",
+        "周女士",
+    ],
+)
+def test_descriptor_does_not_supply_a_name(store, name):
+    for answer in checked_answers(store, f"江平的老师是{name}。", "江平的老师叫什么名字？"):
+        assert not answer
+
+
+@pytest.mark.parametrize("name", ["周泽", "林一帆", "司马青云"])
+def test_descriptor_does_not_hide_a_named_person(store, name):
+    definition = f"江平的老师是{name}。"
+    for answer in checked_answers(store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？"):
+        assert answer == [definition]
+
+
+def test_title_can_link_an_explicit_actor_but_cannot_supply_a_name(store):
+    facts = ["江平的老师是王老师。", "王老师把钥匙交给了叶松。"]
+    for answer in checked_answers(store, "\n".join(facts), "江平的老师叫什么名字？"):
+        assert not answer
+    for answer in checked_answers(store, "\n".join(facts), "江平的老师把钥匙交给了谁？"):
+        assert answer == facts
+
+
+@pytest.mark.parametrize(
+    "item,valid",
+    [
+        ("它们", False),
+        ("那样东西", False),
+        ("这些物品", False),
+        ("某件东西", False),
+        ("该物品", False),
+        ("那个", False),
+        ("这本日记", True),
+        ("那把钥匙", True),
+        ("一封信", True),
+    ],
+)
+def test_unnamed_item_is_not_a_delivery_answer(store, item, valid):
+    fact = f"张雨把{item}交给了江平。"
+    for answer in checked_answers(store, fact, "张雨把什么交给了江平？"):
+        assert answer == ([fact] if valid else [])
+
+
+@pytest.mark.parametrize(
+    "lines,valid",
+    [
+        (["齐雨的值班记录如下。", "齐雨九点开始。", "齐雨十点结束。"], False),
+        (["齐雨九点开始值班。", "齐雨十点结束值班。"], False),
+        (["齐雨九点开始训练。", "齐雨十点结束值班。"], False),
+        (["齐雨九点开始训练。", "齐雨十点结束训练。"], True),
+    ],
+)
+def test_interval_needs_explicit_activity(store, lines, valid):
+    q = "齐雨从开始训练到结束训练过了多久？"
+    for answer in checked_answers(store, "\n".join(lines), q):
+        assert answer == (lines if valid else [])
+
+
+def test_bare_start_and_end_are_valid_when_the_subject_is_the_activity(store):
+    lines = ["校队训练九点开始。", "校队训练十点结束。"]
+    for answer in checked_answers(store, "\n".join(lines), "从开始训练到结束训练相隔多久？"):
+        assert answer == lines
+    for answer in checked_answers(store, "\n".join(lines), "从开始值班到结束值班相隔多久？"):
+        assert not answer
+
+
+def test_repeated_identity_is_corroboration_and_keeps_followup_budget(store):
+    definitions = ["江平的助手是张雨。", "张雨是江平的助手。"]
+    fact = "张雨把密信交给了陆晨。"
+    text = "\n第二章 航行\n".join(definitions * 5 + [fact])
+    for answer in checked_answers(store, text, "江平的助手是谁？"):
+        assert len(answer) == 1 and answer[0] in definitions
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+        assert len(answer) == 2 and answer[0] in definitions and answer[1] == fact
+
+
+@pytest.mark.parametrize("other", ["江平的助手是林静。", "林静是江平的助手。"])
+def test_repeated_name_does_not_hide_an_older_conflict(store, other):
+    text = other + "\n" + "江平的助手是张雨。\n" * 12 + "张雨把密信交给陆晨。"
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+        assert not answer
+
+
 def test_rare_action_survives_many_handoffs_of_the_same_item(store):
     correct = "刘星把钥匙借给了林茵。"
     noise = "刘星把钥匙还给了顾洋。\n" * 100

@@ -31,6 +31,15 @@ UNNAMED = {
     "未知",
 }
 INDEFINITE = re.compile(r"谁|某|自己|本人|^[他她它我你]们?(?:的|$)|^(?:这|那|一)(?:位|个|些|名)人")
+DESCRIPTION = re.compile(
+    r"^(?:[一这那]?[个位]|[一这那]名)|(?:的|岁|岁了|教师|教员|实习生)$|"
+    r"^(?:[男女](?:人|性)?|好人|坏人|年轻人|老人|孩子|成年人|陌生人)$"
+)
+TITLE = re.compile(rf"(?:{'|'.join(TITLES)}|先生|女士|小姐|同学)$")
+UNRESOLVED_ITEM = re.compile(
+    r"(?:[他她它]们?|前者|后者|什么|某物|[这那一某该]?[件个些种样份]?(?:东西|物品|物件)|"
+    r"[这那某](?:个|些|件|样|种|份|一个|一样)?)"
+)
 ALIAS_ROLE = re.compile(rf"^(?:用|以)(?:自己的|其)?({query.LABEL})")
 ROLE_STEP = re.compile(rf"^(?:过去|以前|曾经)?的({query.LINK_ROLE}|{ROLE}|{query.LABEL})")
 DELIVERY = re.compile(rf"(?:曾经|曾|以前)?[把将]({query.ITEM})({query.GIVE}|给)了?(?:谁|哪位)")
@@ -103,8 +112,14 @@ def bindings(who, role, line):
                 if m[0].startswith(role) and owns_alias(who, line[: m.start()]):
                     yield m[1]
         return
-    if not who or not certain(line):
-        return
+    if who and certain(line):
+        for person in people(who, role, line):
+            # The copula also introduces attributes and job descriptions.
+            if named(person) and not DESCRIPTION.search(person) and not TITLE.fullmatch(person):
+                yield person
+
+
+def people(who, role, line):
     if not re.fullmatch(ROLE, role):
         owner, kind = re.escape(who), re.escape(role)
         definition = rf"(?:^|[，。；])(?:({NAME})是{owner}的{kind}|{owner}的{kind}是({NAME}))(?=[，。；！]|$)"
@@ -151,14 +166,17 @@ def chain(request, term, quotes):
     path = []
     seen = {term}
     for role in request.roles:
-        options = {
-            (span, name) for span, line in quotes.items() for name in bindings(term, role, line)
-        }
+        # Repeated statements of the same relationship corroborate one person.
+        # Keep the first observed source so the next lookup can still cite it.
+        options = {}
+        for span, line in quotes.items():
+            for name in bindings(term, role, line):
+                options.setdefault(name, span)
         if not options:
             return path, term, role
         if len(options) > 1:
             return None
-        span, term = options.pop()
+        term, span = options.popitem()
         if term in seen or not named(term):
             return None
         seen.add(term)
@@ -172,6 +190,10 @@ def walk(request, term, quotes):
         return []
     path, term, _ = result
     if request.verb == "identity":
+        # A title can link two explicit occurrences of "王老师" but cannot
+        # supply a person's name. A declared pen name is a separate fact.
+        if TITLE.search(term) and not re.fullmatch(query.LABEL, request.roles[-1]):
+            return []
         return sorted(set(path))
     return unique((*path, span) for span, line in quotes.items() if action(request, term, line))
 
@@ -262,8 +284,7 @@ def clock_span(q, quotes):
         return []
 
     def subjects(event):
-        # Some events supply a verb and restate the activity ("恢复训练").
-        # A shortened verb is admissible only with a shared, explicit subject.
+        # A bare verb can omit the activity only when the subject names it.
         cue = event[:2] if re.match("开始|结束|恢复|暂停", event) else event
         for span, line in quotes.items():
             if not certain(line) or DENY.search(line) or len(TIME.findall(line)) != 1:
@@ -272,15 +293,17 @@ def clock_span(q, quotes):
                 if not TIME.search(phrase) or cue not in phrase:
                     continue
                 before, tail = phrase.split(cue, 1)
-                if (
-                    cue != event
-                    and event not in phrase
-                    and not re.fullmatch(r"(?:的?时间|时刻)?(?:是|为|在|于)?", TIME.sub("", tail))
-                ):
-                    continue
                 head = re.split(r"显示|记录|记载|写着|注明|标明|[：:](?!\d)", before)[-1]
                 head = TIME.sub("", head)
                 head = re.sub(r"(?:在|于)?(?:上午|下午|晚上|早上|凌晨)?$", "", head)
+                if cue != event and not tail.startswith(event[len(cue) :]):
+                    activity = event[len(cue) :]
+                    if not head.endswith(activity) and not (
+                        activity == "比赛" and head.endswith(("对局", "赛事", "球赛", "棋局"))
+                    ):
+                        continue
+                    if not re.fullmatch(r"(?:的?时间|时刻)?(?:是|为|在|于)?", TIME.sub("", tail)):
+                        continue
                 if re.fullmatch(r"[\w·]{2,12}", head) and (not owner or owner == head):
                     yield span, head
 
@@ -322,7 +345,8 @@ def delivered(m, quotes):
         if edge["actor"] == actor
         and edge["recipient"] == person
         and transfer_verb(line, edge) == verb
-        and normalize_item(edge["item"]) not in {"", "它", "那个", "东西", "物品", "什么"}
+        and (item := normalize_item(edge["item"]))
+        and not UNRESOLVED_ITEM.fullmatch(item)
     )
 
 
@@ -421,7 +445,18 @@ def indexed(session, target):
         alternatives = [(term, role)]
         if role in ("老师", "师父", "师傅"):
             alternatives.extend([("教" + term,), ("教过" + term,)])
-        return target.find_facts(alternatives, lambda line: any(bindings(term, role, line)))
+        # The two-hit conflict check must see distinct identities. Otherwise
+        # two recent mentions can hide an older, contradictory assignment.
+        seen = set()
+
+        def new_binding(line):
+            names = set(bindings(term, role, line))
+            if names <= seen:
+                return False
+            seen.update(names)
+            return True
+
+        return target.find_facts(alternatives, new_binding)
     if request.verb == "identity":
         return None
     verb = request.verb[0] if request.verb in {"帮助", "救了"} else request.verb
