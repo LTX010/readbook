@@ -9,6 +9,7 @@ import logging
 
 import httpx
 
+from . import traversal
 from .comparison import comparison, lookup_comparison
 from .evidence import needs_explanation, plot_candidates, select_evidence
 from .inference import Action, Answer
@@ -26,6 +27,7 @@ from .planning import (
     transferred,
     unbound_evidence,
 )
+from .query import EXCHANGE, clean
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
 
@@ -57,7 +59,22 @@ class ReadingTools:
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
-    def relations(self, *, prioritize=True, predicate=None, incoming=None, question=""):
+    def find_facts(self, alternatives, matches):
+        """Intersect necessary literal clues before checking bindings or actions."""
+        self.calls.append("search")
+        found = []
+        for required in alternatives:
+            for span in self.prefix.matching_passages(required, required):
+                if span not in found and matches(self.prefix.text[slice(*span)]):
+                    found.append(span)
+                    # A second eligible passage already makes the proof non-unique.
+                    if len(found) == 2:
+                        return found
+        return found
+
+    def relations(
+        self, *, prioritize=True, predicate=None, incoming=None, question="", exchange=None
+    ):
         self.calls.append("relations")
         spans = self.search("")
         if question and predicate:
@@ -80,18 +97,26 @@ class ReadingTools:
                 for link in links
                 if matches_transfer(question, self.prefix.text[link[3] : link[4]], link[0], link[2])
             ]
+            if exchange:
+                links = [
+                    e
+                    for e in links
+                    if traversal.matches_exchange(exchange, self.prefix.text[e[3] : e[4]])
+                ]
             item = transferred(question)
             if not links and item and item not in {"它", "他", "她"}:
                 # A common speaker or a repeated question may have filled the
                 # ranked window. Probe actual co-occurrences, newest first.
-                clues = (self.term, item)
+                clues = (self.term, item, exchange[3]) if exchange else (self.term, item)
                 text = self.prefix.text
                 candidates = self.prefix.matching_passages(clues, clues)
                 for edge in literal_links(text, candidates, self.term):
                     sub, verb, obj, a, b = edge
                     if verb != "GIVE" or (incoming is not None and (obj == self.term) != incoming):
                         continue
-                    if matches_transfer(question, text[a:b], sub, obj):
+                    if matches_transfer(question, text[a:b], sub, obj) and (
+                        not exchange or traversal.matches_exchange(exchange, text[a:b])
+                    ):
                         links.append(edge)
                         if len(links) == 8:
                             break
@@ -134,6 +159,31 @@ class ReadingTools:
         ]
 
 
+def verified(session, spans, intent, *, model):
+    """A planner's choice can restrict, but never complete, an observed proof."""
+    if not spans:
+        return []
+    tools, question = session.tools, session.question
+    direct = session.original is not None
+    if session.direct_search:
+        path = traversal.proof(session)
+        if path is not None:
+            return path if set(path).issubset(spans) else []
+    if tools.sel is None:
+        spans = unbound_evidence(session, spans)
+    if intent == "search" or (intent in {"first", "previous"} and needs_explanation(question)):
+        spans = select_evidence(session, spans, model=model, direct=direct)
+    if model and intent == "chain":
+        return chain_evidence(session, spans)
+    if model and intent == "relations":
+        spans = relation_evidence(session, spans)
+    if direct and (exchange := EXCHANGE.fullmatch(question)):
+        spans = [
+            s for s in spans if traversal.matches_exchange(exchange, tools.prefix.text[slice(*s)])
+        ]
+    return spans
+
+
 class ReadingAgent:
     def __init__(self, store, model=None):
         self.store = store
@@ -147,9 +197,11 @@ class ReadingAgent:
             raise Problem()
         tools = self.tools(key, revision, selection)
         intent = route(question)
+        original = question if selection is None else None
         if selection is None and intent != "abstain":
-            tools, intent = direct_tools(tools, question, intent)
-        session = Session(tools, question)
+            question = clean(question) or question
+            tools, intent = direct_tools(tools, question, route(question))
+        session = Session(tools, question, original=original, intent=intent)
         engine = "rules"
         fallback = None
         if self.model and self.model.ready and needs_planning(intent, question):
@@ -171,22 +223,10 @@ class ReadingAgent:
             LOG.warning("Agent switched to local tools (%s)", fallback)
             tools.calls.append("fallback")
             # Never let a rejected plan influence the offline evidence pool.
-            session = Session(tools, question)
+            session = Session(tools, question, original=original, intent=intent)
         if engine == "rules":
             spans = self.run_local(session, intent)
-        if spans and tools.sel is None:
-            spans = unbound_evidence(session, spans)
-        if spans and (
-            intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
-        ):
-            spans = select_evidence(
-                session, spans, model=engine == "model", direct=selection is None
-            )
-        if spans and engine == "model":
-            if intent == "chain":
-                spans = chain_evidence(session, spans)
-            elif intent == "relations":
-                spans = relation_evidence(session, spans)
+        spans = verified(session, spans, intent, model=engine == "model")
         items = tools.verify(spans)
         self.store.meta(key, revision)
         status = "INSUFFICIENT" if not items else ("EVIDENCE" if engine == "model" else "RAW_ONLY")
@@ -218,8 +258,10 @@ class ReadingAgent:
                     break
                 session.execute(action)
         else:
-            # Selection-only adapters use one bounded search.
+            # Selection-only adapters use the same bounded local retrieval policy.
             session.execute(Action(tool="search"), single=True)
+            if session.direct_search:
+                traversal.complete(session)
         if not session.spans:
             return []
         calls.append("select")
@@ -241,5 +283,7 @@ class ReadingAgent:
             return lookup_comparison(session)
         step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
         if intent == "search":
+            if session.direct_search:
+                traversal.complete(session)
             return list(session.spans.values())
         return session.select(step["ids"][:3])

@@ -104,3 +104,28 @@ def test_candidate_coverage_separates_search_from_routing_and_final_selection():
     assert later["candidate_coverage"] == {"count": 1, "total": 4, "percent": 25}
     assert later["search_coverage"]["total"] == 3
     assert later["exact"]["count"] == 0
+
+
+def test_direct_runner_scores_same_read_points_without_replaying_selection(
+    tmp_path, sample, monkeypatch
+):
+    text, pair = sample
+    trials = locate(text, [pair])
+    from scripts.eval_doupo import RecallAgent
+
+    original = RecallAgent.run
+
+    async def record(self, key, revision, selection, question):
+        assert selection is None
+        return await original(self, key, revision, selection, question)
+
+    monkeypatch.setattr(RecallAgent, "run", record)
+    store = Store(tmp_path, "eval-rules")
+    try:
+        rows = asyncio.run(evaluate(store, text, trials, direct=True))
+    finally:
+        store.db.close()
+    assert [r["outcome"] for r in rows] == ["correct_refusal", "exact", "exact"]
+    assert all(r["selection"] is None and r["diagnostic"] is None for r in rows)
+    assert rows[0]["coverage"] is None
+    assert summarize(rows)["direct_recall"] == {"total": 2, "first": 2, "final": 2}
