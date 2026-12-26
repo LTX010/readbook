@@ -1,0 +1,517 @@
+"""Long gaps, changed names and counterfactuals for selection-free retrieval."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from backend.agent import ReadingAgent
+from backend.main import Change
+from backend.planning import MAX_CHARS, MAX_QUOTES, MAX_STEPS
+from backend.storage import Store
+from scripts.eval_semantic import RecallAgent
+
+CASES = [
+    (
+        "role_give",
+        "请问，{a}的姐姐把{obj}寄给了谁？",
+        ["{b}是{a}的姐姐。", "{b}把{obj}寄给了{c}。"],
+        "{b}把蓝围巾寄给了{c}。",
+    ),
+    (
+        "role_get",
+        "{a}的助手把{obj}交给谁了？",
+        ["{a}的助手是{b}。", "{b}把{obj}交给{c}。"],
+        "{c}把{obj}交给了{b}。",
+    ),
+    (
+        "past",
+        "{a}以前的老师把{obj}给了谁？",
+        ["{b}曾经教过{a}绘图。", "{b}把{obj}赠给了{c}。"],
+        "听说{b}把{obj}赠给了{c}。",
+    ),
+    (
+        "uncle",
+        "{a}的舅舅怀疑什么在发出响声？",
+        ["{b}是{a}的舅舅。", "{b}怀疑响声来自地下室。"],
+        "{c}怀疑响声来自地下室。",
+    ),
+    (
+        "twice",
+        "{a}的老师的妹妹把海报递给了谁？",
+        ["{a}的老师是{b}。", "{c}是{b}的妹妹。", "{c}把海报递给{d}。"],
+        "{d}把海报递给{b}。",
+    ),
+    (
+        "event",
+        "{a}的师父从档案袋里发现了什么，照片背面还有什么？",
+        ["{a}的师父是{b}。", "{b}从档案袋里取出一张照片。", "照片背面写着一道暗号。"],
+        "明信片背面写着一道暗号。",
+    ),
+    (
+        "alias",
+        "给夜校授课的{nick}是谁的化名？",
+        ["{a}的化名是{nick}。", "{nick}每周去夜校授课。"],
+        "{c}每周去夜校授课。",
+    ),
+    (
+        "alias_give",
+        "{a}用化名把{obj}交给了谁？",
+        ["{a}的化名是{nick}。", "{nick}把{obj}交给了{b}。"],
+        "别名叫{b}的读者把{obj}交给了{c}。",
+    ),
+    (
+        "time",
+        "从进场到退场相隔几分钟？",
+        ["巡演团进场时间为19:03。", "巡演团于19:27退场。"],
+        "另一个代表队于19:27退场。",
+    ),
+    (
+        "time_role",
+        "从{nick}发信到本人收信相隔多久？",
+        ["{a}是调查员，邻居管他叫{nick}。", "{nick}十点发出第一封信。", "{a}十一点收到了信。"],
+        "{b}十一点收到了信。",
+    ),
+    ("rewrite", "{obj}被{a}借给了谁？", ["{a}把{obj}借给了{b}。"], "{a}把{obj}还给了{b}。"),
+    (
+        "active",
+        "还记得{a}把哪样东西寄给了{b}吗？",
+        ["{a}把{obj}寄给了{b}。"],
+        "{a}把{obj}寄给了{c}。",
+    ),
+    (
+        "transfer",
+        "{a}送出的{obj}经谁转交到了{c}手里？",
+        ["{a}把{obj}送给了{b}。", "{b}把{obj}转交给{c}。"],
+        "{b}把旧钢笔转交给{c}。",
+    ),
+    ("place", "请问，{obj}现在放在哪里？", ["{obj}放在窗台上。"], "{obj}旁的果盘放在窗台上。"),
+    ("tool", "{a}的老师曾经帮助过谁？", ["{b}是{a}的老师。", "{b}帮助过{c}。"], "{c}帮助过{b}。"),
+    (
+        "person",
+        "{obj}的收件人给{d}递了什么？",
+        ["{a}把{obj}寄给了{b}。", "{b}把一支铅笔递给{d}。"],
+        "{c}把一支铅笔递给{d}。",
+    ),
+]
+NAMES = [
+    ("关策", "叶子丹", "池舟", "杜红", "木犀", "相机"),
+    ("岳雯", "陈青枫", "柏欣", "刘琪", "海棠", "铜壶"),
+]
+
+
+def prepare(rec, names):
+    family, q, ls, alt = rec
+    slots = dict(zip(("a", "b", "c", "d", "nick", "obj"), names))
+    return family, q.format(**slots), [s.format(**slots) for s in ls], alt.format(**slots)
+
+
+@pytest.fixture
+def store(tmp_path):
+    db = Store(tmp_path, "rules")
+    try:
+        yield db
+    finally:
+        db.db.close()
+
+
+def open_book(store, text, cursor=None):
+    key = store.add("travel.txt", text.encode())["id"]
+    rev = store.progress(
+        key, Change(revision=0, cursor=cursor if cursor is not None else len(text), confirm=True)
+    )["revision"]
+    return key, rev
+
+
+def run(agent, key, rev, q):
+    r = asyncio.run(agent.run(key, rev, None, q))
+    assert len(r["steps"]) <= MAX_STEPS
+    known = set()
+    for step in r["steps"]:
+        assert not step["source"] or step["source"] in known
+        known.update(step["ids"])
+    assert len(known) <= MAX_QUOTES
+    assert len(r["items"]) <= 3
+    return r
+
+
+@pytest.mark.parametrize("record", CASES, ids=[r[0] for r in CASES])
+@pytest.mark.parametrize("names", NAMES, ids=["first", "renamed"])
+@pytest.mark.parametrize("positive", [True, False])
+def test_distant_facts_and_counterexamples(store, record, names, positive):
+    _, question, facts, wrong = prepare(record, names)
+    a, b, c, _, _, obj = names
+    gap = "\n".join(
+        f"第{k}章 河畔\n{a}回到码头。{c}还在找人。\n{b}听见晚钟又响了一次。\n报纸上登了今天的行情。\n{obj}放在了哪儿？"
+        for k in range(2, 112)
+    )
+    lines = facts if positive else facts[:-1] + [wrong]
+    body = "第一章 初见\n" + ("\n" + gap + "\n第120章 再会\n").join(lines) + "\n"
+    key, rev = open_book(store, body + "尾声\n" + facts[-1], len(body))
+    agent = RecallAgent(store)
+    result = run(agent, key, rev, question)
+    assert [x["text"] for x in result["items"]] == (facts if positive else [])
+    assert sum(b - a for a, b in agent.pool) <= MAX_CHARS
+    if positive:
+        spans = {(body.index(line), body.index(line) + len(line)) for line in lines}
+        assert agent.coverage(spans)["final"]
+    else:
+        assert result["status"] == "INSUFFICIENT"
+
+
+GIVEN = ["江平的领航员是舒彤。", "杜娟是舒彤的助手。", "杜娟把救生衣借给顾琪。"]
+Q = "请问，江平的领航员的助手把救生衣借给谁了？"
+GAP = (
+    "\n第二章 日常\n"
+    + "江平的领航员曾把救生衣借给谁？\n舒彤在开会。\n杜娟检查救生衣。\n" * 90
+    + "\n第三章 海上\n"
+)
+
+
+def test_two_followups_are_attested_and_rewind_drops_the_last_link(store):
+    visible = GAP.join(GIVEN)
+    key, rev = open_book(store, visible)
+    agent = RecallAgent(store)
+    result = run(agent, key, rev, Q)
+    assert [x["text"] for x in result["items"]] == GIVEN
+    assert agent.coverage({(visible.index(x), visible.index(x) + len(x)) for x in GIVEN}) == {
+        "first": False,
+        "final": True,
+    }
+    first, second, third = result["steps"]
+    assert second["source"] in first["ids"] and third["source"] in second["ids"]
+    for stop, expected in [(visible.index(GIVEN[-1]), []), (len(visible), GIVEN)]:
+        rev = store.progress(key, Change(revision=rev, cursor=stop, confirm=True))["revision"]
+        assert [x["text"] for x in run(agent, key, rev, Q)["items"]] == expected
+
+
+@pytest.mark.parametrize("mode", ["group", "partial", "timeout", "planner", "bad_plan"])
+def test_selection_only_planning_and_fallback_share_the_same_proof(store, mode):
+    key, rev = open_book(store, GAP.join(GIVEN))
+
+    async def plan(payload):
+        if not payload["observations"]:
+            return {"tool": "search"}
+        i = len(payload["observations"]) - 1
+        if i > 1:
+            return {"tool": "finish"}
+        eid = next(k for k, v in payload["evidence"].items() if v == GIVEN[i])
+        term = "书外人" if mode == "bad_plan" else ("舒彤", "杜娟")[i]
+        return {"tool": "search", "source": eid, "term": term}
+
+    async def choose(payload):
+        assert payload["question"] == Q
+        assert payload["anchor"] == "江平"
+        assert sum(map(len, payload["evidence"].values())) <= MAX_CHARS
+        if mode == "timeout":
+            raise TimeoutError
+        group = payload["joint_candidates"]["G1"]
+        assert [payload["evidence"][eid] for eid in group] == GIVEN
+        selected = [group[0], group[-1]] if mode == "partial" else ["G1"]
+        return {"status": "EVIDENCE", "items": [{"id": eid, "kind": "QUOTE"} for eid in selected]}
+
+    model = SimpleNamespace(ready=True, choose=choose)
+    if mode in {"planner", "bad_plan"}:
+        model.plan = plan
+    result = run(ReadingAgent(store, model), key, rev, Q)
+    expected = {"timeout": "timeout", "bad_plan": "invalid_action"}.get(mode)
+    assert result["fallback"] == expected
+    assert [x["text"] for x in result["items"]] == ([] if mode == "partial" else GIVEN)
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "听说江平的领航员是舒彤。",
+        "江平的领航员是舒彤。\n另一个港口的江平也在码头。\n江平的领航员是谢文。",
+        "舒彤的领航员是江平。",
+        "江平的领航员是江平。",
+        "第二章 江平的领航员是舒彤。",
+    ],
+)
+def test_ambiguous_or_unreliable_role_cannot_start_a_chain(store, fact):
+    key, rev = open_book(store, GAP.join([fact, *GIVEN[1:]]))
+    assert not run(ReadingAgent(store), key, rev, Q)["items"]
+
+
+def test_missing_link_is_not_disclosed_to_a_selector(store):
+    observed = []
+
+    async def choose(payload):
+        observed.append(payload)
+        return {"status": "INSUFFICIENT", "items": []}
+
+    agent = ReadingAgent(store, SimpleNamespace(ready=True, choose=choose))
+    prefix = GAP.join(GIVEN[:2]) + "\n"
+    for suffix in (GIVEN[-1], "航线发生了变化。"):
+        key, rev = open_book(store, prefix + suffix, len(prefix))
+        assert not run(agent, key, rev, Q)["items"]
+    assert len(observed) == 2 and observed[0] == observed[1]
+    assert "顾琪" not in str(observed)
+
+
+def test_rare_action_survives_many_handoffs_of_the_same_item(store):
+    correct = "刘星把钥匙借给了林茵。"
+    noise = "刘星把钥匙还给了顾洋。\n" * 100
+    question = "钥匙被刘星借给了谁？"
+    text = noise + "第八章 雨声\n" + correct + "\n第二百章 风声\n" + noise
+    key, rev = open_book(store, text)
+    assert [x["text"] for x in run(ReadingAgent(store), key, rev, question)["items"]] == [correct]
+
+
+@pytest.mark.parametrize(
+    "question,lines",
+    [
+        ("叶明的老师把小提琴借给了谁？", ["老李是叶明的老师。", "老李把小提琴还给了韩真。"]),
+        ("小提琴被叶明借给了谁？", ["叶明把小提琴借给了别人。"]),
+        ("小提琴被谁借给了叶明？", ["叶明把小提琴借给了韩真。"]),
+        ("韩真用笔名把信寄给谁？", ["韩真说：“我听说老李的笔名叫清溪。”", "清溪把信寄给了刘辉。"]),
+        ("青禾从报到到离场相隔几分钟？", ["海潮八点报到。", "海潮九点离场。"]),
+        ("从报到到离场相隔几分钟？", ["演员团20:11报到。", "另一支演出队20:37离场。"]),
+        ("从签到到离场相隔多久？", ["参观组八点签到。", "参观组九点离场。", "参观组十二点离场。"]),
+        ("简清的助手把合同交给了谁？", ["简清的助手是程豪。", "程豪没有把合同交给郑米。"]),
+        ("章成的老师把图纸交给了谁？", ["余晴曾经教过章成南。", "余晴把图纸交给了周雨。"]),
+        ("章成的老师帮助过谁？", ["余晴曾经教过章成的女儿。", "余晴帮助过周雨。"]),
+        ("章成的老师帮助过谁？", ["余晴是章成的老师。", "余晴帮助过某个人。"]),
+        ("林青的编辑帮过谁？", ["林青的编辑是韩霞。", "林青帮助过孟欣。"]),
+        ("林青的编辑帮助的人是哪个？", ["林青的编辑是韩霞。", "林青帮助过孟欣。"]),
+        ("林青的编辑是不是把请柬寄给了邱明？", ["林青的编辑是韩霞。", "林青把请柬寄给了邱明。"]),
+        ("林青的编辑把请柬寄给了谁？", ["林青的编辑是韩霞。", "韩霞把请柬寄给了旁人。"]),
+        ("林青的编辑把请柬寄给了谁？", ["林青的编辑是韩霞。", "韩霞把请柬寄给了韩霞本人。"]),
+        ("简清的老师的助手把合同交给了谁？", ["简清的老师是程豪。", "李齐把合同交给郑米。"]),
+        ("成渝把什么东西交给了江可？", ["成渝把东西交给了江可。"]),
+        (
+            "听说陈景的助手拿了钥匙，陈景的助手把钥匙交给了谁？",
+            ["陈景的助手是李明。", "李明把背包交给赵亮。"],
+        ),
+        ("杨琴收到的雨伞被她放在哪里？", ["杨琴收到的雨伞很旧。", "雨衣放在墙角。"]),
+    ],
+)
+def test_weak_or_conflicting_candidates_still_abstain(store, question, lines):
+    key, rev = open_book(store, "\n".join(lines))
+    assert run(ReadingAgent(store), key, rev, question)["status"] == "INSUFFICIENT"
+
+
+@pytest.mark.parametrize(
+    "question,lines",
+    [
+        ("谁是苏丹的前台主管？", ["黄橙是苏丹的前台主管。"]),
+        ("韩宁的搭档的助手是谁？", ["韩宁的搭档是方晴。", "林丹是方晴的助手。"]),
+        ("谁是方晴的老师？", ["方晴的老师是周泽。"]),
+        ("方晴的老师帮过谁？", ["方晴的老师是周泽。", "周泽帮了田峰。"]),
+        ("谁曾经救了方晴的老师？", ["方晴的老师是周泽。", "田峰救了周泽。"]),
+        ("请问，青伞被谁送给了洪清？", ["段超把青伞送给了洪清。"]),
+        ("朱明的老师的笔名是什么？", ["郑丽是朱明的老师。", "郑丽的笔名是红雨。"]),
+        (
+            "简清的老师用笔名把合同寄给了谁？",
+            ["简清的老师是程豪。", "程豪的笔名是青竹。", "青竹把合同寄给了郑米。"],
+        ),
+        ("从报到到离场相隔几分钟？", ["旅游团10:13报到。", "旅游团10:35离场。"]),
+        ("前文中，岳阳的同事曾经帮助过谁？", ["陈峰是岳阳的同事。", "陈峰帮助过蓝珂。"]),
+    ],
+)
+def test_rephrase_does_not_change_roles(store, question, lines):
+    key, rev = open_book(store, "\n第九章 离别\n".join(lines))
+    result = run(ReadingAgent(store), key, rev, question)
+    assert [x["text"] for x in result["items"]] == lines
+
+
+def test_partial_heading_and_clipped_line_never_become_fragments(store):
+    q = "从报到到离场相隔几分钟？"
+    body = "第一章 旅游团10:13报到。\n旅游团10:35离场。\n旅游团10:13报到"
+    key, rev = open_book(store, body + "。", len(body))
+    agent = RecallAgent(store)
+    assert not run(agent, key, rev, q)["items"]
+    assert all(body[a:b] == "旅游团10:35离场。" for a, b in agent.pool)
+
+
+@pytest.mark.parametrize(
+    "question,answer,distractor",
+    [
+        ("谁把徽章递给了池元的师父？", "陆佳把徽章递给了纪亮。", "纪亮把徽章递给了陆佳。"),
+        ("谁帮助过池元的师父？", "陆佳帮助过纪亮。", "纪亮帮助过陆佳。"),
+        ("池元的师父把徽章递给谁？", "纪亮把徽章递给陆佳。", "陆佳把徽章递给了纪亮。"),
+        ("谁是池元的师父？", None, "池元是纪亮的徒弟。"),
+    ],
+)
+def test_inbound_and_outbound_roles_must_not_be_swapped(store, question, answer, distractor):
+    intro = "纪亮是池元的师父。"
+    key, rev = open_book(store, intro + GAP + (answer or distractor))
+    agent = ReadingAgent(store)
+    result = run(agent, key, rev, question)
+    assert [i["text"] for i in result["items"]] == [intro] + ([answer] if answer else [])
+    if answer:
+        key, rev = open_book(store, intro + GAP + distractor)
+        assert not run(agent, key, rev, question)["items"]
+
+
+def test_follow_up_query_projects_only_the_remaining_action(store, monkeypatch):
+    from backend.agent import ReadingTools
+
+    original = ReadingTools.find_facts
+    searches = []
+
+    def observe(self, alternatives, matches):
+        searches.append((self.term, alternatives[0]))
+        return original(self, alternatives, matches)
+
+    monkeypatch.setattr(ReadingTools, "find_facts", observe)
+    key, rev = open_book(store, GAP.join(GIVEN))
+    run(ReadingAgent(store), key, rev, Q)
+    assert [term for term, _ in searches] == ["江平", "舒彤", "杜娟"]
+    assert searches[0][1] == ("江平", "领航员")
+    assert searches[1][1] == ("舒彤", "助手")
+    assert searches[2][1] == ("杜娟", "救生衣", "借给")
+
+
+@pytest.mark.parametrize(
+    "question,lines",
+    [
+        ("那个送来药品的“他”是谁？", ["宋亮是裴乐的舅舅。", "裴乐喊了一声舅舅，他送来两箱药品。"]),
+        ("冯苏是邮差的什么亲戚？", ["只有邮差宁卓还留在门口。", "冯苏是宁卓的姐姐。"]),
+        ("盒子上画了什么，里面放了什么？", ["木盒上画着小鹿。", "木盒里面放着一封请柬。"]),
+        (
+            "调整前后分别在哪天几点集合？",
+            ["大家周三七点集合。", "通知把集合从周三调到周四，时间不变。"],
+        ),
+        (
+            "刘源的推测和方静实际藏纸条的位置分别是哪里？",
+            ["方静把纸条藏进书桌。", "刘源认为纸条还在口袋里。"],
+        ),
+        (
+            "哥哥检查过什么，之后清单到了哪位经理手中？",
+            ["哥哥叫左云，弟弟叫左风。", "左云把清单检查了一遍。", "左云把清单交给经理金禾。"],
+        ),
+        (
+            "笔名小舟和用小舟落款的分别是谁？",
+            [
+                "吴天说：“我也用小舟这个名字。”",
+                "有人送来一幅油画，落款是小舟。",
+                "真正递交油画的人是李淼，落款是她借用的。",
+            ],
+        ),
+    ],
+)
+def test_indirect_subject_needs_its_original_source(store, question, lines):
+    agent = ReadingAgent(store)
+    for omit in [None, *range(len(lines))]:
+        body = GAP.join(line if i != omit else "晚风吹过。" for i, line in enumerate(lines))
+        key, rev = open_book(store, body + "\n" + lines[-1], len(body))
+        actual = run(agent, key, rev, question)
+        assert [v["text"] for v in actual["items"]] == (lines if omit is None else [])
+
+
+def test_relative_clock_needs_the_actual_event_and_consecutive_records(store):
+    first, second = "早上七点，汽笛响了。", "半小时后，万露到达机场。"
+    q = "根据上下文推断，万露到达机场时是几点？"
+    for gap, event, want in [
+        ("\n", second, [first, second]),
+        (GAP, second, []),
+        ("\n", second.replace("到达", "离开"), []),
+    ]:
+        key, rev = open_book(store, first + gap + event)
+        assert [v["text"] for v in run(ReadingAgent(store), key, rev, q)["items"]] == want
+
+
+@pytest.mark.parametrize(
+    "question,story",
+    [
+        (
+            "盒子上画了什么，里面放了什么？",
+            "木盒上画着小鹿。\n铁盒上画着鲜花。\n木盒里面放着一封请柬。",
+        ),
+        ("盒子上画了什么，里面放了什么？", "木盒上画着小鹿。\n铁盒里面放着一封请柬。"),
+        ("那个拿来礼物的“她”是谁？", "梅红是金晨的阿姨。\n方静喊了一声阿姨，她拿来一份礼物。"),
+        ("从暂停训练到恢复训练相隔多久？", "校队九点暂停训练。\n校队十点恢复供电。"),
+        ("从报到到离场相隔多久，谁来接他？", "校队九点报到。\n校队十点离场。"),
+    ],
+)
+def test_ambiguous_or_incomplete_bridge_is_not_a_proof(store, question, story):
+    key, rev = open_book(store, story)
+    assert not run(ReadingAgent(store), key, rev, question)["items"]
+
+
+PARAPHRASES = [
+    (
+        "邮轮上的译员",
+        "顾鹏的随行翻译是薛英。",
+        "薛英把船票递给了程曼。",
+        "薛英把护照递给了程曼。",
+        [
+            "顾鹏的随行翻译把船票递给了谁？",
+            "船票被顾鹏的随行翻译递给谁了？",
+            "我想知道，顾鹏的随行翻译曾把船票递给谁？",
+            "顾鹏的随行翻译把船票递给的人是谁？",
+            "顾鹏的随行翻译将船票递给了哪位？",
+            "可以告诉我顾鹏的随行翻译把船票递给谁了吗？",
+        ],
+    ),
+    (
+        "拼图",
+        "谭斌是邹墨的表弟。",
+        "叶芬把拼图送给了谭斌。",
+        "谭斌把拼图送给了叶芬。",
+        [
+            "谁把拼图送给了邹墨的表弟？",
+            "拼图是被谁送给邹墨的表弟的？",
+            "是谁把拼图送给邹墨的表弟的？",
+            "哪位把拼图送给了邹墨的表弟？",
+            "邹墨的表弟收到的拼图是谁送的？",
+            "请问，拼图被谁送给了邹墨的表弟呢？",
+        ],
+    ),
+    (
+        "游戏",
+        "翟宁的队友是蒋若薇。",
+        "蒋若薇帮助过杜鹃。",
+        "杜鹃帮助过蒋若薇。",
+        [
+            "翟宁的队友帮助了谁？",
+            "翟宁的队友帮助过的人是谁？",
+            "谁被翟宁的队友帮助过？",
+            "之前，翟宁的队友曾经帮助过谁？",
+            "能不能告诉我，翟宁的队友帮助的是谁？",
+            "还记得翟宁的队友帮了谁吗？",
+        ],
+    ),
+    (
+        "配音",
+        "艾佳的替身是文瑶。",
+        "姚雪救了文瑶。",
+        "姚雪救了艾佳。",
+        [
+            "谁救了艾佳的替身？",
+            "是谁救了艾佳的替身？",
+            "请问救了艾佳的替身的人是谁？",
+            "哪位救了艾佳的替身？",
+            "艾佳的替身是被谁救的？",
+            "我想知道，艾佳的替身被谁救了呢？",
+        ],
+    ),
+    (
+        "古币",
+        "冯伟是魏楠的助理。",
+        "冯伟把古币借给了曾佳。",
+        "冯伟把古币还给曾佳。",
+        [
+            "魏楠的助理把古币借给了谁？",
+            "古币被魏楠的助理借给了谁？",
+            "魏楠的助理把古币借给谁了？",
+            "魏楠的助理借给谁古币？",
+            "能告诉我，古币被魏楠的助理借给了谁吗？",
+            "魏楠的助理曾经将古币借给谁？",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("record", PARAPHRASES, ids=[r[0] for r in PARAPHRASES])
+@pytest.mark.parametrize("valid", [True, False])
+def test_paraphrases_preserve_both_endpoints(store, record, valid):
+    _, intro, fact, distractor, questions = record
+    body = GAP.join([intro, fact if valid else distractor])
+    key, rev = open_book(store, body + "\n" + fact, len(body))
+    agent = ReadingAgent(store)
+    for q in questions:
+        quoted = [v["text"] for v in run(agent, key, rev, q)["items"]]
+        assert quoted == ([intro, fact] if valid else []), q

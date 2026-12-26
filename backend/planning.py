@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from . import handoff
+from . import handoff, query, traversal
 from .comparison import comparison
 from .evidence import ACTION, needs_explanation, statements
 from .inference import Action
@@ -307,7 +307,9 @@ def question_subject(question):
     if question.startswith(("谁", "哪位", "什么", "那封", "这封", "这几", "那几")):
         return None
     # In “木盒放在哪里” the storage verb is not part of the object name.
-    stored = re.fullmatch(r"([^\W把将]{2,16}?)(?:放|藏|存|摆|搁)在(?:哪[里儿]|何处)[？?]?", question)
+    stored = re.fullmatch(
+        r"([^\W把将]{2,16}?)(?:放|藏|存|摆|搁)在(?:哪[里儿]|何处)[？?]?", question
+    )
     if stored:
         return stored[1]
     match = re.match(
@@ -323,8 +325,15 @@ def question_subject(question):
 
 def direct_tools(tools, question, intent):
     """Bind a literal question subject inside the same authorized snapshot."""
+    if intent == "abstain":
+        return tools, intent
     task = handoff.request(question) if intent == "chain" else None
-    subject = task.subject(tools.prefix.text) if task else question_subject(question)
+    if not task and query.requires_search(question):
+        intent = "search"
+    text = tools.prefix.text
+    subject = (
+        task.subject(text) if task else query.topic(question, text, question_subject(question))
+    )
     if subject:
         start = tools.prefix.text.rfind(subject)
         if start >= 0:
@@ -375,8 +384,11 @@ def unbound_evidence(session, spans):
 
 
 class Session:
-    def __init__(self, tools, question):
+    def __init__(self, tools, question, *, original=None, intent=None):
         self.tools = tools
+        self.original = original
+        self.direct_search = original is not None and intent == "search"
+        self.request = traversal.parse(tools.term, question) if self.direct_search else None
         self.question = question
         self.handoff = handoff.request(question)
         self.spans = {}
@@ -402,10 +414,15 @@ class Session:
                 by_span = {span: eid for eid, span in self.spans.items()}
                 groups = [[by_span[span] for span in path]]
         elif self.spans:
-            groups = evidence_groups(self)
+            path = traversal.proof(self) if self.direct_search else None
+            if path and len(path) > 1:
+                by_span = {span: eid for eid, span in self.spans.items()}
+                groups = [[by_span[span] for span in path]]
+            elif path is None:
+                groups = evidence_groups(self)
         return {
             "anchor": self.tools.term,
-            "question": self.question,
+            "question": self.original or self.question,
             "remaining": self.remaining,
             "observations": self.observations.copy(),
             "evidence": {eid: self.quote(eid) for eid in self.spans},
@@ -503,13 +520,20 @@ class Session:
             else:
                 count, budget = count // 2, budget // 2
         edges = []
-        if plain:
-            hits = target.search(self.question, MAX_QUOTES, MAX_CHARS)
+        search = self.question
+        if self.direct_search and name == "search" and not comparison(self.question):
+            source = self.quote(action.source) if action.source else ""
+            search = query.expand(self.question, target.term, self.tools.term, source)
+        indexed = traversal.indexed(self, target) if name == "search" and self.request else None
+        if indexed is not None:
+            spans = indexed
+        elif plain:
+            hits = target.search(search, MAX_QUOTES, MAX_CHARS)
             spans = prioritize_group(target.term, self.question, target.prefix.text, hits)
         elif name == "search":
             # A follow-up often rediscovers its source. Allow for known passages
             # while retrieving, then charge only new IDs against the budget below.
-            spans = target.search(self.question, count + len(self.spans), budget + self.chars)
+            spans = target.search(search, count + len(self.spans), budget + self.chars)
         elif name == "relations":
             if not relation_question:
                 plan = followup(self.question)
@@ -523,6 +547,7 @@ class Session:
                 predicate=predicate,
                 incoming=incoming,
                 question=relation_question,
+                exchange=query.EXCHANGE.fullmatch(relation_question) if self.original else None,
             )
             spans = [(e["start"], e["end"]) for e in edges]
         elif name in {"first", "previous"}:
@@ -532,6 +557,8 @@ class Session:
         else:
             raise Rejected("invalid_action")
 
+        if self.direct_search and name == "search":
+            spans, count, budget = traversal.reserve(self, target, spans, count, budget)
         ids = {}
         known = {span: eid for eid, span in self.spans.items()}
         for a, b in spans:

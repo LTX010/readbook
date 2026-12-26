@@ -204,14 +204,47 @@ def advance(store, key, cursor):
     return state["revision"]
 
 
-async def evaluate(store, model=None, *, suite="v1"):
+class RecallAgent(ReadingAgent):
+    """Observe actual local candidates without replaying tools or exposing the gold anchor."""
+
+    def run_local(self, session, intent):
+        spans = super().run_local(session, intent)
+        self.pool = frozenset(session.spans.values())
+        self.first = frozenset(
+            session.spans[eid] for step in session.observations[:1] for eid in step["ids"]
+        )
+        if any(not 0 <= a < b <= session.tools.prefix.scope.cursor for a, b in self.pool):
+            raise RuntimeError("Candidate outside the read prefix")
+        return spans
+
+    def coverage(self, expected):
+        gold = set(expected)
+        if not gold:
+            return None
+        return {"first": gold <= self.first, "final": gold <= self.pool}
+
+
+def recall_summary(rows):
+    hits = [r["coverage"] for r in rows if r.get("coverage")]
+    if not hits:
+        return {}
+    return {
+        "direct_recall": {
+            "total": len(hits),
+            **{name: sum(h[name] for h in hits) for name in ("first", "final")},
+        }
+    }
+
+
+async def evaluate(store, model=None, *, suite="v1", direct=False):
     if suite == "v2":
         books, cases = load_v2()
         shared = set()
     else:
         books, cases, shared = load_suite()
     keys = {name: store.add(name + ".txt", text.encode())["id"] for name, text in books.items()}
-    agent = ReadingAgent(store, model)
+    track = direct and model is None
+    agent = RecallAgent(store) if track else ReadingAgent(store, model)
     rows = []
     for (book, cursor), group in groupby(cases, key=lambda c: (c.book, c.cursor)):
         key = keys[book]
@@ -227,21 +260,27 @@ async def evaluate(store, model=None, *, suite="v1"):
                 other = keys[PAIR[book]]
             other_rev = advance(store, other, cursor)
         for case in group:
-            anchor = Span(*case.selection)
+            anchor = None if direct else Span(*case.selection)
             start = perf_counter()
             result = await agent.run(key, rev, anchor, case.question)
             elapsed = (perf_counter() - start) * 1000
             issues, exact = grade(case, books[book], result)
             if (result["book_id"], result["revision"], result["cursor"]) != (key, rev, cursor):
                 issues.append("wrong_scope")
+            if track:
+                original = (agent.first, agent.pool)
+                coverage = agent.coverage((e.start, e.end) for e in case.evidence)
             # Replay the same question with only the unread ending changed.
             if paired:
                 twin = await agent.run(other, other_rev, anchor, case.question)
-                if twin != dict(result, book_id=other, revision=other_rev):
+                if twin != dict(result, book_id=other, revision=other_rev) or (
+                    track and (agent.first, agent.pool) != original
+                ):
                     issues.append("prefix_mismatch")
             rows.append(
                 {
                     "case": case.model_dump(mode="json"),
+                    **({"coverage": coverage} if track else {}),
                     "issues": issues,
                     "exact": exact,
                     "paired": paired,
@@ -264,6 +303,7 @@ def summarize(rows):
     paired = [r for r in rows if r["paired"]]
     times = sorted(r["ms"] for r in rows)
     return {
+        **recall_summary(rows),
         "overall": passed(rows),
         "answerable": passed(positives),
         "by_required_quotes": {str(n): passed(group) for n, group in sorted(by_count.items())},
@@ -292,6 +332,7 @@ def summarize(rows):
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--direct", action="store_true", help="Ask without passing a selection")
     parser.add_argument("--suite", choices=("v1", "v2"), default="v1")
     parser.add_argument("--engine", choices=("rules", "sglang"), default="rules")
     parser.add_argument(
@@ -308,7 +349,7 @@ async def main():
         with TemporaryDirectory() as folder:
             store = Store(Path(folder), "eval-rules")
             try:
-                rows = await evaluate(store, model, suite=args.suite)
+                rows = await evaluate(store, model, suite=args.suite, direct=args.direct)
             finally:
                 store.db.close()
     finally:
@@ -317,12 +358,15 @@ async def main():
     summary = summarize(rows)
     report = {
         "suite": args.suite,
+        **({"direct": True} if args.direct else {}),
         "engine": args.engine,
         "model": model.name if model else None,
         "summary": summary,
         "results": rows,
     }
     prefix = "semantic-v2" if args.suite == "v2" else "semantic"
+    if args.direct:
+        prefix += "-direct"
     output = args.output or ROOT / ".cache" / f"{prefix}-{args.engine}.json"
     output.parent.mkdir(exist_ok=True, parents=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")

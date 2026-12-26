@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from backend.agent import ReadingAgent, Span
 from backend.storage import Store
 from backend.text import HEADING, decode, search_passages
-from scripts.eval_semantic import advance
+from scripts.eval_semantic import RecallAgent, advance, recall_summary
 
 CASES = ROOT / "eval" / "doupo" / "cases.jsonl"
 BOOK_HASH = "5acc083dfc323f73f8383b5a3ffe6a1f4db18a342c4b5163d0e45d9d2e028b67"
@@ -148,14 +148,15 @@ def diagnose(agent, trial, result):
     return "retrieval"
 
 
-async def evaluate(store, text, trials):
+async def evaluate(store, text, trials, *, direct=False):
     key = store.add("novel.txt", text.encode())["id"]
-    agent = ReadingAgent(store)
+    agent = RecallAgent(store) if direct else ReadingAgent(store)
     rows = []
     for cursor, group in groupby(trials, key=lambda trial: trial.cursor):
         revision = advance(store, key, cursor)
         for trial in group:
-            result = await agent.run(key, revision, trial.selection, trial.pair.question)
+            anchor = None if direct else trial.selection
+            result = await agent.run(key, revision, anchor, trial.pair.question)
             if (result["book_id"], result["revision"], result["cursor"]) != (key, revision, cursor):
                 raise RuntimeError(f"{trial.pair.id}: wrong snapshot")
             for item in result["items"]:
@@ -166,10 +167,11 @@ async def evaluate(store, text, trials):
                 {
                     "id": trial.pair.id,
                     "phase": trial.phase,
-                    "selection": [trial.selection.start, trial.selection.end],
+                    "selection": [anchor.start, anchor.end] if anchor else None,
                     "expected": trial.expected,
                     "outcome": outcome(trial, result),
-                    "diagnostic": diagnose(agent, trial, result),
+                    "diagnostic": None if direct else diagnose(agent, trial, result),
+                    **({"coverage": agent.coverage(trial.expected)} if direct else {}),
                     "actual": {k: v for k, v in result.items() if k != "book_id"},
                 }
             )
@@ -180,7 +182,7 @@ def summarize(rows):
     def rate(count, total):
         return {"count": count, "total": total, "percent": round(100 * count / total, 3)}
 
-    counts = {}
+    counts = recall_summary(rows)
     for phase in ("before", "after", "later"):
         group = [row for row in rows if row["phase"] == phase]
         results = Counter(r["outcome"] for r in group)
@@ -225,8 +227,11 @@ def summarize(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("novel", type=Path, help="Local UTF-8 edition")
-    parser.add_argument("--output", type=Path, default=ROOT / ".cache" / "doupo-rules.json")
+    parser.add_argument("--direct", action="store_true", help="Ask without passing a selection")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    filename = "doupo-direct-rules.json" if args.direct else "doupo-rules.json"
+    args.output = args.output or ROOT / ".cache" / filename
     if args.output.resolve() in {args.novel.resolve(), CASES.resolve()}:
         parser.error("Use a separate report file")
     text = decode(args.novel.read_bytes())
@@ -240,11 +245,12 @@ def main():
     with TemporaryDirectory(dir=cache_dir) as folder:
         store = Store(Path(folder), "eval-rules")
         try:
-            rows = asyncio.run(evaluate(store, text, trials))
+            rows = asyncio.run(evaluate(store, text, trials, direct=args.direct))
         finally:
             store.db.close()
     report = {
         "engine": "rules",
+        **({"direct": True} if args.direct else {}),
         "book_sha256": BOOK_HASH,
         "cases_sha256": CASES_HASH,
         "backend_sha256": {

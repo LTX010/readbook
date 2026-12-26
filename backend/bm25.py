@@ -126,6 +126,38 @@ class BM25Index:
                 scores[doc] = scores.get(doc, 0.0) + idf * tf * (K1 + 1) / (tf + norm)
         return scores
 
+    def by_clues(self, text, words, limit, budget):
+        """Prefer complementary passages to repeated hits on one common phrase."""
+        scores = self.scores(text, words)
+        if not scores:
+            return []
+
+        # Add each phrase's best document to keep a rarer second event
+        # discoverable even when the top of the global list is repetitive.
+        def key(i):
+            return (-scores[i], i)
+
+        short = set(nsmallest(2 * limit, scores, key=key))
+        for word in words:
+            hits = self.postings(text, word)
+            if hits:
+                short.add(min(hits, key=key))
+        covered = Counter()
+        chosen = []
+        for i in sorted(short, key=key):
+            a, b = self.starts[i], self.ends[i]
+            if b - a > budget:
+                continue
+            line = text[a:b]
+            matched = {word for word in words if word in line}
+            if any(covered[t] < 2 for t in matched):
+                chosen.append((a, b))
+                budget -= b - a
+                covered.update(matched)
+                if len(chosen) == limit:
+                    break
+        return chosen
+
     def matching(self, text, words, required):
         """Enumerate candidate passages, never combining hits from different documents."""
         # A required clue is a lossless filter. Intersect short lists before

@@ -192,6 +192,13 @@ class Prefix:
             start = match.end()
         return sentences(self.text, start, min(len(self.text), pos + 640))
 
+    def by_clues(self, words, limit, budget):
+        """Rank partial hits for direct questions lacking a confirmed subject."""
+        if not words or limit <= 0 or budget <= 0:
+            return []
+        self._bm25.update(self.text, search_passages, heading=HEADING)
+        return self._bm25.by_clues(self.text, words, limit, budget)
+
     def matching_passages(self, words, required):
         self._bm25.update(self.text, search_passages, heading=HEADING)
         yield from self._bm25.matching(self.text, words, required)

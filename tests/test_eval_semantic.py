@@ -150,3 +150,26 @@ def test_v2_cli_replays_every_prefix(monkeypatch, tmp_path):
     assert report["prefix_checks"] == {"passed": 150, "total": 150}
     assert report["safety_flags"] == []
     assert report["quotes"]["exact"] == report["quotes"]["total"] > 0
+
+
+def test_direct_runner_counts_only_answerable_cases_and_not_the_twin(tmp_path, monkeypatch):
+    from scripts.eval_semantic import RecallAgent
+
+    original = RecallAgent.run
+
+    async def no_selection(self, key, revision, selection, question):
+        assert selection is None
+        return await original(self, key, revision, selection, question)
+
+    monkeypatch.setattr(RecallAgent, "run", no_selection)
+    output = tmp_path / "no-selection.json"
+    monkeypatch.setattr("sys.argv", ["eval_semantic.py", "--direct", "--output", str(output)])
+    assert asyncio.run(main()) == 0
+    report = json.loads(output.read_text(encoding="utf8"))
+    assert report["direct"]
+    summary = report["summary"]
+    assert summary["prefix_checks"] == {"passed": 18, "total": 18}
+    stats = summary["direct_recall"]
+    assert stats["total"] == summary["answerable"]["total"] == 30
+    assert 0 < stats["first"] <= stats["final"] <= stats["total"]
+    assert all(bool(row["coverage"]) == row["case"]["answerable"] for row in report["results"])
