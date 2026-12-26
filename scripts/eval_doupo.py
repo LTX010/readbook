@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.agent import ReadingAgent, Span
 from backend.storage import Store
-from backend.text import HEADING, decode, sentences
+from backend.text import HEADING, decode, search_passages
 from scripts.eval_semantic import advance
 
 CASES = ROOT / "eval" / "doupo" / "cases.jsonl"
@@ -143,7 +143,7 @@ def diagnose(agent, trial, result):
     text = tools.prefix.text
     for a, b in missing:
         newline = text.find("\n", b)
-        if (a, b) not in sentences(text, a, newline + 1 if newline >= 0 else len(text)):
+        if (a, b) not in search_passages(text, a, newline + 1 if newline >= 0 else len(text)):
             return "segment"
     return "retrieval"
 
@@ -191,6 +191,13 @@ def summarize(rows):
                 k: rate(results[k], len(group))
                 for k in ("false_refusal", "missing_evidence", "extra_evidence", "exact")
             }
+            # A retrieval hit requires every gold span, even for multi-paragraph
+            # answers. Report routing misses separately from plain search misses.
+            diagnostics = Counter(r.get("diagnostic") for r in group)
+            searches = sum(diagnostics[k] for k in ("in_pool", "retrieval", "segment"))
+            if searches:
+                counts[phase]["candidate_coverage"] = rate(diagnostics["in_pool"], len(group))
+                counts[phase]["search_coverage"] = rate(diagnostics["in_pool"], searches)
     refused = {r["id"] for r in rows if r["outcome"] == "correct_refusal"}
     positives = [r for r in rows if r["phase"] == "after"]
     counts["correct_refusal_then_answer"] = rate(

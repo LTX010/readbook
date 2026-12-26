@@ -10,7 +10,7 @@ from .text import HEADING
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万壹贰叁]"
 NUMBER = DIGIT + "+"
 COUNT = re.compile(
-    r"(?:几|多少)(页|次|遍|声|下|回|本|年|人|张|个|封|件|天|岁|米|元|分钟|钱|场|小时|公里|公斤|位|名|只|辆|艘|份|层|枚|块|种|把)"
+    r"(?<![这那每好])(?:几|多少)(页|次|遍|声|下|回|本|年|人|张|个|封|件|天|岁|米|元|分钟|钱|场|小时|公里|公斤|位|名|只|辆|艘|份|层|枚|块|种|把|阶|级|档|笔|部分|段|品|星)"
 )
 SPEECH = re.compile("说|自称|自述|表示|声称|讲述|提到|承认|回答|解释|回忆")
 UNCERTAIN = re.compile(
@@ -93,6 +93,11 @@ def support(term, question):
     checks = []
     count = count_pattern(question)
     creator = creator_pattern(question, term)
+    # The selected place or person can be broader than the object whose
+    # function is requested. A related mention alone cannot establish that use.
+    usage = re.search(r"的([^的，。？！\s]{2,12})(?:有什么|有何|起什么)(?:用|作用|功效)", question)
+    if usage:
+        checks.append(lambda text: usage[1] in text)
     if "颜色" in question:
         color = re.compile(r"[红橙黄绿青蓝紫白黑灰粉棕褐金银](?:色|的|[，。！])")
         checks.append(lambda text: color.search(text.replace(term, "")))
@@ -226,5 +231,9 @@ def select_evidence(session, spans, *, model=False):
             eligible.append((max(scores), span))
     if not eligible:
         return []
+    # A local search arrives in BM25 order. For single facts, break ties on
+    # statement-level coverage by relevance instead of returning every tie.
+    if not model and not creator and not re.search("哪些|分别|各自|所有|说[过了]什么", question):
+        return [max(eligible, key=lambda item: item[0])[1]]
     eligible.sort(reverse=True)
     return [span for score, span in eligible if model or creator or score == eligible[0][0]][:3]

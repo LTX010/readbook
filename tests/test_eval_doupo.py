@@ -55,7 +55,9 @@ def test_real_agent_uses_same_anchor_until_later_reselection(tmp_path, sample):
         store.db.close()
     assert [r["outcome"] for r in rows] == ["correct_refusal", "exact", "exact"]
     assert rows[1]["diagnostic"] == "in_pool"
-    assert summarize(rows)["correct_refusal_then_exact"]["count"] == 1
+    summary = summarize(rows)
+    assert summary["correct_refusal_then_exact"]["count"] == 1
+    assert summary["later"]["candidate_coverage"]["percent"] == 100
 
 
 @pytest.mark.parametrize("change", [{"before": "1.2"}, {"anchor": "101.1"}, {"later": "99.1"}])
@@ -83,3 +85,22 @@ def test_wrong_evidence_does_not_count_as_refusal(sample):
     assert summary["after"]["missing_evidence"]["count"] == 1
     assert summary["later"]["false_refusal"]["count"] == 1
     assert summary["primary_answers_missing_support"]["total"] == 2
+
+
+def test_candidate_coverage_separates_search_from_routing_and_final_selection():
+    rows = []
+    for phase in ("before", "after", "later"):
+        for i, diagnostic in enumerate(["in_pool", "retrieval", "segment", "relations"]):
+            rows.append(
+                {
+                    "id": str(i),
+                    "phase": phase,
+                    "diagnostic": None if phase == "before" else diagnostic,
+                    "outcome": "correct_refusal" if phase == "before" else "false_refusal",
+                    "actual": {"items": []},
+                }
+            )
+    later = summarize(rows)["later"]
+    assert later["candidate_coverage"] == {"count": 1, "total": 4, "percent": 25}
+    assert later["search_coverage"]["total"] == 3
+    assert later["exact"]["count"] == 0
