@@ -279,7 +279,7 @@ def linked_positions(session, quotes):
     return linked
 
 
-def select_evidence(session, spans, *, model=False):
+def select_evidence(session, spans, *, model=False, direct=False):
     """Only remove unsupported spans. Never expand a model selection."""
     term, question = session.tools.term, session.question
     text = session.tools.prefix.text
@@ -296,7 +296,14 @@ def select_evidence(session, spans, *, model=False):
     if linked_answer_spans is not None:
         return linked_answer_spans
     checks, creator = support(term, question)
-    focus = FILLERS.sub(" ", question.replace(term, " "))
+    if direct and term:
+        # A name or alias alone cannot settle whether two people are the same.
+        other = re.search(
+            re.escape(term) + r"[和与跟]([\w·]{1,12}?)(?:是否|是不是|是|为)同一", question
+        )
+        if other:
+            checks.append(lambda line: other[1] in line)
+    focus = FILLERS.sub(" ", question.replace(term, " ") if term else question)
     words = set(re.findall(r"(?=(\w\w))", focus))
     linked = set()
     if model and not checks and re.search("出现|提到|提及|登场", question):
@@ -321,6 +328,11 @@ def select_evidence(session, spans, *, model=False):
             if not all(test(sentence) for test in checks):
                 continue
             score = sum(word in sentence for word in words)
+            # An automatically inferred name is a weaker signal than a reader's
+            # selection. A long question needs corroboration beyond that name
+            # and one common phrase, even if an attribute (e.g. a number) fits.
+            if direct and term and len(words) >= 10 and score * 3 < len(words):
+                continue
             if score or checks or span in linked or "发生了什么" in question:
                 scores.append(score)
         if scores:
@@ -334,3 +346,73 @@ def select_evidence(session, spans, *, model=False):
         return [max(eligible, key=lambda item: item[0])[1]]
     eligible.sort(reverse=True)
     return [span for score, span in eligible if model or creator or score == eligible[0][0]][:3]
+
+
+# Keep short objects such as “信” when they are separated from an action.
+QUESTION_GAPS = re.compile(
+    r"\W+|我忘了|想不起|不记得|还记得|请问|回忆一下|前面|前文|之前|当时|那时候|后来|"
+    r"发生了什么|怎么回事|在哪里|在哪儿|在哪|什么|为何|为什么|多少|多久|怎么|怎样|"
+    r"[上下里](?=[画写刻印放挂藏摆贴])|谁|哪位|哪里|哪儿|那[封把个件场次张本天]|这[封把个件场次张本天]|[的是了把吗呢啊]"
+)
+ACTION = re.compile(rf"({VERBS['GIVE']}|{VERBS['HELP']}|捡起|捡到|留下|打开|带走|放在)")
+
+
+def plot_candidates(prefix, question, limit, budget):
+    """Find complete quotes in the visible prefix without assuming a selected name."""
+    parts = ACTION.sub(r" \1 ", question)
+    actions = set(ACTION.findall(question))
+    required = set(actions)
+    clues = []
+    for part in QUESTION_GAPS.split(parts):
+        if not part or part in {"他", "她", "它", "我", "在", "有", "又", "被", "给"}:
+            continue
+        # Matching just the verb and recipient can return a different object.
+        if actions and len(part) <= 2:
+            required.add(part)
+        clues.extend(part[i : i + 2] for i in range(max(1, len(part) - 1)))
+    if not clues:
+        return []
+
+    # Bound full-prefix lookups even for a 200-character question. Sample both
+    # ends so an early event is not displaced by recent mentions of a name.
+    words = list(dict.fromkeys(clues))
+    if len(words) > 12:
+        words = [words[i * (len(words) - 1) // 11] for i in range(12)]
+    positions = set()
+    text = prefix.text
+    for word in words:
+        start, end = 0, len(text)
+        for _ in range(6):
+            left = text.find(word, start, end)
+            if left < 0:
+                break
+            right = text.rfind(word, left, end)
+            positions.update((left, right))
+            start, end = left + len(word), right
+    spans = {(a, b) for pos in positions for a, b in prefix.nearby(pos) if a <= pos < b}
+    checks, _ = support("", question)
+    ranked = []
+    for a, b in spans:
+        quote = text[a:b]
+        hits = {word for word in words if word in quote}
+        if not hits - actions or len(hits) * 2 < len(words):
+            continue
+        if not any(
+            all(word in line for word in required)
+            and any(word in line for word in hits - actions)
+            and all(check(line) for check in checks)
+            for line in statements(quote)
+        ):
+            continue
+        ranked.append((len(hits), a, b))
+    result = []
+    seen = set()
+    ranked.sort(reverse=True)
+    for score, a, b in ranked:
+        if score < ranked[0][0] or len(result) >= limit:
+            break
+        if b - a <= budget and text[a:b] not in seen:
+            result.append((a, b))
+            seen.add(text[a:b])
+            budget -= b - a
+    return result

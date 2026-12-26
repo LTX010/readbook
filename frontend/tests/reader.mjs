@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
-import { q, click, wait, select, line } from "./dom.mjs";
+import { q, fill, click, wait, select, line, readingClock } from "./dom.mjs";
 
 export async function agent() {
-  assert.equal(q("h1").textContent, "迟到的信");
-  await click("标记本页已读");
-  await click("确认已读");
+  assert.equal(q("h1").textContent, "石碑前的两次测验");
+  await wait(
+    () => q(".mode")?.textContent.includes("本地规则模式"),
+    "Rules enabled",
+  );
+  assert.doesNotMatch(q(".mode").textContent, /暂停|不可用/);
+  const clock = readingClock();
+  clock.atEnd();
+  clock.advance(10000);
   await wait(
     () => q(".bounds")?.textContent.includes("第 1 章"),
     "Marked progress",
   );
-  select(line("陆桥把信交给苏禾。"), "陆桥");
-  await wait(() => q(".term")?.textContent === "陆桥", "Character card");
+  select(line("萧炎与萧薰儿一同离开测验场。"), "萧炎");
+  await wait(() => q(".term")?.textContent === "萧炎", "Character card");
   await click("问前文");
   await click("第一次出现在哪里？");
   await wait(
-    () => q(".excerpt")?.textContent.includes("邮差"),
+    () => q(".excerpt")?.textContent.includes("三段斗之气"),
     "Previous quote",
   );
   q(".excerpt").click();
@@ -28,15 +34,17 @@ export async function agent() {
   q(".toolTrace summary").click();
   assert.match(q(".toolTrace ol").textContent, /沿第 1 步线索查首次提及/);
   assert.equal(document.querySelectorAll(".excerpt").length, 2);
-  assert.match(q(".excerpt").textContent, /苏禾回到雾港/);
+  assert.match(q(".excerpt").textContent, /萧薰儿在同一场测验/);
   await click("关系");
-  await wait(() => q(".edge")?.textContent.includes("苏禾"), "Relationship");
+  await wait(() => q(".edge")?.textContent.includes("萧薰儿"), "Relationship");
   await click("重置");
-  await click("确认回退");
-  await wait(() => q(".bounds")?.textContent.includes("还未设置"), "Rollback");
+  await wait(
+    () => q(".bounds")?.textContent.includes("暂无已读记录"),
+    "Rollback",
+  );
   assert(!q(".term") && !q(".edge"));
   await click("下一页");
-  await wait(() => q("h1")?.textContent === "燕子的左翼", "Chapter 2");
+  await wait(() => q("h1")?.textContent === "萧家的客人", "Chapter 2");
   await click("书架");
   await wait(() => q(".shelfItem"), "Shelf");
   console.log(
@@ -49,14 +57,7 @@ export async function mentions() {
     [...document.querySelectorAll(".excerpt .meta")].map((el) =>
       el.textContent.trim(),
     );
-  // Enter a search via the native setter so React observes the input event.
-  const input = q(".find input");
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    "value",
-  ).set;
-  setter.call(input, "林安");
-  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  fill(".find input", "林安");
   await click("查找");
   await wait(() => q(".term")?.textContent === "林安", "Namesake card");
   assert.deepEqual(headings(), [
@@ -92,4 +93,143 @@ export async function mentions() {
     assert.equal(q(".excerpt mark").textContent, term);
     assert.match(q(".results").textContent, /此前未找到相同写法/);
   }
+}
+
+export async function directQuestion() {
+  await click("问前文");
+  await wait(() => q(".question input"), "Ask without selecting");
+  assert(!q(".term") && !q(".find"));
+  const ask = async (question) => {
+    fill(".question input", question);
+    (await wait(() => q(".question button:enabled"), "Question ready")).click();
+  };
+  await ask("之前谁捡起了伞？");
+  const quote = await wait(() => q(".excerpt"), "Direct answer");
+  assert.match(quote.textContent, /白露捡起伞。/);
+  assert.match(q(".toolTrace ol").textContent, /从问题/);
+  quote.click();
+  await wait(() => q("dialog .original"), "Direct quote");
+  assert.doesNotMatch(q("dialog").textContent, /山顶/);
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close source");
+  await ask("谁去了山顶？");
+  await wait(
+    () => q(".results").textContent.includes("未找到足够依据"),
+    "Unread",
+  );
+  assert(!q(".excerpt"));
+  select(line("白露捡起伞。"), "白露");
+  await wait(() => q(".term")?.textContent === "白露", "Switch to selected");
+  await click("问前文");
+  await wait(() => q(".questionContext button"), "Selection chip");
+  q(".questionContext button").click();
+  await wait(
+    () => !q(".term") && q(".question input"),
+    "Back to direct questions",
+  );
+  assert.equal(q(".question input").value, "");
+}
+
+export async function questionsInLookup() {
+  const question = "之前谁捡起了伞";
+  fill(".find input", question);
+  await click("提问");
+  const result = await wait(() => q(".excerpt"), "Inline quote");
+  assert.match(result.textContent, /第 6 行.*白露捡起伞/);
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "原文");
+  result.click();
+  await wait(() => q("dialog .original"), "Inline preview");
+  assert.equal(q("dialog mark").textContent, "白露捡起伞。");
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close source");
+  await click("问前文");
+  await wait(() => q(".question input"), "Standalone question");
+  assert.equal(q(".question input").value, "");
+  fill(".question input", "谁留下了信？");
+  q(".question button").click();
+  await wait(
+    () => q(".excerpt")?.textContent.includes("医生留下信"),
+    "Separate answer",
+  );
+  await click("关系");
+  await wait(() => q(".find input")?.value === question, "Shared lookup");
+  fill(".find input", "谁去了山顶？");
+  await click("提问");
+  await wait(
+    () => q(".results").textContent.includes("未找到足够依据"),
+    "Hidden passage",
+  );
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "关系");
+  assert(!q(".excerpt"));
+  await click("问前文");
+  await wait(
+    () => q(".question input")?.value === "谁留下了信？",
+    "Preserved question",
+  );
+  assert.match(q(".excerpt").textContent, /医生留下信/);
+  await click("原文");
+  await wait(() => q(".find input"), "Back to search");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(() => q(".term")?.textContent === "林安", "Name card");
+  fill(".find input", "谁捡起了伞？");
+  await click("提问");
+  await wait(
+    () => q(".excerpt")?.textContent.includes("白露捡起伞"),
+    "Independent of old name",
+  );
+  assert(!q(".term"));
+}
+
+export async function collapseAssistant() {
+  select(line("白露捡起伞。"), "白露");
+  await wait(() => q(".term")?.textContent === "白露", "Card");
+  await click("问前文");
+  await click("第一次出现在哪里？");
+  await wait(() => q(".excerpt")?.textContent.includes("白露"), "Answer");
+  q(".closeAside").click();
+  await wait(() => q(".layout.solo"), "Collapsed layout");
+  assert.equal(localStorage.getItem("assistant-collapsed"), "true");
+  assert.equal(q(".desktopAgent").getAttribute("aria-expanded"), "false");
+  q(".desktopAgent").click();
+  await wait(() => !q(".layout.solo"), "Reopen assistant");
+  assert.equal(q(".question input").value, "第一次出现在哪里？");
+  assert.match(q(".excerpt").textContent, /白露捡起伞/);
+  assert.equal(q(".prose .selected").textContent, "白露");
+}
+
+export async function chapterDirectory() {
+  assert.equal(q(".readerBar button").textContent, "目录");
+  assert.doesNotMatch(q(".top").textContent, /目录/);
+  assert.equal(q(".pageNav").previousElementSibling.textContent, "0% 已读");
+  assert.deepEqual(
+    [...document.querySelectorAll(".pageNav button")].map((b) => b.textContent),
+    ["上一页", "目录", "下一页"],
+  );
+  q(".pageNav button:nth-child(2)").click();
+  await wait(() => q(".toc button"), "Contents loaded");
+  assert.equal(q(".toc [aria-current] .chapterName").textContent, "归途");
+  fill(".jump input", "不存在");
+  await wait(() => q(".toc").textContent.includes("未找到"), "Empty search");
+  assert(q(".jump .primary").disabled);
+  fill(".jump input", "晴天");
+  await wait(
+    () => q(".toc .chapterName")?.textContent === "晴天",
+    "Search by name",
+  );
+  assert.equal(document.querySelectorAll(".toc button").length, 1);
+  await click("跳转");
+  await wait(() => q("h1").textContent === "晴天", "Go to chapter");
+  assert(q(".bounds").textContent.includes("暂无已读记录"));
+  q(".readerBar button").click();
+  await wait(() => q(".toc [aria-current]"), "Reopen contents");
+  assert.equal(q(".toc [aria-current] .chapterName").textContent, "晴天");
+  fill(".jump input", "第 1 章");
+  await wait(
+    () => q(".toc .chapterName")?.textContent === "归途",
+    "Search by number",
+  );
+  await click("定位当前章");
+  await wait(() => q(".toc [aria-current]"), "Locate");
+  assert.equal(q(".jump input").value, "");
 }

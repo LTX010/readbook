@@ -6,24 +6,29 @@ prefix, never from a planner's free-form text.
 
 import asyncio
 import logging
+from dataclasses import replace
 
 import httpx
 
+from .bm25 import BM25Index
 from .comparison import comparison, lookup_comparison
-from .evidence import needs_explanation, select_evidence
-from .inference import Action, Answer
+from .evidence import needs_explanation, plot_candidates, select_evidence
+from .inference import Action, Answer, ProfileSelection
 from .planning import (
     Rejected,
     Session,
     Span,
     chain_evidence,
+    direct_tools,
     matches_transfer,
     needs_planning,
     relation_evidence,
     route,
     trace_relations,
     transferred,
+    unbound_evidence,
 )
+from .profile import ProfileSession, ProfileTask
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
 
@@ -37,7 +42,7 @@ class ReadingTools:
     def __init__(self, prefix: Prefix, selection, get_links, calls=None):
         self.prefix = prefix
         self.sel = selection
-        self.term = prefix.selection(selection)
+        self.term = prefix.selection(selection) if selection is not None else ""
         self.get_links = get_links
         self.calls = ["check_scope"] if calls is None else calls
 
@@ -50,6 +55,8 @@ class ReadingTools:
 
     def search(self, question, limit=8, budget=2200):
         self.calls.append("search")
+        if self.sel is None:
+            return plot_candidates(self.prefix, question, limit, budget)
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
@@ -63,8 +70,10 @@ class ReadingTools:
             # Probe only the first and last visible occurrence of the named item.
             item = transferred(question) if predicate == "GIVE" else None
             text = self.prefix.text
-            if item and item not in {"它", "他", "她"} and not any(
-                item in text[a:b] and self.term in text[a:b] for a, b in spans
+            if (
+                item
+                and item not in {"它", "他", "她"}
+                and not any(item in text[a:b] and self.term in text[a:b] for a, b in spans)
             ):
                 for pos in {text.find(item), text.rfind(item)}:
                     if pos >= 0:
@@ -123,6 +132,7 @@ class ReadingTools:
                 "start": a,
                 "end": b,
                 "text": self.prefix.text[a:b],
+                "line": self.prefix.line_at(a),
                 "kind": label(self.prefix.text[a:b]),
             }
             for a, b in sorted(set(spans))
@@ -137,40 +147,37 @@ class ReadingAgent:
     def tools(self, key, revision, selection):
         return ReadingTools(self.store.visible(key, revision), selection, self.store.relations)
 
-    async def run(self, key, revision, selection, question):
+    async def run(self, key, revision, selection, question: str | ProfileTask):
+        if isinstance(question, ProfileTask):
+            if selection is None:
+                raise Problem()
+            return await self.run_profile(self.tools(key, revision, selection), question)
         if not question.strip() or len(question) > 200:
             raise Problem()
         tools = self.tools(key, revision, selection)
         intent = route(question)
+        if selection is None and intent != "abstain":
+            tools, intent = direct_tools(tools, question, intent)
         session = Session(tools, question)
         engine = "rules"
         fallback = None
         if self.model and self.model.ready and needs_planning(intent, question):
-            try:
-                # Queue wait, all decisions and final selection share one deadline.
-                async with asyncio.timeout(REQUEST_SECONDS):
-                    spans = await self.run_model(session)
+            spans, fallback = await self.try_model(session)
+            if not fallback:
                 engine = "model"
-            except Rejected as exc:
-                fallback = str(exc)
-            except (TimeoutError, httpx.TimeoutException):
-                fallback = "timeout"
-            except httpx.HTTPError:
-                fallback = "unavailable"
-            except (ValueError, KeyError, IndexError, TypeError):
-                fallback = "invalid_response"
         if fallback:
-            self.store.meta(key, revision)
-            LOG.warning("Agent switched to local tools (%s)", fallback)
-            tools.calls.append("fallback")
             # Never let a rejected plan influence the offline evidence pool.
             session = Session(tools, question)
         if engine == "rules":
             spans = self.run_local(session, intent)
+        if spans and tools.sel is None:
+            spans = unbound_evidence(session, spans)
         if spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
-            spans = select_evidence(session, spans, model=engine == "model")
+            spans = select_evidence(
+                session, spans, model=engine == "model", direct=selection is None
+            )
         if spans and engine == "model":
             if intent == "chain":
                 spans = chain_evidence(session, spans)
@@ -190,9 +197,79 @@ class ReadingAgent:
             fallback=fallback,
         )
 
+    async def try_model(self, session):
+        """Queue wait, all decisions and final selection share one deadline."""
+        try:
+            async with asyncio.timeout(REQUEST_SECONDS):
+                return await self.run_model(session), None
+        except Rejected as exc:
+            fallback = str(exc)
+        except (TimeoutError, httpx.TimeoutException):
+            fallback = "timeout"
+        except httpx.HTTPError:
+            fallback = "unavailable"
+        except (ValueError, KeyError, IndexError, TypeError):
+            fallback = "invalid_response"
+        scope = session.tools.prefix.scope
+        self.store.meta(scope.book_id, scope.revision)
+        LOG.warning("Agent switched to local tools (%s)", fallback)
+        session.tools.calls.append("fallback")
+        return None, fallback
+
+    async def run_profile(self, tools, task):
+        scope = tools.prefix.scope
+
+        async def prepare():
+            # Workers, including a timed-out model follow-up, must never mutate
+            # the QA index or a later fallback session's retrieval state.
+            prefix = replace(tools.prefix, _bm25=BM25Index())
+            local = ReadingTools(prefix, tools.sel, tools.get_links, tools.calls.copy())
+            session = ProfileSession(local, task)
+            await asyncio.to_thread(session.prepare)
+            self.store.meta(scope.book_id, scope.revision)
+            return session
+
+        session = await prepare()
+        card, fallback = None, None
+        if task.allow_model and self.model and self.model.ready and session.spans:
+            card, fallback = await self.try_model(session)
+            if fallback:
+                tools.calls = session.tools.calls.copy()
+                session = await prepare()
+        engine = "model" if card is not None else "rules"
+        if card is None:
+            if session.aliases and session.remaining:
+                await asyncio.to_thread(session.follow, Action(tool="search", **session.aliases[0]))
+            card = session.materialize(session.local_selection())
+        self.store.meta(scope.book_id, scope.revision)
+        return {
+            **scope.fields(),
+            **card,
+            "intent": "profile",
+            "engine": engine,
+            "tools": session.tools.calls,
+            "steps": session.trace(),
+            "fallback": fallback,
+        }
+
     async def run_model(self, session):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
+        if isinstance(session, ProfileSession):
+            if session.aliases and session.remaining:
+                if hasattr(self.model, "plan"):
+                    calls.append("plan")
+                    raw = await self.model.plan(session.payload())
+                    self.store.meta(scope.book_id, scope.revision)
+                    action = Action.model_validate(raw)
+                else:
+                    action = Action(tool="search", **session.aliases[0])
+                await asyncio.to_thread(session.follow, action)
+                self.store.meta(scope.book_id, scope.revision)
+            calls.append("select")
+            raw = await self.model.choose(session.payload())
+            self.store.meta(scope.book_id, scope.revision)
+            return session.materialize(ProfileSelection.model_validate(raw))
         if hasattr(self.model, "plan"):
             while session.remaining:
                 calls.append("plan")
@@ -207,7 +284,7 @@ class ReadingAgent:
                     break
                 session.execute(action)
         else:
-            # Selection-only adapters can still operate on a single lookup.
+            # Selection-only adapters use one bounded search.
             session.execute(Action(tool="search"), single=True)
         if not session.spans:
             return []

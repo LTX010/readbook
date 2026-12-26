@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-import { q, click, wait, select, line, book, scrollToRow } from "./dom.mjs";
+import {
+  q,
+  fill,
+  click,
+  wait,
+  select,
+  line,
+  book,
+  scrollToRow,
+} from "./dom.mjs";
 
 const first = "林安在河滩捡到纸舟。";
 const transfer = "林安把纸舟交给苏禾。";
@@ -72,22 +81,22 @@ const checkOther = () => {
   assert.doesNotMatch(q(".assistant").textContent, /纸舟|河滩|苏禾/);
   assert(!q("dialog") && !q("[role=alert]"));
 };
-const startRollback = async () => {
-  line(first).parentElement.querySelector(".markLine").click();
-  await wait(
-    () => q('dialog[aria-label="回退已读位置？"]'),
-    "Rollback confirmation",
-  );
-};
-const confirmRollback = async (keepAnchor = false) => {
-  await startRollback();
-  await click("确认回退");
+const rollbackToSelection = async () => {
+  if (q(".selected")?.closest("p") !== line(first)) {
+    await card(first);
+    await wait(
+      () => q(".selected")?.closest("p") === line(first),
+      "Earlier selection",
+    );
+  }
+  await click("回退到选区");
   await wait(
     () => q(".bounds").textContent.includes("第 2 段"),
     "Reduced scope",
   );
   assert(!q(".edge") && !q(".toolTrace") && !q("dialog"));
-  if (!keepAnchor) assert(!q(".term") && !q(".excerpt"));
+  await wait(() => q(".term")?.textContent === "林安", "Card after rollback");
+  assert.doesNotMatch(q(".assistant").textContent, /苏禾|回家|地图/);
 };
 const holdPreview = async () => {
   const old = holdNext("source");
@@ -165,13 +174,13 @@ export async function cachedResults() {
   await wait(() => q(".excerpt")?.textContent.includes(transfer), "Old answer");
   await click("关系");
   await wait(() => q(".edge")?.textContent.includes("苏禾"), "Old relation");
-  await confirmRollback(true);
+  await rollbackToSelection();
   await wait(() => q(".term")?.textContent === "林安", "Refreshed card");
   assert.equal(document.querySelectorAll(".excerpt").length, 1);
   assert.doesNotMatch(q(".assistant").textContent, /苏禾|回家|地图/);
   q(".excerpt").click();
   const source = await wait(() => q("dialog .original"), "Clipped source");
-  assert.equal(source.textContent, "第一章 纸舟\n" + first);
+  assert.equal(source.textContent, "第一章 纸舟\n林安");
   q("dialog button").click();
   await click("问前文");
   assert.equal(q(".question input").value, "");
@@ -186,12 +195,13 @@ export async function latePreview() {
   assert(!q("dialog"), "Source from the previous selection reopened");
 }
 
-export async function previewDuringMark() {
+export async function previewDuringNavigation() {
   await card(transfer);
   const old = await holdPreview();
-  await startRollback();
+  await click("目录");
+  await wait(() => q("dialog h2")?.textContent === "目录", "Contents");
   await old.deliver();
-  assert.equal(q("dialog h2").textContent, "回退已读位置？");
+  assert.equal(q("dialog h2").textContent, "目录");
 }
 
 export async function staleErrors() {
@@ -205,7 +215,7 @@ export async function staleErrors() {
   const find = holdNext("find", { beforeSend: true });
   await click("查找");
   await wait(() => find.requested, "Find request");
-  await confirmRollback();
+  await rollbackToSelection();
   await openOtherBook();
   for (const held of [source, find]) {
     await held.deliver();
@@ -220,14 +230,16 @@ export async function staleErrors() {
 export async function rollbackThenJump() {
   const progress = holdNext("progress", { beforeSend: true });
   await click("重置");
-  await click("确认回退");
   await wait(() => progress.requested, "Pending rollback");
   await click("目录");
-  await click("第 2 章");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
   await nextTurn();
   await progress.deliver();
   await wait(() => q("h1").textContent === "晴天", "Jump after reset");
-  await wait(() => q(".bounds").textContent.includes("还未设置"), "Updated scope");
+  await wait(
+    () => q(".bounds").textContent.includes("暂无已读记录"),
+    "Updated scope",
+  );
   const saved = await book();
   assert.equal(saved.cursor, 0);
   assert.equal(saved.revision, 2);
@@ -236,9 +248,8 @@ export async function rollbackThenJump() {
 
 export async function lateProgress() {
   await card(transfer);
-  await startRollback();
   const progress = holdNext("progress");
-  await click("确认回退");
+  await click("重置");
   await wait(() => progress.body, "Stored rollback");
   assert.equal(progress.body.revision, 2);
   await openOtherBook();
@@ -263,7 +274,7 @@ async function delayedResults({ rollback, switchBook }) {
   await click("关系");
   await wait(() => links.body, "Delayed relations");
   assert.equal(links.body.items[0].object, "苏禾");
-  if (rollback) await confirmRollback();
+  if (rollback) await rollbackToSelection();
   if (!switchBook) {
     await card(first);
     await click("问前文");
@@ -300,3 +311,150 @@ export const rollbackThenSwitch = () =>
   delayedResults({ rollback: true, switchBook: true });
 export const switchBooks = () =>
   delayedResults({ rollback: false, switchBook: true });
+
+export async function lateLookupAnswer() {
+  const old = holdNext("ask");
+  fill(".find input", "纸舟交给了谁？");
+  await click("提问");
+  await wait(() => old.body, "Old answer");
+  assert.equal(old.body.items[0].text, transfer);
+  fill(".find input", "谁捡到了纸舟？");
+  await click("提问");
+  await wait(() => q(".excerpt")?.textContent.includes(first), "New answer");
+  await old.deliver();
+  assert.match(q(".excerpt").textContent, /林安在河滩捡到纸舟/);
+  assert.doesNotMatch(q(".results").textContent, /苏禾/);
+}
+
+export async function externalQuestions() {
+  await wait(
+    () => q(".mode").textContent.includes("外部模型"),
+    "External mode",
+  );
+  for (const [tab, query, expected] of [
+    ["原文", "谁捡起了伞？", "白露捡起伞"],
+    ["关系", "谁留下了信？", "医生留下信"],
+    ["问前文", "谁捡起了伞？", "白露捡起伞"],
+  ]) {
+    await click(tab);
+    const form = tab === "问前文" ? ".question" : ".find";
+    await wait(() => q(form), tab);
+    assert.match(q(".assistant").textContent, /已启用外部模型.*模型服务商/);
+    fill(form + " input", query);
+    q(form + (form === ".question" ? " button" : " .findGo")).click();
+    await wait(
+      () => q(".excerpt")?.textContent.includes(expected),
+      "Model answer",
+    );
+    assert.match(q(".toolTrace").textContent, /模型规划与选证/);
+  }
+  await click("原文");
+  await wait(() => q(".find input"), "Lookup");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(() => q(".term")?.textContent === "林安", "Local name lookup");
+}
+
+export async function characterCard() {
+  const before = await book();
+  select(line("医师林安左眉有一道浅疤，穿青色长衫。"), "林安");
+  await wait(() => q(".term")?.textContent === "林安", "Selected name");
+  await click("形象");
+  const doctor = await wait(
+    () => q(".characterChoice strong"),
+    "Choose namesake",
+  );
+  assert.equal(doctor.textContent, "医师");
+  assert.equal(document.querySelectorAll(".characterChoice").length, 2);
+  assert(!q(".portrait"));
+  doctor.click();
+  await wait(() => q(".visualTraits"), "Matched appearance");
+  assert.match(q(".visualTraits").textContent, /左眉有一道浅疤、穿青色长衫/);
+  assert.match(q(".portrait").textContent, /外部图像服务/);
+  assert.doesNotMatch(q(".character").textContent, /刨子|木匠|长剑/);
+  q(".portrait summary").click();
+  q(".portrait .excerpt").click();
+  await wait(() => q("dialog .original"), "Portrait source");
+  assert.match(q("dialog mark").textContent, /医师林安左眉/);
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Return");
+  assert.equal(q(".prose .selected").textContent, "林安");
+  await click("生成立绘");
+  await wait(() => q(".portrait [role=status]"), "Generation failed");
+  assert.match(q(".character").textContent, /救下阿兰/);
+  await click("重新生成");
+  await wait(() => q(".portrait img"), "Image");
+  assert.equal(q(".portrait figcaption").textContent, "AI 示意图");
+  await click("原文");
+  await wait(() => q(".term"), "Go back to mentions");
+  await click("形象");
+  await wait(() => q(".characterChoice strong"), "Pick again");
+  q(".characterChoice strong").click();
+  await wait(() => q(".portrait img"), "Reused image");
+  await click("切换身份");
+  await wait(() => q(".characterChoice"), "Change identity");
+  document.querySelectorAll(".characterChoice strong")[1].click();
+  await wait(
+    () => q(".visualTraits")?.textContent.includes("刨子"),
+    "Carpenter",
+  );
+  assert(!q(".portrait img"));
+  const old = holdNext("portrait");
+  await click("生成立绘");
+  await wait(() => old.body, "Old image pending");
+  fill(".find input", "白露");
+  await click("查找");
+  await wait(
+    () => q(".characterFact strong")?.textContent === "白露",
+    "New name",
+  );
+  await old.deliver();
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "形象");
+  assert.match(q(".character").textContent, /暂无足够的外貌描写/);
+  assert(!q(".portrait img") && !q(".portrait .soft"));
+  assert.deepEqual(await book(), before);
+  await click("重置");
+  await wait(() => q(".bounds").textContent.includes("暂无已读记录"), "Reset");
+  assert(!q(".character"));
+}
+
+export async function characterFromUnreadPage() {
+  await click("下一页");
+  await wait(() => q("h1")?.textContent === "晴天", "Unread chapter");
+  const row = line("林安去了山顶。");
+  select(row, "林安");
+  await click("形象");
+  await wait(() => q(".characterChoice"), "Same name in earlier chapter");
+  assert.doesNotMatch(q(".character").textContent, /山顶/);
+  assert.equal(q(".prose .selected").textContent, "林安");
+  const revision = (await book()).revision;
+  select(row, "山顶");
+  await wait(
+    () => q(".results").textContent.includes("已读部分暂无相关记录"),
+    "Only in unread passage",
+  );
+  assert(!q(".character") && !q(".portrait"));
+  assert.equal((await book()).revision, revision);
+}
+
+export async function reviewProfile() {
+  await click("形象");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(
+    () => q(".visualTraits")?.textContent.includes("折扇"),
+    "Original profile",
+  );
+  assert.match(q(".character .toolTrace").textContent, /本地规则.*3 次查找/);
+  assert.match(q(".profileReview").textContent, /人名和相关已读候选原文/);
+  await click("用外部模型整理");
+  await wait(
+    () => q(".character .toolTrace")?.textContent.includes("外部模型"),
+    "Model review",
+  );
+  assert.equal(q(".visualTraits").textContent, "穿青色长衫");
+  assert(!q(".portrait img"));
+  await click("生成立绘");
+  await wait(() => q(".portrait img"), "Use reviewed image traits");
+  assert.match(q(".character .toolTrace").textContent, /外部模型/);
+}
