@@ -4,7 +4,7 @@ import re
 
 from .comparison import compare_times, comparison
 from .joins import joined_evidence
-from .joint import linked_answer
+from .joint import is_bid_question, linked_answer, minimum_check
 from .rules import VERBS, label
 from .text import HEADING
 
@@ -173,7 +173,10 @@ def support(term, question):
             checks.append(required.search)
     if re.search("别用猜测|不靠猜测|实际.*还是|足以证明|物证|已证实", question):
         checks.append(lambda text: label(text) == "QUOTE")
-    if count and "至少" in question:
+    minimum = minimum_check(term, question)
+    if minimum:
+        checks.append(minimum)
+    elif count and "至少" in question:
         checks.append(re.compile("至少|最低|才|不到|不低于|必须").search)
     if re.search(r"要完成什么|需要完成什么", question):
         checks.append(re.compile("必须|完成|才|取得|拿到|得到|找齐|收集").search)
@@ -292,9 +295,14 @@ def select_evidence(session, spans, *, model=False):
     joined = joined_evidence(term, question, quotes)
     if joined is not None:
         return joined
-    linked_answer_spans = linked_answer(term, question, quotes, text)
+    # A model cannot turn ambiguous prices into a unique bid by dropping a
+    # competitor. Check the same pool as the planner, then require every ID.
+    pool = quotes
+    if model and is_bid_question(question):
+        pool = {span: session.quote(eid) for eid, span in session.spans.items()}
+    linked_answer_spans = linked_answer(term, question, pool, text)
     if linked_answer_spans is not None:
-        return linked_answer_spans
+        return linked_answer_spans if all(span in quotes for span in linked_answer_spans) else []
     checks, creator = support(term, question)
     focus = FILLERS.sub(" ", question.replace(term, " "))
     words = set(re.findall(r"(?=(\w\w))", focus))
