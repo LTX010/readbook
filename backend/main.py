@@ -3,6 +3,7 @@ import os
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
@@ -50,6 +51,52 @@ class Ask(Selected):
     question: str = Field(min_length=1, max_length=200)
 
 
+class AgentQuestion(Version):
+    book_id: str = Field(min_length=1, max_length=64)
+    revision: int = Field(ge=0, description="GET /api/books 返回的当前阅读进度版本")
+    question: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+class AskByTerm(AgentQuestion):
+    term: str = Field(min_length=1, max_length=24, pattern=r"^\S+$")
+
+
+class AskBySelection(AgentQuestion):
+    selection: Range = Field(description="已读正文的 Unicode 码点区间 [start, end)")
+
+
+class Citation(Range):
+    text: str
+    kind: Literal["GUESS", "SELF_REPORT", "REPORTED", "QUOTE"]
+
+
+class ToolStep(Strict):
+    tool: Literal["search", "relations", "first", "previous"]
+    source: str
+    ids: list[str]
+
+
+class AgentResult(Strict):
+    book_id: str
+    revision: int
+    cursor: int
+    intent: Literal["search", "relations", "first", "previous", "chain", "abstain"]
+    engine: Literal["rules", "model"]
+    status: Literal["RAW_ONLY", "EVIDENCE", "INSUFFICIENT"]
+    items: list[Citation] = Field(max_length=3)
+    tools: list[str]
+    steps: list[ToolStep]
+    fallback: str | None
+
+
+class AgentReply(AgentResult):
+    selection: Range
+
+
+class ApiError(Strict):
+    code: str
+
+
 def create_app(directory=None, model=None, samples=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -80,7 +127,7 @@ def create_app(directory=None, model=None, samples=None):
             store.db.close()
 
     store = llm = agent = None
-    api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+    api = FastAPI(title="ChapterWise", lifespan=lifespan, docs_url=None, redoc_url=None)
     api.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
     )
@@ -150,13 +197,16 @@ def create_app(directory=None, model=None, samples=None):
         tools = agent.tools(key, data.revision, data.selection)
         return dict(**tools.prefix.scope.fields(), **tools.mentions(data.before))
 
+    def find_selection(key, revision, term):
+        prefix = store.visible(key, revision)
+        if any(c.isspace() for c in term):
+            raise Problem()
+        start = prefix.text.rfind(term)
+        return None if start < 0 else Range(start=start, end=start + len(term))
+
     @api.post("/api/books/{key}/find")
     async def find(key: str, data: Find):
-        prefix = store.visible(key, data.revision)
-        if any(c.isspace() for c in data.term):
-            raise Problem()
-        start = prefix.text.rfind(data.term)
-        return {"selection": None if start < 0 else {"start": start, "end": start + len(data.term)}}
+        return {"selection": find_selection(key, data.revision, data.term)}
 
     @api.get("/api/books/{key}/source")
     async def source(key: str, revision: int, start: int, end: int):
@@ -169,9 +219,33 @@ def create_app(directory=None, model=None, samples=None):
             **store.index(key).position(start),
         )
 
-    @api.post("/api/books/{key}/ask")
+    @api.post("/api/books/{key}/ask", response_model=AgentResult)
     async def ask(key: str, data: Ask):
         return await agent.run(key, data.revision, data.selection, data.question)
+
+    @api.post(
+        "/api/agent/ask",
+        tags=["Agent"],
+        summary="按关键词或选区查询已读原文",
+        responses={
+            404: {"model": ApiError, "description": "书籍不存在或关键词在已读范围内未命中"},
+            409: {"model": ApiError, "description": "阅读进度已更改，请刷新书架"},
+            422: {"description": "请求字段或选区无效"},
+            503: {"model": ApiError, "description": "本机存储暂不可用"},
+        },
+    )
+    async def ask_agent(data: AskByTerm | AskBySelection) -> AgentReply:
+        """term 与 selection 二选一。关键词定位到已读范围内最后一次出现。
+        返回实际选区、工具步骤和最多三条原文。证据不足时返回 INSUFFICIENT 和空引文。
+        """
+        if isinstance(data, AskByTerm):
+            selection = find_selection(data.book_id, data.revision, data.term)
+            if selection is None:
+                raise Problem("TERM_NOT_FOUND", 404)
+        else:
+            selection = data.selection
+        result = await agent.run(data.book_id, data.revision, selection, data.question)
+        return AgentReply(selection=selection, **result)
 
     @api.post("/api/books/{key}/relations")
     async def relations(key: str, data: Selected):

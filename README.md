@@ -4,6 +4,8 @@
 
 ## 在本机使用
 
+本机脚本可通过 [Agent HTTP API](docs/AGENT_API.md) 直接按关键词或选区提问。调用 `POST /api/agent/ask` 即可取得已读引文、位置和工具步骤。
+
 本项目工作目录已经安装依赖并构建前端时，Windows 运行 `.\scripts\start.ps1`，Linux 运行 `sh scripts/start.sh`。打开 [本地阅读器](http://127.0.0.1:8765/)。按 Ctrl+C 停止。只运行一个服务进程。
 
 新环境先安装 uv 和 Node.js 22.12+，建议 Node.js 24。在项目根目录运行一次以下命令准备依赖，初次安装需要网络或已有依赖缓存。
