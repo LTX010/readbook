@@ -1,0 +1,192 @@
+"""Exercise the opt-in provider without network access or real credentials."""
+
+import asyncio
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.external import ExternalModel, load_external_model
+from backend.main import create_app
+
+BASE = "https://gateway.example.test/team/v1/"
+KEY = "fixture-only-credential"
+NAME = "test-model"
+READ = "陆桥把信交给苏禾。\n苏禾把信交给沈舟。"
+HIDDEN = "\n沈舟发现了密室。"
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(monkeypatch):
+    for key in ("ENABLE_INFERENCE", "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def enable(monkeypatch):
+    monkeypatch.setenv("ENABLE_INFERENCE", "external")
+    monkeypatch.setenv("LLM_BASE_URL", BASE)
+    monkeypatch.setenv("LLM_API_KEY", KEY)
+    monkeypatch.setenv("LLM_MODEL", NAME)
+
+
+def prepare(c):
+    book = c.post("/api/books", files={"file": ("private.txt", (READ + HIDDEN).encode())}).json()
+    path = f"/api/books/{book['id']}"
+    assert c.patch(
+        path + "/progress", json={"revision": 0, "cursor": len(READ), "confirm": True}
+    ).is_success
+    return path, {
+        "revision": 1,
+        "selection": {"start": 0, "end": 2},
+        "question": "陆桥把信交给谁，对方又交给谁？",
+    }
+
+
+def reply(item):
+    return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(item)}}]})
+
+
+def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
+    enable(monkeypatch)
+    requests = []
+
+    async def handle(transport, request):
+        requests.append(request)
+        assert request.method == "POST" and str(request.url) == BASE + "chat/completions"
+        assert request.headers["authorization"] == "Bearer " + KEY
+        body = json.loads(request.content)
+        assert body["model"] == NAME and body["stream"] is False
+        assert body["response_format"] == {"type": "json_object"}
+        system, user = body["messages"]
+        data = json.loads(user["content"])
+        assert data["anchor"] == "陆桥"
+        assert not any(s in str(data) for s in ("密室", "private.txt", KEY, "book_id"))
+        if len(requests) == 1:
+            assert not data["evidence"]
+            return reply({"tool": "relations"})
+        if len(requests) == 2:
+            edge = data["observations"][0]["links"][0]
+            return reply({"tool": "relations", "source": edge["id"], "term": edge["object"]})
+        if len(requests) == 3:
+            return reply({"tool": "finish"})
+        assert "INSUFFICIENT" in system["content"]
+        assert set(data["evidence"].values()) == set(READ.splitlines())
+        return reply(
+            {
+                "status": "EVIDENCE",
+                "items": [{"id": eid, "kind": "QUOTE"} for eid in data["evidence"]],
+            }
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    with TestClient(create_app(tmp_path, samples=False)) as c:
+        path, body = prepare(c)
+        model = c.app.state.agent.model
+        health = c.get("/api/health").json()
+        assert health["external"] and health["model"]
+        for _ in range(80):
+            status = c.get(path + "/analysis?revision=1").json()
+            if status["done"]:
+                break
+            time.sleep(0.025)
+        assert status["external"] and status["done"] == status["total"] > 0
+        assert c.app.state.store.pipeline.endswith("-rules")
+        blocked = c.post(path + "/ask", json={**body, "question": "他的结局是什么？"})
+        assert blocked.json()["status"] == "INSUFFICIENT"
+        assert not requests
+        answer = c.post(path + "/ask", json=body).json()
+        assert answer["engine"] == "model" and answer["fallback"] is None
+        assert [i["text"] for i in answer["items"]] == READ.splitlines()
+        assert len(requests) == 4
+        assert KEY not in str((answer, health, status, caplog.text))
+    assert model.client.is_closed
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        ("timeout", "timeout"),
+        ("rate", "unavailable"),
+        ("redirect", "unavailable"),
+        ("broken", "invalid_response"),
+        ("bad_tool", "invalid_action"),
+        ("bad_id", "invalid_selection"),
+    ],
+)
+def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failure, reason):
+    enable(monkeypatch)
+    calls = []
+
+    async def handle(transport, request):
+        calls.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout(KEY)
+        if failure == "rate":
+            return httpx.Response(429, text=KEY)
+        if failure == "redirect":
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/"})
+        if failure == "bad_tool":
+            return reply({"tool": "search", "source": "E8", "term": "未知"})
+        if failure == "bad_id":
+            if len(calls) == 1:
+                return reply({"tool": "relations"})
+            if len(calls) == 2:
+                return reply({"tool": "finish"})
+            return reply({"status": "EVIDENCE", "items": [{"kind": "QUOTE", "id": "E8"}]})
+        return reply({"answer": KEY})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    with TestClient(create_app(tmp_path, samples=False)) as c:
+        path, body = prepare(c)
+        result = c.post(path + "/ask", json=body).json()
+        assert result["engine"] == "rules" and result["fallback"] == reason
+        assert [i["text"] for i in result["items"]] == READ.splitlines()
+        assert KEY not in str(result) and KEY not in caplog.text
+        assert len(calls) == (3 if failure == "bad_id" else 1)
+
+
+def test_private_file_and_explicit_opt_in(tmp_path, monkeypatch):
+    config = tmp_path / "llm.local.toml"
+    config.write_text(f'base_url="{BASE}"\napi_key="{KEY}"\nmodel="{NAME}"\n', encoding="utf-8-sig")
+    monkeypatch.setattr("backend.main.ROOT", tmp_path)
+    with TestClient(create_app(tmp_path, samples=False)) as c:
+        assert not c.get("/api/health").json()["external"]
+        assert c.app.state.agent.model is None
+    monkeypatch.setenv("ENABLE_INFERENCE", "external")
+    with TestClient(create_app(tmp_path, samples=False)) as c:
+        model = c.app.state.agent.model
+        assert isinstance(model, ExternalModel)
+        assert model.name == NAME and str(model.client.base_url) == BASE
+        assert model.client.headers["Authorization"] == f"Bearer {KEY}"
+    monkeypatch.setenv("LLM_BASE_URL", "https://other.example")
+    with pytest.raises(ValueError, match="api_key"):
+        load_external_model(config)
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://external.example",
+        "https://",
+        "https://user:pass@example.com",
+        "https://example.com/v1?key=bad",
+        "https://example.com/v1#fragment",
+    ],
+)
+def test_invalid_endpoint_does_not_expose_configuration(base):
+    with pytest.raises(ValueError) as error:
+        ExternalModel(base_url=base, api_key=KEY, model=NAME)
+    assert base not in str(error.value) and KEY not in str(error.value)
+
+
+def test_invalid_credentials_rejected_without_echo():
+    with pytest.raises(ValueError) as error:
+        ExternalModel(base_url=BASE, api_key=KEY + "\r\nx", model=NAME)
+    assert KEY not in str(error.value)
+
+
+def test_loopback_gateway_supports_http():
+    model = ExternalModel(base_url="http://127.0.0.1:9000/v1", api_key=KEY, model=NAME)
+    asyncio.run(model.close())

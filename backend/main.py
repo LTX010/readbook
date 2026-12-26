@@ -11,6 +11,7 @@ from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .agent import ReadingAgent
+from .external import ExternalModel, load_external_model
 from .inference import Model, Strict, monitor
 from .jobs import worker
 from .storage import Store
@@ -55,20 +56,26 @@ def create_app(directory=None, model=None, samples=None):
     async def lifespan(app):
         nonlocal store, llm, agent
         llm = model
-        if llm is None and os.getenv("ENABLE_INFERENCE") == "1":
-            llm = Model()
+        if llm is None:
+            mode = os.getenv("ENABLE_INFERENCE", "0")
+            if mode == "1":
+                llm = Model()
+            elif mode == "external":
+                llm = load_external_model(ROOT / "llm.local.toml")
+        # The queue may cover the entire read prefix. Never send it to a remote API.
+        background = None if isinstance(llm, ExternalModel) else llm
         store = Store(
             Path(directory or os.getenv("DATA_DIR", ROOT / ".data")),
             os.getenv("PIPELINE_VERSION", "v1")
-            + ("-model-" + os.getenv("MODEL_NAME", "local") if llm else "-rules"),
+            + ("-model-" + os.getenv("MODEL_NAME", "local") if background else "-rules"),
             samples if samples is not None else os.getenv("SEED_SAMPLES", "1") == "1",
         )
         app.state.store = store
         agent = ReadingAgent(store, llm)
         api.state.agent = agent
-        tasks = [asyncio.create_task(worker(store, llm))]
-        if llm:
-            tasks.append(asyncio.create_task(monitor(llm)))
+        tasks = [asyncio.create_task(worker(store, background))]
+        if background:
+            tasks.append(asyncio.create_task(monitor(background)))
         try:
             yield
         finally:
@@ -106,10 +113,16 @@ def create_app(directory=None, model=None, samples=None):
     async def failure(_, exc):
         return JSONResponse({"code": "STORAGE_UNAVAILABLE"}, 503)
 
+    def model_status():
+        return {
+            "model": bool(llm and llm.ready),
+            "external": isinstance(llm, ExternalModel),
+        }
+
     @api.get("/api/health")
     async def health():
         store.db.execute("SELECT 1")
-        return {"model": bool(llm and llm.ready), "database": True, "app": True}
+        return {**model_status(), "database": True, "app": True}
 
     @api.get("/api/books")
     async def books():
@@ -182,7 +195,7 @@ def create_app(directory=None, model=None, samples=None):
     async def analysis(key: str, revision: int):
         return dict(
             **store.analysis(key, revision),
-            model=bool(llm and llm.ready),
+            **model_status(),
             revision=revision,
             book_id=key,
         )

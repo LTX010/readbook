@@ -43,6 +43,7 @@ export type Relation = Span & {
 };
 export type Analysis = {
   model: boolean;
+  external: boolean;
   done: number;
   total: number;
   failed: number;

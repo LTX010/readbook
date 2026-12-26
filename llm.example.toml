@@ -1,0 +1,5 @@
+# Copy to llm.local.toml and set ENABLE_INFERENCE=external before starting the reader.
+# Give the API root, without the trailing /chat/completions route.
+base_url = ""
+api_key = ""
+model = ""
