@@ -3,8 +3,10 @@
 import re
 from dataclasses import dataclass
 
+from .comparison import comparison
 from .evidence import needs_explanation
 from .inference import Action
+from .joint import evidence_groups, prioritize_group
 from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS
 
 MAX_STEPS = 4
@@ -169,14 +171,49 @@ class Session:
             "remaining": self.remaining,
             "observations": self.observations.copy(),
             "evidence": {eid: self.quote(eid) for eid in self.spans},
+            "reading_order": sorted(self.spans, key=self.spans.get),
+            "joint_candidates": evidence_groups(self) if self.spans else [],
         }
+
+    def repeats_root_search(self, action):
+        # Reissuing the same root search yields no new evidence. The planner
+        # may stop and choose from the existing results without running it twice.
+        return (
+            action.tool == "search"
+            and not action.source
+            and action.term in ("", self.tools.term)
+            and any(s["tool"] == "search" and not s["source"] for s in self.observations)
+        )
+
+    def selection_payload(self):
+        payload = self.payload()
+        groups = {
+            f"G{i}": tuple(ids) for i, ids in enumerate(payload.pop("joint_candidates"), start=1)
+        }
+        if groups:
+            payload["joint_candidates"] = {key: list(ids) for key, ids in groups.items()}
+            members = {eid for ids in groups.values() for eid in ids}
+            payload["selectable_ids"] = list(groups) + [i for i in self.spans if i not in members]
+        return payload, groups
+
+    def select_model(self, ids, groups):
+        # Only an explicit group ID authorizes expansion. Apply the normal
+        # limit and duplicate checks to the underlying quotations as well.
+        expanded = [eid for item in ids for eid in groups.get(item, (item,))]
+        spans = self.select(expanded)
+        selected = set(expanded)
+        for group in groups.values():
+            if selected.intersection(group) and not selected.issuperset(group):
+                return []
+        return spans
 
     def trace(self):
         # Public trace omits arguments, raw model output and unselected quotes.
         return [{k: step[k] for k in ("tool", "source", "ids")} for step in self.observations]
 
     def resolve(self, action):
-        if not action.source and not action.term:
+        # Echoing the anchor must keep its original position, even for previous.
+        if not action.source and action.term in ("", self.tools.term):
             return self.tools
         if (
             action.source not in self.spans
@@ -203,10 +240,25 @@ class Session:
         # Reserve room for a follow-up, without reducing single-lookup recall.
         count = MAX_QUOTES - len(self.spans)
         budget = MAX_CHARS - self.chars
+        plain = (
+            not single
+            and not self.observations
+            and name == "search"
+            and route(self.question) == "search"
+            and not comparison(self.question)
+        )
         if not single and not self.observations:
-            count, budget = count // 2, budget // 2
+            # Plain searches may need both a statement and its attribution.
+            # Leave two slots and a quarter of the text budget for a follow-up.
+            if plain:
+                count, budget = count * 3 // 4, budget * 3 // 4
+            else:
+                count, budget = count // 2, budget // 2
         edges = []
-        if name == "search":
+        if plain:
+            hits = target.search(self.question, MAX_QUOTES, MAX_CHARS)
+            spans = prioritize_group(target.term, self.question, target.prefix.text, hits)
+        elif name == "search":
             spans = target.search(self.question, count, budget)
         elif name == "relations":
             predicate, incoming = relation_filter(target.term, relation_question)

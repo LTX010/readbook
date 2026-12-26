@@ -1,0 +1,196 @@
+"""Identify linked records within a single authorized candidate set."""
+
+import re
+
+from .rules import DENY, label
+from .text import HEADING
+
+NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
+AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块|万|亿|两|钱|金|银|币)")
+BID = re.compile("开价|报价|出价|喊价|叫价|竞价")
+
+
+def nearby(text, first, second):
+    """Two ordered records separated by at most one short paragraph in this chapter."""
+    if not 0 <= second[0] - first[1] <= 240:
+        return False
+    lines = [line.strip() for line in text[first[1] : second[0]].splitlines() if line.strip()]
+    return len(lines) <= 1 and not any(HEADING.fullmatch(line.strip("【】")) for line in lines)
+
+
+def measurement_result(question, unit, reply):
+    """Match a result label, excluding a new person's name or an unrelated unit."""
+    found = re.match(rf"[“「]?([\w·]{{1,12}})[:：]\s*{NUM}{re.escape(unit)}", reply)
+    if not found or re.search("[？?]|未测|据说|可能|预计", reply):
+        return False
+    return found[1] in question or found[1] in {
+        "结果",
+        "测验结果",
+        "检测结果",
+        "测试结果",
+        "读数",
+        "总分",
+        "得分",
+        "分数",
+        "成绩",
+    }
+
+
+def adjacent_answer(term, question, quotes, text):
+    """A reply may omit the referent. Never add a span omitted by the model."""
+    bid = BID.search(question) and re.search("多少|几[元万两]|什么价", question)
+    name = re.search("真名|本名|全名", question)
+    measurement = re.search(r"测出|测得|测量|测验|测试", question)
+    unit = re.search(r"(?:几|多少)([\w])", question)
+    if not (bid or name or (measurement and unit)):
+        return None
+    candidates = []
+    for anchor, statement in quotes.items():
+        if term not in statement:
+            continue
+        if bid:
+            if (
+                not BID.search(statement)
+                or label(statement) in {"GUESS", "REPORTED"}
+                or re.search(
+                    rf"(?:没有|未|不曾|未曾|没|不)(?:{BID.pattern})|起拍价|拒绝|假如|如果",
+                    statement,
+                )
+            ):
+                continue
+            # If the question names the bidder, verify them in the attribution.
+            who = re.search(
+                r"(?:^|[，,])([\w·]{2,4}?)(?:头一回|第一次|首次)?(?:开价|出价|报价|喊价)", question
+            )
+            if who and who[1] not in statement:
+                continue
+            direct = re.search(rf"(?:{BID.pattern})(?:是|为|了|到)?\s*{AMOUNT.pattern}", statement)
+            if direct and not re.search("[?？]", statement):
+                candidates.append((anchor,))
+            elif re.search("之人|的人|的是|喊道|说道|报出", statement):
+                for span, reply in quotes.items():
+                    if nearby(text, span, anchor) and re.fullmatch(
+                        rf"[“「]{AMOUNT.pattern}[\w]{{0,3}}[。！!…]*[”」]", reply
+                    ):
+                        candidates.append((span, anchor))
+            continue
+        for span, reply in quotes.items():
+            if not nearby(text, anchor, span) or term in reply:
+                continue
+            if (
+                name
+                and re.search("真名|本名|全名", statement)
+                and "？" in statement
+                and not text[anchor[1] : span[0]].strip()
+                and re.search(r"[“「].{0,18}(?:名叫|叫做|是叫|姓)[\w·]{1,8}", reply)
+                and not re.search("没[有]?说|不知道|不清楚|[？?]", reply)
+            ):
+                candidates.append((anchor, span))
+            if (
+                measurement
+                and unit
+                and re.search("测|检验|触|按下", statement)
+                and not re.search("没有|拒绝|未能|没能|不曾", statement)
+                and not re.search(
+                    "“|「|换人|接着是|轮到|换成|上前|下一位", text[anchor[1] : span[0]]
+                )
+                and measurement_result(question, unit[1], reply)
+            ):
+                candidates.append((anchor, span))
+    if candidates:
+        return list(candidates[0]) if len(candidates) == 1 else []
+    return [] if bid else None
+
+
+def reported_event(term, question, quotes, text):
+    """A reference to a legend or report alone does not prove the event it describes."""
+    if not re.search("传说|据说|记载|传闻", question):
+        return None
+    event = re.search(r"([\w]{2})过(?:什么|哪种|哪些|哪位)", question)
+    if not event:
+        return None
+    verb = event[1]
+    target = re.sub(r"^(?:级别|等级|种类)的", "", question[event.end() :].strip("？?"))
+
+    def describes_event(line):
+        if DENY.search(line) or label(line) == "GUESS":
+            return False
+        return bool(re.search(re.escape(verb) + r"过?[^，。？！]{1,32}" + re.escape(target), line))
+
+    for first, quote in quotes.items():
+        if term not in quote:
+            continue
+        if describes_event(quote):
+            return [first]
+        # Require an explicit demonstrative, no intervening text, and a
+        # declarative clause. Avoid combining mere co-occurrences in a chapter.
+        for second, reply in quotes.items():
+            if not nearby(text, first, second) or text[first[1] : second[0]].strip():
+                continue
+            if re.match(r"[“「]?(?:这东西|此物|此人|该物|它|他|她)[，,]?", reply) and (
+                describes_event(reply) and label(reply) == "QUOTE"
+            ):
+                return [first, second]
+    return []
+
+
+def action_cost(term, question, quotes, text):
+    """A description of harm to the target does not establish a cost to the actor."""
+    action = re.search(r"(施展|发动|使用|施放|施行|启动)(?:了)?" + re.escape(term), question)
+    if not action or not re.search("代价|损失|牺牲", question):
+        return None
+    verb = action[1]
+    actor_cost = re.compile(
+        rf"{verb}(?:者|之人|的人)[^，。；！？]{{0,16}}?"
+        r"(?:失去|丧失|耗尽|牺牲|消耗|损失|散去|折损|付出|损耗|反噬|减寿)"
+    )
+    candidates = []
+    for span, line in quotes.items():
+        if not actor_cost.search(line) or label(line) in {"GUESS", "REPORTED"}:
+            continue
+        if re.search("无需|不必|不会|不需|没有|不是|未曾|敌人|对手|使人|目标|[？?]", line):
+            continue
+        if term in line:
+            candidates.append((span,))
+        elif re.search(verb + r"(?:此|这)(?:一)?(?:招|术|法|门|种|项)", line):
+            for anchor, statement in quotes.items():
+                if term not in statement or not nearby(text, anchor, span):
+                    continue
+                gap = text[anchor[1] : span[0]]
+                if re.search(r"[？?]|另(?:一|外)|换成|而非", gap):
+                    continue
+                if re.search(
+                    re.escape(term) + r"[？?]|(?:何为|什么是)" + re.escape(term), statement
+                ):
+                    candidates.append((anchor, span))
+    return list(candidates[0]) if len(candidates) == 1 else []
+
+
+def linked_answer(term, question, quotes, text):
+    """None defers to ordinary evidence checks. [] means a required link is missing."""
+    for resolver in (action_cost, reported_event, adjacent_answer):
+        result = resolver(term, question, quotes, text)
+        if result is not None:
+            return result
+    return None
+
+
+def prioritize_group(term, question, text, spans):
+    """Keep a linked pair together when reserving slots for later searches."""
+    quotes = {span: text[slice(*span)] for span in spans}
+    linked = linked_answer(term, question, quotes, text)
+    if linked and len(linked) > 1:
+        return sorted(spans, key=lambda span: span not in linked)
+    return spans
+
+
+def evidence_groups(session):
+    """Suggest complete groups of existing IDs. Never create a new quote or ID."""
+    by_span = {span: eid for eid, span in session.spans.items()}
+    quotes = {span: session.quote(eid) for span, eid in by_span.items()}
+    selected = linked_answer(
+        session.tools.term, session.question, quotes, session.tools.prefix.text
+    )
+    if not selected or len(selected) < 2:
+        return []
+    return [[by_span[span] for span in sorted(selected)]]
