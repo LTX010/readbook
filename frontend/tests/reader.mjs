@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { q, click, wait, select, line } from "./dom.mjs";
+import { q, click, wait, select, line, readingClock } from "./dom.mjs";
 
 export async function agent() {
   assert.equal(q("h1").textContent, "迟到的信");
@@ -8,8 +8,9 @@ export async function agent() {
     "Rules enabled",
   );
   assert.doesNotMatch(q(".mode").textContent, /暂停|不可用/);
-  await click("标记本页已读");
-  await click("确认已读");
+  const clock = readingClock();
+  clock.atEnd();
+  clock.advance(10000);
   await wait(
     () => q(".bounds")?.textContent.includes("第 1 章"),
     "Marked progress",
@@ -37,8 +38,10 @@ export async function agent() {
   await click("关系");
   await wait(() => q(".edge")?.textContent.includes("苏禾"), "Relationship");
   await click("重置");
-  await click("确认回退");
-  await wait(() => q(".bounds")?.textContent.includes("还未设置"), "Rollback");
+  await wait(
+    () => q(".bounds")?.textContent.includes("暂无已读记录"),
+    "Rollback",
+  );
   assert(!q(".term") && !q(".edge"));
   await click("下一页");
   await wait(() => q("h1")?.textContent === "燕子的左翼", "Chapter 2");

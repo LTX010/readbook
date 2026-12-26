@@ -119,13 +119,20 @@ class Store:
         prev = self.meta(key, change.revision)
         view = change.view_offset if change.view_offset is not None else prev["view_offset"]
         cursor = prev["cursor"] if change.cursor is None else change.cursor
+        if change.auto_chapter is not None:
+            # Derive the end from the stored chapter index. Only the chapter
+            # containing the first unread code point can extend the prefix.
+            start, stop = self.index(key).chapter_bounds(change.auto_chapter)
+            if change.confirm or change.cursor is not None or not start <= cursor < stop:
+                raise Problem()
+            cursor = stop
         if (
             not 0 <= view <= prev["n_chars"]
             or not 0 <= cursor <= prev["n_chars"]
             or (change.cursor is not None and not change.confirm)
         ):
             raise Problem()
-        if cursor < prev["cursor"]:
+        if cursor < prev["cursor"] and change.view_offset is None:
             view = max(0, cursor - 1)
         changed = cursor != prev["cursor"]
         with self.db:

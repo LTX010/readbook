@@ -217,13 +217,17 @@ mark {
   color: #bdc4c0;
   margin: 0 5px;
 }
-.markBtn {
+.readState,
+.resumeRead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--green);
   font-size: 13px;
-  font-weight: 500;
 }
-.markBtn:hover {
-  color: #132c28;
+.resumeRead {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .hero {
   position: relative;
@@ -294,41 +298,26 @@ mark {
 .stop {
   border-right: 2px solid #579680;
 }
-.markLine {
-  height: 32px;
-  width: 32px;
-  position: absolute;
-  right: -38px;
-  top: 0;
-  opacity: 0.21;
-  color: #61827a;
-  border-radius: 6px;
-  user-select: none;
-}
-.line:hover .markLine,
-.markLine:focus-visible,
-.line.current .markLine {
-  opacity: 1;
-  color: var(--green);
-}
-.markLine:hover {
-  background: var(--pale);
-}
-.floatingMark {
+.readReceipt {
   position: fixed;
-  z-index: 2;
-  bottom: 20px;
+  bottom: 24px;
   left: 34%;
   transform: translateX(-50%);
+  z-index: 6;
+  pointer-events: none;
   padding: 10px 16px;
+  background: #234840;
   color: white;
   border-radius: 10px;
-  background: #234840;
-  box-shadow: 0 3px 14px #0d281c26;
+  white-space: nowrap;
+  box-shadow: 0 3px 14px #10201e26;
 }
-.floatingMark:hover {
-  color: white;
-  background: #143930;
+.readReceipt button {
+  pointer-events: auto;
+  margin-left: 16px;
+  color: #c8efde;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .pageNav {
   border-top: 1px solid var(--line);
@@ -395,6 +384,7 @@ mark {
   white-space: nowrap;
 }
 .bounds {
+  flex-wrap: wrap;
   color: var(--green);
   border-radius: 8px;
   background: #f2f6f1;
@@ -402,8 +392,10 @@ mark {
   font-size: 13px;
   gap: 7px;
 }
+.bounds span {
+  margin-right: auto;
+}
 .bounds button {
-  margin-left: auto;
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -647,17 +639,11 @@ dialog::backdrop,
 dialog section {
   padding: 24px;
 }
-dialog p,
-blockquote {
+dialog p {
   line-height: 1.85;
   color: #43534e;
   margin: 12px 0;
   overflow-wrap: anywhere;
-}
-blockquote {
-  border-left: 3px solid #91baaa;
-  padding: 12px 16px;
-  background: var(--pale);
 }
 .dialogHead {
   justify-content: space-between;
@@ -842,9 +828,9 @@ blockquote {
     height: 58px;
     gap: 12px;
   }
-  .floatingMark {
-    left: 16px;
-    transform: none;
+  .readReceipt {
+    left: 50%;
+    bottom: 80px;
   }
   .hero {
     height: clamp(116px, 23vw, 166px);
@@ -899,16 +885,15 @@ blockquote {
     padding-left: 11px;
     font-size: 12px;
   }
-  .markBtn {
+  .readState,
+  .resumeRead {
     font-size: 12px;
   }
   .prose {
-    padding: 23px 35px 15px 21px;
+    padding: 23px 21px 15px;
     line-height: 1.95;
   }
-  .markLine {
-    right: -33px;
-  }
+
   .hero {
     margin: 0 13px;
     height: 112px;

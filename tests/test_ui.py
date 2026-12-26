@@ -72,10 +72,10 @@ def test_reader_agent_flow(tmp_path):
     run_reader(tmp_path, "agent")
 
 
-def test_resume_after_confirmation_and_cancel(tmp_path):
+def test_resume_after_auto_read_and_jump(tmp_path):
     seed_story(tmp_path)
     # Each run reopens the same database in a fresh app and browser context.
-    run_reader(tmp_path, "mark")
+    run_reader(tmp_path, "autoRead")
     run_reader(tmp_path, "resume")
     run_reader(tmp_path, "reopen")
 
@@ -127,7 +127,7 @@ def test_card_answer_and_relation_sources(two_books):
         "switchPeople",
         "cachedResults",
         "latePreview",
-        "previewDuringMark",
+        "previewDuringNavigation",
         "lateProgress",
         "staleErrors",
     ],
@@ -172,3 +172,17 @@ def test_assistant_degradation_and_recovery(tmp_path, scenario):
 
     run_reader(tmp_path, scenario, app=app)
     assert model.attempts == 3
+
+
+@pytest.mark.parametrize("scenario", ["activeTime", "skipAhead", "longChapter"])
+def test_automatic_chapter_progress(tmp_path, scenario):
+    if scenario == "longChapter":
+        store = Store(tmp_path, "v1-rules")
+        try:
+            text = "第一章 长路\n".ljust(4997, "海") + "终点\n第二章 到达\n归家。"
+            store.add("长路.txt", text.encode())
+        finally:
+            store.db.close()
+    else:
+        seed_story(tmp_path)
+    run_reader(tmp_path, scenario)

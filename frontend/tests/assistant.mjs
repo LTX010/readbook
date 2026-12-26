@@ -72,22 +72,22 @@ const checkOther = () => {
   assert.doesNotMatch(q(".assistant").textContent, /纸舟|河滩|苏禾/);
   assert(!q("dialog") && !q("[role=alert]"));
 };
-const startRollback = async () => {
-  line(first).parentElement.querySelector(".markLine").click();
-  await wait(
-    () => q('dialog[aria-label="回退已读位置？"]'),
-    "Rollback confirmation",
-  );
-};
-const confirmRollback = async (keepAnchor = false) => {
-  await startRollback();
-  await click("确认回退");
+const rollbackToSelection = async () => {
+  if (q(".selected")?.closest("p") !== line(first)) {
+    await card(first);
+    await wait(
+      () => q(".selected")?.closest("p") === line(first),
+      "Earlier selection",
+    );
+  }
+  await click("回退到选区");
   await wait(
     () => q(".bounds").textContent.includes("第 2 段"),
     "Reduced scope",
   );
   assert(!q(".edge") && !q(".toolTrace") && !q("dialog"));
-  if (!keepAnchor) assert(!q(".term") && !q(".excerpt"));
+  await wait(() => q(".term")?.textContent === "林安", "Card after rollback");
+  assert.doesNotMatch(q(".assistant").textContent, /苏禾|回家|地图/);
 };
 const holdPreview = async () => {
   const old = holdNext("source");
@@ -165,13 +165,13 @@ export async function cachedResults() {
   await wait(() => q(".excerpt")?.textContent.includes(transfer), "Old answer");
   await click("关系");
   await wait(() => q(".edge")?.textContent.includes("苏禾"), "Old relation");
-  await confirmRollback(true);
+  await rollbackToSelection();
   await wait(() => q(".term")?.textContent === "林安", "Refreshed card");
   assert.equal(document.querySelectorAll(".excerpt").length, 1);
   assert.doesNotMatch(q(".assistant").textContent, /苏禾|回家|地图/);
   q(".excerpt").click();
   const source = await wait(() => q("dialog .original"), "Clipped source");
-  assert.equal(source.textContent, "第一章 纸舟\n" + first);
+  assert.equal(source.textContent, "第一章 纸舟\n林安");
   q("dialog button").click();
   await click("问前文");
   assert.equal(q(".question input").value, "");
@@ -186,12 +186,13 @@ export async function latePreview() {
   assert(!q("dialog"), "Source from the previous selection reopened");
 }
 
-export async function previewDuringMark() {
+export async function previewDuringNavigation() {
   await card(transfer);
   const old = await holdPreview();
-  await startRollback();
+  await click("目录");
+  await wait(() => q("dialog h2")?.textContent === "目录", "Contents");
   await old.deliver();
-  assert.equal(q("dialog h2").textContent, "回退已读位置？");
+  assert.equal(q("dialog h2").textContent, "目录");
 }
 
 export async function staleErrors() {
@@ -205,7 +206,7 @@ export async function staleErrors() {
   const find = holdNext("find", { beforeSend: true });
   await click("查找");
   await wait(() => find.requested, "Find request");
-  await confirmRollback();
+  await rollbackToSelection();
   await openOtherBook();
   for (const held of [source, find]) {
     await held.deliver();
@@ -220,14 +221,16 @@ export async function staleErrors() {
 export async function rollbackThenJump() {
   const progress = holdNext("progress", { beforeSend: true });
   await click("重置");
-  await click("确认回退");
   await wait(() => progress.requested, "Pending rollback");
   await click("目录");
   await click("第 2 章");
   await nextTurn();
   await progress.deliver();
   await wait(() => q("h1").textContent === "晴天", "Jump after reset");
-  await wait(() => q(".bounds").textContent.includes("还未设置"), "Updated scope");
+  await wait(
+    () => q(".bounds").textContent.includes("暂无已读记录"),
+    "Updated scope",
+  );
   const saved = await book();
   assert.equal(saved.cursor, 0);
   assert.equal(saved.revision, 2);
@@ -236,9 +239,8 @@ export async function rollbackThenJump() {
 
 export async function lateProgress() {
   await card(transfer);
-  await startRollback();
   const progress = holdNext("progress");
-  await click("确认回退");
+  await click("重置");
   await wait(() => progress.body, "Stored rollback");
   assert.equal(progress.body.revision, 2);
   await openOtherBook();
@@ -263,7 +265,7 @@ async function delayedResults({ rollback, switchBook }) {
   await click("关系");
   await wait(() => links.body, "Delayed relations");
   assert.equal(links.body.items[0].object, "苏禾");
-  if (rollback) await confirmRollback();
+  if (rollback) await rollbackToSelection();
   if (!switchBook) {
     await card(first);
     await click("问前文");

@@ -21,7 +21,8 @@ type Props = {
   page: Page;
   anchor: Span | null;
   setAnchor: (s: Span | null) => void;
-  mark: (end: number) => void;
+  rollback: (end: number) => void;
+  gap: boolean;
   preview: (s: Span) => void;
   fail: (e: unknown) => void;
   close: () => void;
@@ -89,7 +90,8 @@ export function Assistant({
   page,
   anchor,
   setAnchor,
-  mark,
+  rollback,
+  gap,
   preview,
   fail,
   close,
@@ -267,9 +269,12 @@ export function Assistant({
               " 章 · 第 " +
               read_position.paragraph +
               " 段"
-            : "还未设置已读位置"}
+            : "暂无已读记录"}
         </span>
-        {book.cursor > 0 && <button onClick={() => mark(0)}>重置</button>}
+        {selected && selected.end < book.cursor && (
+          <button onClick={() => rollback(selected.end)}>回退到选区</button>
+        )}
+        {book.cursor > 0 && <button onClick={() => rollback(0)}>重置</button>}
       </div>
       <form className="find" onSubmit={find}>
         <Search size={18} />
@@ -302,9 +307,7 @@ export function Assistant({
       </form>
       {missing && (
         <div className="notice">
-          {book.cursor
-            ? "已读部分未找到这个写法。"
-            : "请先将读过的段落标为已读。"}
+          {book.cursor ? "已读部分未找到这个写法。" : "读到章末后会自动记录。"}
         </div>
       )}
       <div className="tabs">
@@ -324,10 +327,11 @@ export function Assistant({
             ) : anchor && !selected ? (
               <>
                 <h3>选区超出已读范围</h3>
-                <p>确认读到这里后，才能查看相关前情。</p>
-                <button className="soft" onClick={() => mark(anchor.end)}>
-                  标记至选区末尾
-                </button>
+                <p>
+                  {gap
+                    ? "请先读完前面跳过的章节。"
+                    : "读到章末后自动记录，届时即可查询。"}
+                </p>
               </>
             ) : (
               <>
@@ -343,12 +347,7 @@ export function Assistant({
                     ][tab]
                   }
                 </p>
-                {!book.cursor && (
-                  <button className="soft" onClick={() => mark(page.end)}>
-                    <BookmarkCheck size={16} />
-                    标记本页已读
-                  </button>
-                )}
+                {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
               </>
             )}
           </div>

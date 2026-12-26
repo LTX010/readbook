@@ -95,3 +95,39 @@ export {
   restored,
   lastProgress,
 };
+
+// jsdom has no viewport, foreground tab, or layout. Advance only the reader's
+// monotonic clock; leave React, network requests and polling on real time.
+export function readingClock() {
+  let now = 0,
+    visible = true,
+    focused = true,
+    bottom = 1400;
+  window.performance.now = () => now;
+  document.hasFocus = () => focused;
+  Object.defineProperty(document, "visibilityState", {
+    get: () => (visible ? "visible" : "hidden"),
+  });
+  const event = (name) => window.dispatchEvent(new window.Event(name));
+  const atEnd = (yes = true) => {
+    bottom = yes ? 600 : 1400;
+    q(".prose").getBoundingClientRect = () => ({ height: 900, bottom });
+    event("resize");
+  };
+  atEnd(false);
+  return {
+    atEnd,
+    advance(ms, check = true) {
+      now += ms;
+      if (check) event("resize");
+    },
+    visible(next) {
+      visible = next;
+      document.dispatchEvent(new window.Event("visibilitychange"));
+    },
+    focus(next) {
+      focused = next;
+      event(next ? "focus" : "blur");
+    },
+  };
+}
