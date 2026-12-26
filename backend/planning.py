@@ -306,6 +306,10 @@ def question_subject(question):
             return match[1]
     if question.startswith(("谁", "哪位", "什么", "那封", "这封", "这几", "那几")):
         return None
+    # In “木盒放在哪里” the storage verb is not part of the object name.
+    stored = re.fullmatch(r"([^\W把将]{2,16}?)(?:放|藏|存|摆|搁)在(?:哪[里儿]|何处)[？?]?", question)
+    if stored:
+        return stored[1]
     match = re.match(
         rf"([\w·]{{1,24}}?)(?=把|将|被|{VERBS['HELP']}|和|与|跟|的|是|在|对|从|关于|"
         r"首次|第一次|最早|上次|上一次|最近|测出|测得|测试|测验|自称|说|表示|"
