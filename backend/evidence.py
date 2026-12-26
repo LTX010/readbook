@@ -2,11 +2,11 @@
 
 import re
 
+from . import references
 from .comparison import compare_times, comparison
 from .grounding import WHEN, bundle, explicit_relation
 from .joins import joined_evidence
 from .joint import linked_answer
-from .references import certain
 from .rules import VERBS, label
 from .text import HEADING
 
@@ -351,7 +351,7 @@ def capacity_check(term, question):
         return bool(
             bound
             and claim
-            and certain(sentence)
+            and references.certain(sentence)
             and not re.search("没|不|未|无法", claim["condition"])
         )
 
