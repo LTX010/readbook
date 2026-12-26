@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-import { q, click, wait, select, line, book, scrollToRow } from "./dom.mjs";
+import {
+  q,
+  fill,
+  click,
+  wait,
+  select,
+  line,
+  book,
+  scrollToRow,
+} from "./dom.mjs";
 
 const first = "林安在河滩捡到纸舟。";
 const transfer = "林安把纸舟交给苏禾。";
@@ -223,7 +232,7 @@ export async function rollbackThenJump() {
   await click("重置");
   await wait(() => progress.requested, "Pending rollback");
   await click("目录");
-  await click("第 2 章");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
   await nextTurn();
   await progress.deliver();
   await wait(() => q("h1").textContent === "晴天", "Jump after reset");
@@ -302,3 +311,46 @@ export const rollbackThenSwitch = () =>
   delayedResults({ rollback: true, switchBook: true });
 export const switchBooks = () =>
   delayedResults({ rollback: false, switchBook: true });
+
+export async function lateLookupAnswer() {
+  const old = holdNext("ask");
+  fill(".find input", "纸舟交给了谁？");
+  await click("提问");
+  await wait(() => old.body, "Old answer");
+  assert.equal(old.body.items[0].text, transfer);
+  fill(".find input", "谁捡到了纸舟？");
+  await click("提问");
+  await wait(() => q(".excerpt")?.textContent.includes(first), "New answer");
+  await old.deliver();
+  assert.match(q(".excerpt").textContent, /林安在河滩捡到纸舟/);
+  assert.doesNotMatch(q(".results").textContent, /苏禾/);
+}
+
+export async function externalQuestions() {
+  await wait(
+    () => q(".mode").textContent.includes("外部模型"),
+    "External mode",
+  );
+  for (const [tab, query, expected] of [
+    ["原文", "谁捡起了伞？", "白露捡起伞"],
+    ["关系", "谁留下了信？", "医生留下信"],
+    ["问前文", "谁捡起了伞？", "白露捡起伞"],
+  ]) {
+    await click(tab);
+    const form = tab === "问前文" ? ".question" : ".find";
+    await wait(() => q(form), tab);
+    assert.match(q(".assistant").textContent, /已启用外部模型.*模型服务商/);
+    fill(form + " input", query);
+    q(form + (form === ".question" ? " button" : " .findGo")).click();
+    await wait(
+      () => q(".excerpt")?.textContent.includes(expected),
+      "Model answer",
+    );
+    assert.match(q(".toolTrace").textContent, /模型规划与选证/);
+  }
+  await click("原文");
+  await wait(() => q(".find input"), "Lookup");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(() => q(".term")?.textContent === "林安", "Local name lookup");
+}

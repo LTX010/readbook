@@ -45,7 +45,7 @@ import { useReadingPosition, visiblePosition } from "./readingPosition";
 import { chapterPage, useChapterWindow } from "./useChapterWindow";
 import { clockKey, useAutoRead } from "./useAutoRead";
 import { Assistant } from "./Assistant";
-import { Harbor } from "./Illustrations";
+import { Contents } from "./Contents";
 import "./style.css";
 import "./reading.css";
 
@@ -55,20 +55,24 @@ function Dialog({
   children,
   heading,
   close,
+  className,
 }: {
   children: ReactNode;
   heading: string;
   close: () => void;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
+    // Close before unmount so the browser can restore focus to the source.
     return () => dialog.close();
   }, []);
   return (
     <dialog
       ref={ref}
+      className={className}
       aria-label={heading}
       onCancel={close}
       onClick={(e) => {
@@ -107,8 +111,6 @@ function App() {
   const [corrected, setCorrected] = useState<Page>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [chapter, setChapter] = useState("");
-  const [firstChapter, setFirstChapter] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
   const settings = useReaderSettings(reading);
@@ -121,7 +123,9 @@ function App() {
   const chapterWindow = useChapterWindow(page, reading, setPage, navigating);
   const request = useRef(0);
   // Chapter navigation must read the revision committed by a pending mark.
-  const pendingProgress = useRef(new Map<string, Promise<Book>>());
+  const pendingProgress = useRef(
+    new Map<string, { write: Promise<Book>; automatic: boolean }>(),
+  );
   const dialog = useRef(0);
   const book = page?.book;
   const auto = useAutoRead(
@@ -180,7 +184,16 @@ function App() {
       if (id !== request.current) return;
       const pending = pendingProgress.current.get(b.id);
       if (pending) {
-        await pending;
+        try {
+          await pending.write;
+        } catch (e) {
+          if (id !== request.current) return;
+          if (!pending.automatic || (e instanceof ApiError && e.status < 500))
+            throw e;
+          // A temporary auto-save failure must not block navigation. Fetch
+          // the server's actual cursor so an unsaved chapter remains a gap.
+          fail(e);
+        }
         if (id !== request.current) return;
       }
       const p = await chapterPage(b.id, params);
@@ -303,13 +316,16 @@ function App() {
       },
       { keepalive: true },
     ).finally(() => pendingProgress.current.delete(b.id));
-    pendingProgress.current.set(b.id, write);
+    pendingProgress.current.set(b.id, {
+      write,
+      automatic: "auto_chapter" in change,
+    });
     return write;
   }
 
   async function completeChapter(current: Page) {
     const previous = current.book;
-    if (pendingProgress.current.has(previous.id)) return;
+    if (pendingProgress.current.has(previous.id)) return false;
     const id = request.current;
     try {
       const updated = await saveProgress(previous, {
@@ -317,17 +333,26 @@ function App() {
         view_offset: visiblePosition(reading.current, current.start),
       });
       controller.current?.postMessage(previous.id);
-      if (id !== request.current) return;
+      if (id !== request.current) return true;
       // Keep the viewport in place. Only the assistant's authorized scope changes.
-      setPage({
-        ...current,
-        book: updated,
-        read_position: updated.read_position,
-        unread_chapter:
-          updated.cursor === updated.n_chars ? null : current.chapter + 1,
-      });
+      setPage((latest) =>
+        latest?.book === previous
+          ? {
+              ...latest,
+              book: updated,
+              read_position: updated.read_position,
+              unread_chapter:
+                updated.cursor === updated.n_chars ? null : current.chapter + 1,
+            }
+          : latest,
+      );
+      return true;
     } catch (e) {
       if (id === request.current) fail(e);
+      // Only retry transient failures while the same view is active.
+      return (
+        id !== request.current || (e instanceof ApiError && e.status < 500)
+      );
     }
   }
 
@@ -438,13 +463,7 @@ function App() {
       <span>导入 TXT</span>
     </button>
   );
-  const chapterList = () => {
-    if (page) {
-      setFirstChapter(Math.floor((page.chapter - 1) / 40) * 40);
-      setChapter("");
-      setModal("contents");
-    }
-  };
+  const chapterList = () => setModal("contents");
   function showAssistant() {
     if (smallScreen) {
       setDrawerOpen(true);
@@ -453,7 +472,7 @@ function App() {
     if (collapsed) toggleAssistant();
     requestAnimationFrame(() =>
       panel.current
-        ?.querySelector<HTMLInputElement>(".find input")
+        ?.querySelector<HTMLInputElement>(".find input, .question input")
         ?.focus({ preventScroll: true }),
     );
   }
@@ -571,7 +590,11 @@ function App() {
         <main className={"shell layout" + (sidebarHidden ? " solo" : "")}>
           <div className="reader" inert={drawerOpen}>
             <div className="readerBar">
-              <button className="navBtn" onClick={chapterList}>
+              <button
+                className="navBtn"
+                aria-haspopup="dialog"
+                onClick={chapterList}
+              >
                 <List size={18} />
                 目录
               </button>
@@ -592,7 +615,7 @@ function App() {
                     <>
                       <BookmarkCheck size={15} /> 已读
                     </>
-                  ) : corrected === page ? (
+                  ) : corrected?.book === book ? (
                     "已回退"
                   ) : (
                     "读到章末自动记录"
@@ -601,22 +624,11 @@ function App() {
               )}
             </div>
             <article>
-              {page.start === page.chapter_start &&
-                (immersive ? (
-                  <h1 className="readingTitle">
-                    {heading?.[2]?.trim() || title(book)}
-                  </h1>
-                ) : (
-                  <div className="hero">
-                    <Harbor />
-                    <div className="chapter">
-                      <span>
-                        {heading?.[1] || "第 " + page.chapter + " 章"}
-                      </span>
-                      <h1>{heading?.[2]?.trim() || title(book)}</h1>
-                    </div>
-                  </div>
-                ))}
+              {page.start === page.chapter_start && (
+                <h1 className={immersive ? "readingTitle" : "chapter"}>
+                  {heading?.[2]?.trim() || title(book)}
+                </h1>
+              )}
               {chapterWindow.failed && page.start > page.chapter_start && (
                 <button className="loadFailed" onClick={chapterWindow.retry}>
                   正文加载失败，重试
@@ -678,7 +690,9 @@ function App() {
                     <ChevronLeft size={17} />
                     上一章
                   </button>
-                  <button onClick={chapterList}>目录</button>
+                  <button aria-haspopup="dialog" onClick={chapterList}>
+                    目录
+                  </button>
                   <button
                     disabled={page.chapter === book.chapter_count}
                     onClick={() => changeChapter(1, true)}
@@ -749,7 +763,8 @@ function App() {
                     {b.view_offset || b.cursor
                       ? "上次读到第 " + b.view_chapter + " 章"
                       : "尚未开始"}{" "}
-                    · 共 {b.chapter_count} 章 · 已读 {progress(b)}
+                    · 共 {b.chapter_count} 章 · {b.n_chars.toLocaleString()} 字
+                    · 已读 {progress(b)}
                   </small>
                 </div>
                 {book?.id === b.id && <Check size={16} />}
@@ -825,55 +840,8 @@ function App() {
         </Dialog>
       )}
       {modal === "contents" && book && page && (
-        <Dialog heading="目录" close={hide}>
-          <form
-            className="jump"
-            onSubmit={(e) => {
-              e.preventDefault();
-              load(book, "chapter=" + chapter);
-            }}
-          >
-            <input
-              type="number"
-              min="1"
-              max={book.chapter_count}
-              value={chapter}
-              required
-              placeholder={"输入章号 1–" + book.chapter_count}
-              onChange={(e) => setChapter(e.target.value)}
-            />
-            <button className="primary">跳转</button>
-          </form>
-          <div className="toc">
-            {Array.from(
-              { length: Math.min(40, book.chapter_count - firstChapter) },
-              (_, i) => firstChapter + i + 1,
-            ).map((n) => (
-              <button
-                key={n}
-                aria-pressed={n === page.chapter}
-                onClick={() => load(book, "chapter=" + n)}
-              >
-                第 {n} 章
-              </button>
-            ))}
-          </div>
-          {book.chapter_count > 40 && (
-            <div className="pageNav">
-              <button
-                disabled={firstChapter === 0}
-                onClick={() => setFirstChapter(firstChapter - 40)}
-              >
-                上一组
-              </button>
-              <button
-                disabled={firstChapter + 40 >= book.chapter_count}
-                onClick={() => setFirstChapter(firstChapter + 40)}
-              >
-                下一组
-              </button>
-            </div>
-          )}
+        <Dialog heading="目录" close={hide} className="contentsPanel">
+          <Contents page={page} go={(n) => load(book, "chapter=" + n)} />
         </Dialog>
       )}
       {error && (

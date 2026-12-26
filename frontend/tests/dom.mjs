@@ -56,10 +56,22 @@ const wait = async (fn, name) => {
   }
   throw Error("Missing " + name + " " + document.body.textContent.slice(-500));
 };
-const click = async (text) => (await wait(() => byText(text), text)).click();
+const click = async (text) =>
+  (await wait(() => byText(text, "button:enabled"), text)).click();
 const book = async () => (await (await fetch("/api/books")).json())[0];
 const line = (text) => byText(text, ".line p");
 const position = (row) => Number(row.dataset.pos);
+
+// Go through the native setter so React observes the input event.
+export function fill(selector, value) {
+  const input = q(selector);
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  ).set;
+  setter.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
 
 function scrollToRow(row) {
   window.scrollY = position(row);

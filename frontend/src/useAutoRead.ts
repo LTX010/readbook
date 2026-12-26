@@ -10,7 +10,7 @@ export function useAutoRead(
   page: Page | undefined,
   reader: Reader,
   blocked: boolean,
-  onRead: (page: Page) => void,
+  onRead: (page: Page) => Promise<boolean>,
 ) {
   const stop = useRef<(next?: boolean) => void>(() => {});
   const complete = useRef(onRead);
@@ -32,6 +32,9 @@ export function useAutoRead(
     let since: number | null = null;
     let timer: number | undefined;
     let stopped = false;
+    let saving = false;
+    let retried = false;
+    let retry: number | undefined;
     function pause() {
       if (since !== null)
         elapsed = Math.min(
@@ -43,10 +46,10 @@ export function useAutoRead(
     }
     function save() {
       pause();
-      if (!stopped) localStorage.setItem(key, prefix + elapsed);
+      if (!stopped && !saving) localStorage.setItem(key, prefix + elapsed);
     }
     const check = (next = false) => {
-      if (stopped) return;
+      if (stopped || saving || retry !== undefined) return;
       if (
         document.visibilityState !== "visible" ||
         !document.hasFocus() ||
@@ -64,9 +67,22 @@ export function useAutoRead(
           rect.bottom > 0 &&
           rect.bottom <= window.innerHeight + 1);
       if (atEnd && page.end === page.chapter_end && elapsed >= threshold) {
-        stopped = true;
+        saving = true;
         localStorage.removeItem(key);
-        complete.current(page);
+        void complete.current(page).then((done) => {
+          saving = false;
+          if (stopped) return;
+          if (!done) save();
+          if (done || retried) {
+            stopped = true;
+            return;
+          }
+          retried = true;
+          retry = window.setTimeout(() => {
+            retry = undefined;
+            check();
+          }, 750);
+        });
         return;
       }
       since = window.performance.now();
@@ -76,6 +92,7 @@ export function useAutoRead(
     const update = () => check();
     const leave = (next = false) => {
       if (next) check(true);
+      window.clearTimeout(retry);
       save();
       stopped = true;
     };

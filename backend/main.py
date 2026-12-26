@@ -48,7 +48,8 @@ class Find(Version):
     term: str = Field(min_length=1, max_length=24)
 
 
-class Ask(Selected):
+class Ask(Version):
+    selection: Range | None = None
     question: str = Field(min_length=1, max_length=200)
 
 
@@ -115,8 +116,15 @@ def create_app(directory=None, model=None, samples=None):
         return JSONResponse({"code": "STORAGE_UNAVAILABLE"}, 503)
 
     def model_status():
+        if llm is None:
+            state = "disabled"
+        elif llm.ready is None:
+            state = "connecting"
+        else:
+            state = "ready" if llm.ready else "unavailable"
         return {
-            "model": bool(llm and llm.ready),
+            "model": state == "ready",
+            "model_state": state,
             "external": isinstance(llm, ExternalModel),
         }
 
@@ -139,6 +147,10 @@ def create_app(directory=None, model=None, samples=None):
     async def delete(key: str):
         store.delete(key)
         return Response(status_code=204)
+
+    @api.get("/api/books/{key}/contents")
+    async def contents(key: str):
+        return {"titles": store.index(key).chapter_titles()}
 
     @api.get("/api/books/{key}/page")
     async def page(

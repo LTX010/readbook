@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from fastapi import Response
 
+from backend.external import ExternalModel
 from backend.main import Change, create_app
 from backend.storage import Store
 
@@ -32,9 +34,11 @@ def offline(monkeypatch):
     monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
 
 
-def run_reader(tmp_path, scenario):
+def run_reader(tmp_path, scenario, *, app=None):
     server = uvicorn.Server(
-        uvicorn.Config(create_app(tmp_path, samples=True), log_level="error", access_log=False)
+        uvicorn.Config(
+            app or create_app(tmp_path, samples=True), log_level="error", access_log=False
+        )
     )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -124,6 +128,7 @@ def test_card_answer_and_relation_sources(two_books):
         "switchPeople",
         "cachedResults",
         "latePreview",
+        "lateLookupAnswer",
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",
@@ -133,9 +138,58 @@ def test_assistant_delayed_responses(two_books, scenario):
     run_reader(two_books, scenario)
 
 
-@pytest.mark.parametrize("scenario", ["activeTime", "skipAhead", "longChapter"])
+@pytest.mark.parametrize("scenario", ["recovery", "requeue"])
+def test_assistant_degradation_and_recovery(tmp_path, scenario):
+    class LocalStub:
+        ready = None
+        front = 0
+        attempts = 0
+
+        async def probe(self):
+            pass
+
+        async def plan(self, data):
+            raise TimeoutError
+
+        async def extract(self, text, a, b):
+            self.attempts += 1
+            if self.attempts <= 2:
+                raise ValueError("invalid response")
+            return []
+
+        async def close(self):
+            pass
+
+    seed_story(tmp_path, read=True)
+    model = LocalStub()
+    app = create_app(tmp_path, model=model, samples=False)
+
+    # The test drives the model from the browser without external services.
+    @app.middleware("http")
+    async def change_availability(request, call_next):
+        if request.url.path == "/fixture/available":
+            model.ready = (await request.json())["ready"]
+            return Response(status_code=204)
+        return await call_next(request)
+
+    run_reader(tmp_path, scenario, app=app)
+    assert model.attempts == 3
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "activeTime",
+        "skipAhead",
+        "longChapter",
+        "restoreBeforeMark",
+        "retryAutoSave",
+        "cancelAutoSaveRetry",
+        "nextOnSaveFailure",
+    ],
+)
 def test_automatic_chapter_progress(tmp_path, scenario):
-    if scenario == "longChapter":
+    if scenario in {"longChapter", "restoreBeforeMark"}:
         store = Store(tmp_path, "v1-rules")
         try:
             text = "第一章 长路\n".ljust(4997, "海") + "终点\n第二章 到达\n归家。"
@@ -145,6 +199,48 @@ def test_automatic_chapter_progress(tmp_path, scenario):
     else:
         seed_story(tmp_path)
     run_reader(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("scenario", ["directQuestion", "questionsInLookup", "collapseAssistant"])
+def test_assistant_interactions(tmp_path, scenario):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, scenario)
+
+
+def test_contents_search_and_jump(tmp_path):
+    seed_story(tmp_path)
+    run_reader(tmp_path, "chapterDirectory")
+
+
+def test_external_mode_in_all_question_fields(tmp_path):
+    class ExternalStub(ExternalModel):
+        def __init__(self):
+            self.ready = True
+            self.questions = []
+            self.plans = []
+
+        async def plan(self, data):
+            self.plans.append(data["question"])
+            assert data["anchor"] == "" and "山顶" not in str(data)
+            if not data["observations"]:
+                return {"tool": "search"}
+            assert data["observations"][0]["ids"] == ["E1"]
+            return {"tool": "finish"}
+
+        async def choose(self, data):
+            self.questions.append(data["question"])
+            assert data["anchor"] == ""
+            assert all("山顶" not in quote for quote in data["evidence"].values())
+            return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+
+        async def close(self):
+            pass
+
+    seed_story(tmp_path, read=True)
+    model = ExternalStub()
+    run_reader(tmp_path, "externalQuestions", app=create_app(tmp_path, model=model, samples=False))
+    assert model.questions == ["谁捡起了伞？", "谁留下了信？", "谁捡起了伞？"]
+    assert model.plans == [q for q in model.questions for _ in range(2)]
 
 
 @pytest.mark.parametrize("scenario", ["immersive", "typography", "interruptedChapter"])

@@ -46,7 +46,7 @@ export async function resume() {
   assert.match(q(".bounds").textContent, /第 1 章.*第 6 段/);
   const saved = await book();
   await click("目录");
-  await click("第 2 章");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
   await wait(() => q("h1").textContent === "晴天", "Second chapter");
   assert(!q("dialog"));
   await lastProgress.response;
@@ -143,6 +143,12 @@ export async function skipAhead() {
   assert.equal(saved.cursor, saved.view_offset);
   assert.equal(saved.revision, 1);
   clock.atEnd();
+  await click("问前文");
+  const input = await wait(() => q(".question input"), "Question field");
+  input.focus();
+  clock.advance(6000);
+  assert.equal((await book()).revision, 1, "Do not interrupt direct questions");
+  input.blur();
   clock.advance(2000);
   await wait(
     () => q(".bounds").textContent.includes("第 2 章"),
@@ -213,4 +219,84 @@ export async function partialProgress() {
     "Long chapter read",
   );
   assert.equal((await book()).revision, 2);
+}
+
+export async function restoreBeforeMark() {
+  const clock = readingClock();
+  clock.advance(11000);
+  assert.equal((await book()).cursor, 0);
+  await click("目录");
+  (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
+  await wait(() => q("h1").textContent === "到达", "Jump ahead");
+  clock.atEnd();
+  // The first chapter already has enough active time. The previous chapter's
+  // end geometry must not be reused when restoring the top of the long one.
+  window.scrollTo = () => {
+    q(".prose").getBoundingClientRect = () => ({ height: 3200, bottom: 3400 });
+  };
+  await click("上一章");
+  await wait(() => q("h1").textContent === "长路", "Return to long chapter");
+  await lastProgress.response;
+  assert.equal((await book()).cursor, 0, "Still at the top of chapter 1");
+  clock.atEnd();
+  await wait(async () => (await book()).cursor === 5000, "Actual page end");
+}
+
+export const retryAutoSave = () => transientSave("stay");
+export const cancelAutoSaveRetry = () => transientSave("jump");
+export const nextOnSaveFailure = () => transientSave("next");
+
+async function transientSave(action) {
+  const clock = readingClock();
+  const send = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (url, init) => {
+    if (
+      url.endsWith("/progress") &&
+      init?.method === "PATCH" &&
+      JSON.parse(init.body).auto_chapter &&
+      ++attempts === 1
+    ) {
+      const error = Response.json(
+        { code: "STORAGE_UNAVAILABLE" },
+        { status: 503 },
+      );
+      return action === "next"
+        ? new Promise((resolve) => setTimeout(() => resolve(error), 80))
+        : Promise.resolve(error);
+    }
+    return send(url, init);
+  };
+  if (action === "next") {
+    clock.advance(2500, false);
+    await click("下一章");
+    await wait(
+      () => q("h1").textContent === "晴天",
+      "Navigate after failed save",
+    );
+    assert.match(q(".resumeRead").textContent, /第 1 章/);
+    clock.atEnd();
+    clock.advance(6000);
+    assert.equal((await book()).cursor, 0);
+    assert.equal(attempts, 1);
+    return;
+  }
+  clock.atEnd();
+  clock.advance(2500);
+  await wait(() => attempts === 1, "Transient write failure");
+  assert.equal((await book()).cursor, 0);
+  if (action === "jump") {
+    await click("目录");
+    (await wait(() => q(".toc button:nth-child(2)"), "Chapter 2")).click();
+    await wait(() => q("h1").textContent === "晴天", "Jump to chapter two");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.equal(attempts, 1);
+    assert.equal((await book()).cursor, 0);
+    return;
+  }
+  await wait(async () => (await book()).revision === 1, "Retry at chapter end");
+  clock.atEnd();
+  clock.advance(4000);
+  assert.equal(attempts, 2);
+  assert.equal((await book()).revision, 1);
 }

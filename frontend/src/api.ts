@@ -43,7 +43,7 @@ export type Answer = {
     ids: string[];
   }[];
   fallback: string | null;
-  items: (Span & { text: string; kind: string })[];
+  items: (Span & { text: string; kind: string; line: number })[];
 };
 export type Relation = Span & {
   subject: string;
@@ -53,6 +53,7 @@ export type Relation = Span & {
 export type Analysis = {
   model: boolean;
   external: boolean;
+  model_state: "disabled" | "connecting" | "ready" | "unavailable";
   done: number;
   total: number;
   failed: number;

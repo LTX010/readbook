@@ -10,7 +10,7 @@ from .bm25 import BM25Index
 MAX_BYTES = 50 * 1024 * 1024
 HEADING = re.compile(
     r"^[ \t　]*(?:第[ \t　]*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+"
-    r"[ \t　]*[章节回卷]|chapter[ \t]+\d+)[^\n]{0,80}$",
+    r"[ \t　]*[章节回卷]|chapter[ \t]+\d+)(?P<title>[^\n]{0,80})$",
     re.IGNORECASE | re.MULTILINE,
 )
 END = re.compile(r'[。！？!?…]+[”’」』）】"]*|\n')
@@ -88,6 +88,18 @@ class TextIndex:
         stop = self.starts[chapter] if chapter < len(self.starts) else len(self.text)
         return start, stop
 
+    def chapter_titles(self):
+        titles = []
+        for start in self.starts:
+            if start == 0:
+                # Import folds leading blank lines into the first chapter.
+                first = re.search(r"\S", self.text)
+                if first:
+                    start = self.text.rfind("\n", 0, first.start()) + 1
+            heading = HEADING.match(self.text, start)
+            titles.append(heading["title"].strip() if heading else "")
+        return titles
+
     def page(self, start, limit, chapter):
         if chapter is not None:
             start, _ = self.chapter_bounds(chapter)
@@ -128,6 +140,9 @@ class Prefix:
             raise Problem()
         return term
 
+    def line_at(self, offset):
+        return bisect_right(self.lines, offset)
+
     def excerpt(self, start, end, radius=42):
         if not 0 <= start < end <= len(self.text):
             raise Problem()
@@ -135,7 +150,7 @@ class Prefix:
             "start": start,
             "end": end,
             "text": self.text[start:end],
-            "line": bisect_right(self.lines, start),
+            "line": self.line_at(start),
             "left": self.text[max(0, start - radius) : start],
             "right": self.text[end : end + radius],
         }

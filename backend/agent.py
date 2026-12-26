@@ -10,19 +10,21 @@ import logging
 import httpx
 
 from .comparison import comparison, lookup_comparison
-from .evidence import needs_explanation, select_evidence
+from .evidence import needs_explanation, plot_candidates, select_evidence
 from .inference import Action, Answer
 from .planning import (
     Rejected,
     Session,
     Span,
     chain_evidence,
+    direct_tools,
     matches_transfer,
     needs_planning,
     relation_evidence,
     route,
     trace_relations,
     transferred,
+    unbound_evidence,
 )
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
@@ -37,7 +39,7 @@ class ReadingTools:
     def __init__(self, prefix: Prefix, selection, get_links, calls=None):
         self.prefix = prefix
         self.sel = selection
-        self.term = prefix.selection(selection)
+        self.term = prefix.selection(selection) if selection is not None else ""
         self.get_links = get_links
         self.calls = ["check_scope"] if calls is None else calls
 
@@ -50,6 +52,8 @@ class ReadingTools:
 
     def search(self, question, limit=8, budget=2200):
         self.calls.append("search")
+        if self.sel is None:
+            return plot_candidates(self.prefix, question, limit, budget)
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
@@ -123,6 +127,7 @@ class ReadingTools:
                 "start": a,
                 "end": b,
                 "text": self.prefix.text[a:b],
+                "line": self.prefix.line_at(a),
                 "kind": label(self.prefix.text[a:b]),
             }
             for a, b in sorted(set(spans))
@@ -142,6 +147,8 @@ class ReadingAgent:
             raise Problem()
         tools = self.tools(key, revision, selection)
         intent = route(question)
+        if selection is None and intent != "abstain":
+            tools, intent = direct_tools(tools, question, intent)
         session = Session(tools, question)
         engine = "rules"
         fallback = None
@@ -167,10 +174,14 @@ class ReadingAgent:
             session = Session(tools, question)
         if engine == "rules":
             spans = self.run_local(session, intent)
+        if spans and tools.sel is None:
+            spans = unbound_evidence(session, spans)
         if spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
-            spans = select_evidence(session, spans, model=engine == "model")
+            spans = select_evidence(
+                session, spans, model=engine == "model", direct=selection is None
+            )
         if spans and engine == "model":
             if intent == "chain":
                 spans = chain_evidence(session, spans)
@@ -207,7 +218,7 @@ class ReadingAgent:
                     break
                 session.execute(action)
         else:
-            # Selection-only adapters can still operate on a single lookup.
+            # Selection-only adapters use one bounded search.
             session.execute(Action(tool="search"), single=True)
         if not session.spans:
             return []
