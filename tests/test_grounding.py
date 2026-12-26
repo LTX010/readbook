@@ -324,6 +324,61 @@ def test_accept_explicit_location(ask, fact):
     assert ask([fact], "木盒", "木盒在哪里？") == [fact]
 
 
+@pytest.mark.parametrize("term", [None, "飞云掌"])
+@pytest.mark.parametrize(
+    "line,valid",
+    [
+        ("飞云掌不能举起三百斤石头。", False),
+        ("飞云掌不可能举起三百斤石头。", False),
+        ("飞云掌只能防御，巨力术能举起三百斤石头。", False),
+        ("巨力术能举起三百斤石头，飞云掌只能防御。", False),
+        ("飞云掌练到大成也不能举起三百斤石头。", False),
+        ("飞云掌练到大成，巨力术能举起三百斤石头。", False),
+        ("飞云掌能举起三百斤石板。", False),
+        ("听说飞云掌能举起三百斤石头。", False),
+        ("飞云掌能举起三百斤石头。", True),
+        ("飞云掌练到大成，能举起三百斤石头。", True),
+        ("“飞云掌：练至大成，可举三百斤巨石。”", True),
+    ],
+)
+def test_lifting_capacity_requires_an_affirmative_bound_predicate(ask, term, line, valid):
+    question = "飞云掌练到大成能举起多重的石头？"
+    for picks in (None, [0]):
+        assert ask([line], term, question, picks) == ([line] if valid else [])
+
+
+def test_capacity_distinguishes_a_name_from_a_negation_or_a_different_selection(ask):
+    facts = ["不动掌能举起三百斤石头。"]
+    for picks in (None, [0]):
+        assert ask(facts, "不动掌", "不动掌能举起多重的石头？", picks) == facts
+        assert not ask(facts, "不动掌", "飞云掌练到大成能举起多重的石头？", picks)
+
+
+@pytest.mark.parametrize("term", [None, "木盒"])
+@pytest.mark.parametrize(
+    "line,valid",
+    [
+        ("木盒在三年前就已经被毁了。", False),
+        ("木盒在午后失踪了。", False),
+        ("木盒在昨天下午被人带走了。", False),
+        ("木盒在2020年被烧毁。", False),
+        ("木盒在下雨时失踪。", False),
+        ("木盒在书房。", True),
+        ("木盒放在三楼的柜子里。", True),
+        ("木盒被放进抽屉。", True),
+    ],
+)
+def test_temporal_context_is_not_a_storage_location(ask, term, line, valid):
+    for picks in (None, [0]):
+        assert ask([line], term, "木盒放在哪里？", picks) == ([line] if valid else [])
+
+
+def test_temporal_context_cannot_complete_a_second_property(ask):
+    lines = ["木盒是蓝色的。", "它在三年前就被毁了。"]
+    for picks in (None, [0, 1]):
+        assert not ask(lines, "木盒", "木盒是什么颜色，放在哪里？", picks)
+
+
 @pytest.mark.parametrize(
     "question,fact,wrong",
     [
