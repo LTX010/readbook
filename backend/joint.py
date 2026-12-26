@@ -6,8 +6,14 @@ from .rules import DENY, label
 from .text import HEADING
 
 NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
-AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块|万|亿|两|钱|金|银|币)")
+AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块钱?|万|亿|两(?:银子)?|钱|[金银]币?|币)")
+PRICE_LINE = re.compile(rf"[“「]{AMOUNT.pattern}[。！!…]*[”」]")
 BID = re.compile("开价|报价|出价|喊价|叫价|竞价")
+MEASUREMENT = re.compile("测出|测得|测量|测验|测试")
+MINIMUM = re.compile(
+    r"(?:至少|最低|起码)(?:还|也)?(?:需要|必须|要|得|应)?(?:达到|拿到|考到|考|为|是)?"
+    r"(?:几|多少)(分钟|小时|公里|公斤|\w)"
+)
 
 
 def nearby(text, first, second):
@@ -24,10 +30,46 @@ def reading_pattern(unit):
     return rf"{NUM}{suffix}"
 
 
+def requirement_pattern(unit):
+    value = reading_pattern(unit)
+    return re.compile(
+        rf"(?:至少|起码|最低(?:要求|标准)?|不低于|不得低于|必须)"
+        rf"(?:需要|要|得|是|为)?(?:达到|拿到|考到|考)?{value}"
+        rf"|(?:达不到|低于|不足|不到){value}[，,]?(?:那么|就|便|则|将|会|不能|只能)"
+        rf"|{value}(?:才(?:能|可|行)|方可)"
+    )
+
+
+def minimum_check(term, question):
+    """A test may be the setting for a requirement, without any actual reading."""
+    minimum = MINIMUM.search(question)
+    if not minimum or not MEASUREMENT.search(question):
+        return None
+    requirement = requirement_pattern(minimum[1])
+    speaker = None
+    if re.search(re.escape(term) + r"[^，。？！]{0,20}说", question):
+        speaker = re.compile(re.escape(term) + r"[\w·]{0,10}(?:说|道|宣布|表示|强调|提醒)")
+
+    def supported(sentence):
+        if label(sentence) in {"GUESS", "REPORTED"} or re.search("[？?]", sentence):
+            return False
+        if speaker and not speaker.search(sentence):
+            return False
+        match = requirement.search(sentence)
+        if not match:
+            return False
+        lead = re.split("[，,：:]", sentence[: match.start()])[-1]
+        return not re.search("并非|不是|不必|无需|不用|未要求|不要求|不需要", lead)
+
+    return supported
+
+
 def measurement_result(question, unit, reply):
     """Match a result label, excluding a new person's name or an unrelated unit."""
     found = re.match(rf"[“「]?([\w·]{{1,12}})[:：]\s*{reading_pattern(unit)}", reply)
     if not found or DENY.search(reply) or re.search("未测|据说|可能|预计", reply):
+        return False
+    if requirement_pattern(unit).search(reply):
         return False
     return found[1] in question or found[1] in {
         "结果",
@@ -42,41 +84,94 @@ def measurement_result(question, unit, reply):
     }
 
 
+def is_bid_question(question):
+    return bool(BID.search(question) and re.search("多少|几[元万两]|什么价", question))
+
+
+def bid_patterns(term, question):
+    """Bind names to the verb. A spectator's name in the paragraph isn't attribution."""
+    verb = rf"(?:{BID.pattern})"
+    who = re.search(
+        rf"(?:^|[，,])([\w·]{{2,6}}?)(?:头一回|第一次|首次)?"
+        rf"(?:(?:为|给|对)([\w·]{{2,16}}?))?{verb}",
+        question,
+    )
+    person = re.escape(who[1]) if who else r"[\w·]{2,6}"
+    lot = who[2] if who else None
+    if not lot:
+        scene = re.search(r"(?:竞拍|拍卖)([\w·]{2,16}?)时", question)
+        lot = scene[1] if scene else None
+    if not lot and (not who or who[1] != term):
+        lot = term
+
+    subject = person
+    attribution = (
+        rf"{verb}(?:之人|的人|的|人)[，,]?(?:自然|原来|果然)?(?:正|便|就|乃)?是"
+        rf"{person}(?=[，,。！；”」]|$)"
+    )
+    if lot:
+        item = rf"[这那]?[把件幅张枚本块]?[“「]?{re.escape(lot)}[”」]?"
+        subject = rf"(?:{person}(?:为|给|对){item}|(?:竞拍|拍卖){item}时[，,]{person})"
+        attribution = (
+            rf"(?:为|给|对){item}{attribution}"
+            rf"|(?:^|[，,。；：:]){attribution}[，,]对于?{item}(?=[，,。！；]|$)"
+        )
+    direct = rf"{subject}(?:首次|第一次)?{verb}(?:是|为|了|到)?\s*{AMOUNT.pattern}"
+    return re.compile(rf"{direct}(?=[，,。！；”」]|$)"), re.compile(attribution)
+
+
+def preceding_price(quotes, text, anchor):
+    """Two consecutive price lines make the attribution ambiguous."""
+    prices = [
+        span
+        for span, reply in quotes.items()
+        if PRICE_LINE.fullmatch(reply) and nearby(text, span, anchor)
+    ]
+    if len(prices) != 1:
+        return None
+    price = prices[0]
+    gap = text[price[1] : anchor[0]]
+    if BID.search(gap) or AMOUNT.search(gap) or re.search("“|「|换了|换成|下一件|轮到|起拍价", gap):
+        return None
+    return price
+
+
+def bid_answer(term, question, quotes, text):
+    """A price and its speaker may be separated by a short audience reaction."""
+    if not is_bid_question(question):
+        return None
+    direct, speaker = bid_patterns(term, question)
+    candidates = []
+    for anchor, statement in quotes.items():
+        if term not in statement or label(statement) in {"GUESS", "REPORTED"}:
+            continue
+        if re.search("不属实|并非事实|说法有误|误传|弄错了|否认", statement):
+            continue
+        amount = direct.search(statement)
+        binding = amount or speaker.search(statement)
+        if not binding:
+            continue
+        # An aside about the bidder's remaining money can contain a negation.
+        claim = statement[: binding.end()]
+        if DENY.search(claim) or re.search(rf"未(?:{BID.pattern})|起拍价|假如|假设", claim):
+            continue
+        if amount:
+            candidates.append((anchor,))
+        elif price := preceding_price(quotes, text, anchor):
+            candidates.append((price, anchor))
+    return list(candidates[0]) if len(candidates) == 1 else []
+
+
 def adjacent_answer(term, question, quotes, text):
     """A reply may omit the referent. Never add a span omitted by the model."""
-    bid = BID.search(question) and re.search("多少|几[元万两]|什么价", question)
     name = re.search("真名|本名|全名", question)
-    measurement = re.search(r"测出|测得|测量|测验|测试", question)
+    measurement = MEASUREMENT.search(question) and not MINIMUM.search(question)
     unit = re.search(r"(?:几|多少)(分钟|\w)", question) if measurement else None
-    if not (bid or name or unit):
+    if not (name or unit):
         return None
     candidates = []
     for anchor, statement in quotes.items():
         if term not in statement:
-            continue
-        if bid:
-            if (
-                not BID.search(statement)
-                or label(statement) in {"GUESS", "REPORTED"}
-                or DENY.search(statement)
-                or re.search(rf"未(?:{BID.pattern})|起拍价|假如", statement)
-            ):
-                continue
-            # If the question names the bidder, verify them in the attribution.
-            who = re.search(
-                r"(?:^|[，,])([\w·]{2,4}?)(?:头一回|第一次|首次)?(?:开价|出价|报价|喊价)", question
-            )
-            if who and who[1] not in statement:
-                continue
-            direct = re.search(rf"(?:{BID.pattern})(?:是|为|了|到)?\s*{AMOUNT.pattern}", statement)
-            if direct:
-                candidates.append((anchor,))
-            elif re.search("之人|的人|的是|喊道|说道|报出", statement):
-                for span, reply in quotes.items():
-                    if nearby(text, span, anchor) and re.fullmatch(
-                        rf"[“「]{AMOUNT.pattern}[\w]{{0,3}}[。！!…]*[”」]", reply
-                    ):
-                        candidates.append((span, anchor))
             continue
         if unit:
             # A spectator or an absent participant cannot own the next reading.
@@ -87,9 +182,11 @@ def adjacent_answer(term, question, quotes, text):
                 or not re.search("测|检验|触|按下", statement)
             ):
                 continue
+            # Mask requirements for matching only. Keep the original quotation intact.
+            observed = requirement_pattern(unit[1]).sub("，", statement)
             if re.search(
                 rf"(?:测[得出]|测试|测验|成绩|得分|读数|得)[了是为：:\s]*{reading_pattern(unit[1])}",
-                statement,
+                observed,
             ):
                 candidates.append((anchor,))
                 continue
@@ -117,7 +214,7 @@ def adjacent_answer(term, question, quotes, text):
     if candidates:
         return list(candidates[0]) if len(candidates) == 1 else []
     # A mention of the test alone cannot answer a request for a numeric reading.
-    return [] if bid or unit else None
+    return [] if unit else None
 
 
 def reported_event(term, question, quotes, text):
@@ -186,7 +283,7 @@ def action_cost(term, question, quotes, text):
 
 def linked_answer(term, question, quotes, text):
     """None defers to ordinary evidence checks. [] means a required link is missing."""
-    for resolver in (action_cost, reported_event, adjacent_answer):
+    for resolver in (action_cost, reported_event, bid_answer, adjacent_answer):
         result = resolver(term, question, quotes, text)
         if result is not None:
             return result

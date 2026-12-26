@@ -170,6 +170,146 @@ def test_direct_measurement_is_still_evidence(story):
     assert run(None)["status"] == "RAW_ONLY"
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "魏松说：“如果下周达不到六段，那么就要离队。”",
+        "“需要达到六段才能留队。”魏松说。",
+        "魏松说测试最低要求是六段。",
+    ],
+)
+def test_minimum_and_observed_reading_are_different_facts(story, rule):
+    result = "魏松测试得了四段。"
+    text = result + "\n" + rule
+    question = "魏松在测试时说至少要达到几段才能留队？"
+    _, before = story(text, "魏松", question, cursor=len(result))
+    assert before(None)["status"] == "INSUFFICIENT"
+    _, minimum = story(text, "魏松", question)
+    assert [item["text"] for item in minimum(None)["items"]] == [rule]
+    _, actual = story(text, "魏松", "魏松测试得了几段？")
+    assert [item["text"] for item in actual(None)["items"]] == [result]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "魏松完成测试。\n成绩：九分。",
+        "魏松至少等了三天，测试得了九分。",
+        "魏松说测试至少要九分钟。",
+        "魏松说测试并不是至少要九分。",
+        "魏松听说测试至少要九分。",
+        "魏松说这次测试不到九分。",
+        "魏松在场，沈遥说测试至少要九分。",
+        "魏松说自己测试至少得了九分。",
+    ],
+)
+def test_minimum_requires_a_supported_threshold(story, text):
+    _, run = story(text, "魏松", "魏松说测试至少要几分才能留队？")
+    assert run(None)["status"] == "INSUFFICIENT"
+
+    async def choose(data):
+        return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+
+    result = run(SimpleNamespace(ready=True, choose=choose))
+    assert result["engine"] == "model" and not result["items"]
+
+
+@pytest.mark.parametrize("rule", ["魏松测试至少得九分。", "魏松测试九分才能过关。"])
+def test_minimum_is_not_an_observed_score(story, rule):
+    _, run = story(rule, "魏松", "魏松测试得了几分？")
+    assert run(None)["status"] == "INSUFFICIENT"
+
+
+BID_QUESTION = "竞拍古琴时，黎东头一回出价多少？"
+PRICE = "“八十两。”"
+BIDDER = "喊价之人，正是黎东，对于这把古琴，他没有多少预算。"
+
+
+@pytest.mark.parametrize(
+    "term,question",
+    [
+        ("古琴", BID_QUESTION),
+        ("黎东", BID_QUESTION),
+        ("古琴", "黎东为古琴出价多少？"),
+    ],
+)
+def test_direct_amount_binds_actor_and_lot(story, term, question):
+    bid = "黎东为古琴出价八十两，余钱不多。"
+    _, run = story("黎东为玉佩出价十两。\n" + bid, term, question)
+    assert [item["text"] for item in run(None)["items"]] == [bid]
+
+
+@pytest.mark.parametrize("take", ["both", "price", "bidder"])
+def test_bidder_explanation_is_not_a_denial_or_a_second_bid(story, take):
+    text = PRICE + "\n人群一阵骚动。\n" + BIDDER
+    _, run = story(text, "古琴", BID_QUESTION)
+    assert [item["text"] for item in run(None)["items"]] == [PRICE, BIDDER]
+
+    async def choose(data):
+        ids = data["joint_candidates"]["G1"]
+        assert [data["evidence"][i] for i in ids] == [PRICE, BIDDER]
+        keep = {"both": ids, "price": ids[:1], "bidder": ids[1:]}[take]
+        return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in keep]}
+
+    answer = run(SimpleNamespace(ready=True, choose=choose))
+    assert answer["engine"] == "model" and answer["fallback"] is None
+    assert [i["text"] for i in answer["items"]] == ([PRICE, BIDDER] if take == "both" else [])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "为古琴出价的人是沈遥，黎东在一旁观看。",
+        "黎东说，为古琴喊价的人是沈遥。",
+        "为古琴出价的人不是黎东，他没有那么多钱。",
+        "有人猜测为古琴出价的人是黎东。",
+        "为玉佩出价的人是黎东，他还看中了古琴。",
+        "为玉佩出价的人是黎东，对于这把古琴，他没有兴趣。",
+        "为古琴出价的人是黎东，这个说法并不属实。",
+        "黎东看着沈遥为古琴出价三十两。",
+        "黎东听说古琴起拍价八十两，决定出价。",
+        "换了一件拍品。\n为古琴出价的人是黎东。",
+        "另一个人又喊价了。\n为古琴出价的人是黎东。",
+        "“九十两。”\n为古琴出价的人是黎东。",
+        "第三章 重逢\n为古琴出价的人是黎东。",
+    ],
+)
+def test_bid_requires_one_matching_bidder_item_and_amount(story, line):
+    session, run = story(PRICE + "\n" + line, "古琴", BID_QUESTION)
+    session.execute(Action(tool="search"))
+    assert not session.payload()["joint_candidates"]
+    assert run(None)["status"] == "INSUFFICIENT"
+
+
+def test_bid_needs_an_already_read_amount_and_attribution(story):
+    text = "古琴开始竞拍。\n" + PRICE + "\n" + BIDDER
+    session, run = story(text, "古琴", BID_QUESTION, cursor=text.index(BIDDER))
+    session.execute(Action(tool="search"))
+    assert not session.payload()["joint_candidates"]
+    assert BIDDER not in str(session.payload())
+    assert run(None)["status"] == "INSUFFICIENT"
+
+
+def test_model_cannot_resolve_competing_prices_by_omitting_one(story):
+    text = PRICE + "\n“九十两。”\n为古琴出价的人是黎东。"
+    _, run = story(text, "古琴", BID_QUESTION)
+
+    async def choose(data):
+        assert not data.get("joint_candidates") and PRICE in data["evidence"].values()
+        ids = [eid for eid, quote in data["evidence"].items() if quote != PRICE]
+        assert len(ids) == 2
+        return {"status": "EVIDENCE", "items": [{"id": eid, "kind": "QUOTE"} for eid in ids]}
+
+    result = run(SimpleNamespace(ready=True, choose=choose))
+    assert result["engine"] == "model" and not result["items"]
+
+
+def test_in_sentence_price_after_auction_setting(story):
+    line = "拍卖古琴时，黎东出价八十两。"
+    _, run = story(line, "古琴", BID_QUESTION)
+    assert [item["text"] for item in run(None)["items"]] == [line]
+
+
 def test_plain_search_preserves_followup_budget(story):
     text = "\n".join(f"秋水在第{i}天收到了来信。" for i in range(15))
     session, _ = story(text, "秋水", "秋水收到了什么？")
