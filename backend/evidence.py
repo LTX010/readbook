@@ -3,9 +3,10 @@
 import re
 
 from .comparison import compare_times, comparison
-from .grounding import bundle, explicit_relation
+from .grounding import WHEN, bundle, explicit_relation
 from .joins import joined_evidence
 from .joint import linked_answer
+from .references import certain
 from .rules import VERBS, label
 from .text import HEADING
 
@@ -26,7 +27,7 @@ CAUSE = re.compile(
 KINSHIP = re.compile("兄弟|姐妹|父子|母子|父女|母女|夫妻|亲属|亲戚|师徒|同学|同事|朋友")
 LOCATION = re.compile("在哪|在哪里|在哪儿|在何处|放哪|藏哪|位于何|存放地|下落")
 PLACE = re.compile(
-    r"(?:(?<![现正存])在|放入|置于|位于|藏进|藏入|存入|搁到|放进|放到|送到)[^，。！？\s]"
+    rf"(?:(?<![现正存])在(?!{WHEN})|放入|置于|位于|藏进|藏入|存入|搁到|放进|放到|送到)[^，。！？\s]"
 )
 IDENTITY = re.compile(r"(?:是(?:谁|何人|什么人|什么身份)|何许人也|身份是什么)[呢啊？?]*$")
 FILLERS = re.compile("一共|总共|是不是|是否|什么|哪个|哪里|多少|怎么|到底|究竟|曾经|为什么")
@@ -326,18 +327,41 @@ def attributed_fact(question, sentence):
     )
 
 
+def capacity_check(term, question):
+    """A weight is evidence only for the named subject's affirmative capability."""
+    request = re.search(r"(?:能|可)(\w)(?:动|起|得动)?多重的(\w{1,8}?)(?:呢|吗)?[？?]?$", question)
+    if not request:
+        return None
+    verb, obj = request.groups()
+    prefix = question[: request.start()].strip("，, ：:")
+    subject = re.split(r"(?:修炼|练|修|炼|学|达)(?:至|到|成)", prefix, maxsplit=1)[0]
+    bound = term and (term in prefix or subject in {"", "它", "他", "她", "这招", "这一招"})
+    noun = obj.removesuffix("头") or obj
+    # A training condition can separate the subject and predicate. After a
+    # comma require the modal itself, never another actor followed by 能.
+    pattern = re.compile(
+        rf"(?:^|[“「，,：:]){re.escape(term)}[：:]?"
+        r"(?P<condition>(?:(?:修炼|修习|练|炼|学|修|达)(?:至|到|成)?\w{0,8}?)?)[，,]?"
+        rf"(?:就|便|也|即)?(?:可|能){verb}[动起]?{NUMBER}(?:斤|公斤|千克|吨)"
+        rf"\w{{0,2}}{noun}头?(?!\w)"
+    )
+
+    def matches(sentence):
+        claim = pattern.search(sentence)
+        return bool(
+            bound
+            and claim
+            and certain(sentence)
+            and not re.search("没|不|未|无法", claim["condition"])
+        )
+
+    return matches
+
+
 def specific_answer(term, question, sentence):
     """Strong predicate matches can survive low lexical overlap in direct questions."""
     if not term or term not in sentence or re.search("未能|不详|未知|不曾|从未", sentence):
         return False
-    weight = re.search(r"(?:能|可)(\w)(?:动|起|得动)?多重的(\w)", question)
-    if weight and label(sentence) == "QUOTE":
-        return bool(
-            re.search(
-                rf"(?:可|能){weight[1]}[动起]?{NUMBER}(?:斤|公斤|千克|吨)[\w]{{0,2}}{weight[2]}",
-                sentence,
-            )
-        )
     # The speaker, other party and predicate must all be present. This does
     # not relax the rule for an arbitrary number or for a mere co-mention.
     speaker = re.escape(term)
@@ -434,6 +458,10 @@ def select_evidence(session, spans, *, model=False, direct=False):
     if linked_answer_spans is not None:
         return linked_answer_spans
     checks, creator = support(term, question)
+    capacity = capacity_check(term, question)
+    if capacity:
+        # Apply even with a manual selection or high lexical overlap.
+        checks.append(capacity)
     if direct and term:
         # A name or alias alone cannot settle whether two people are the same.
         other = re.search(
@@ -483,6 +511,7 @@ def select_evidence(session, spans, *, model=False, direct=False):
                 and term
                 and len(words) >= 10
                 and score * 3 < len(words)
+                and not capacity
                 and not specific_answer(term, question, sentence)
             ):
                 continue
