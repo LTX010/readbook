@@ -17,12 +17,14 @@ from .planning import (
     Session,
     Span,
     chain_evidence,
+    direct_tools,
     matches_transfer,
     needs_planning,
     relation_evidence,
     route,
     trace_relations,
     transferred,
+    unbound_evidence,
 )
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
@@ -146,8 +148,7 @@ class ReadingAgent:
         tools = self.tools(key, revision, selection)
         intent = route(question)
         if selection is None and intent != "abstain":
-            # Position and relation tools require an explicit reference in the text.
-            intent = "search"
+            tools, intent = direct_tools(tools, question, intent)
         session = Session(tools, question)
         engine = "rules"
         fallback = None
@@ -173,12 +174,14 @@ class ReadingAgent:
             session = Session(tools, question)
         if engine == "rules":
             spans = self.run_local(session, intent)
-        if selection is None:
-            spans = spans[:3]
-        elif spans and (
+        if spans and tools.sel is None:
+            spans = unbound_evidence(session, spans)
+        if spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
-            spans = select_evidence(session, spans, model=engine == "model")
+            spans = select_evidence(
+                session, spans, model=engine == "model", direct=selection is None
+            )
         if spans and engine == "model":
             if intent == "chain":
                 spans = chain_evidence(session, spans)
@@ -201,7 +204,7 @@ class ReadingAgent:
     async def run_model(self, session):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
-        if session.tools.sel is not None and hasattr(self.model, "plan"):
+        if hasattr(self.model, "plan"):
             while session.remaining:
                 calls.append("plan")
                 raw = await self.model.plan(session.payload())
@@ -215,7 +218,7 @@ class ReadingAgent:
                     break
                 session.execute(action)
         else:
-            # Direct questions and selection-only adapters use one bounded search.
+            # Selection-only adapters use one bounded search.
             session.execute(Action(tool="search"), single=True)
         if not session.spans:
             return []

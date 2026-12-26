@@ -4,11 +4,11 @@ import re
 from dataclasses import dataclass
 
 from .comparison import comparison
-from .evidence import needs_explanation
+from .evidence import ACTION, needs_explanation, statements
 from .inference import Action
 from .joins import normalize_item, secondary_clue, supports_action, transfer_item
 from .joint import evidence_groups, prioritize_group
-from .rules import ASK_SPEECH, FUTURE, SPEECH_MARKERS, VERBS, literal_links
+from .rules import ASK_SPEECH, DENY, FUTURE, SPEECH_MARKERS, VERBS, label, literal_links
 
 MAX_STEPS = 4
 MAX_QUOTES = 8
@@ -270,6 +270,95 @@ class Span:
     end: int
 
 
+def question_subject(question):
+    """Use an explicit reference in the question, never a name guessed by the model."""
+    question = re.sub(r"^(?:请问|还记得|前面|前文|之前|当时)[，, ]*", "", question.strip())
+    # A reported opinion may be about someone else. Keep its full set of
+    # clues instead of using the speaker as the subject of an embedded event.
+    if re.match(
+        r"(?:按|据|根据)[\w·]{2,12}的说法|[\w·]{2,12}?(?:说的|推测|猜测|怀疑)\w",
+        question,
+    ):
+        return None
+    # A source, a recipient or a named object can also anchor the first lookup.
+    for pattern in (
+        r"^(?:据|按|根据)([\w·]{2,12}?)(?:所知|自述|的(?:介绍|解释)|说[，,])",
+        rf"^谁(?:{VERBS['HELP']}|和|与|跟)了?([\w·]{{2,12}}?)(?:同行|一起|呢)?[？?]?$",
+        r"^(?:施展|使用|施放|发动|启动)([\w·]{2,12}?)(?:的人|时|要|会)",
+        r"^(?:竞拍|拍卖)([\w·]{2,16}?)时[，,]",
+    ):
+        if match := re.search(pattern, question):
+            return match[1]
+    if question.startswith(("谁", "哪位", "什么", "那封", "这封", "这几", "那几")):
+        return None
+    match = re.match(
+        rf"([\w·]{{1,24}}?)(?=把|将|被|{VERBS['HELP']}|和|与|跟|的|是|在|对|从|关于|"
+        r"首次|第一次|最早|上次|上一次|最近|测出|测得|测试|测验|自称|说|表示|"
+        r"认为|宣布|怎么|怎样|有什么|有哪些|位于)",
+        question,
+    )
+    if not match or match[1] in {"他", "她", "它", "我", "对方", "这个人", "那个人", "关于"}:
+        return None
+    return match[1]
+
+
+def direct_tools(tools, question, intent):
+    """Bind a literal question subject inside the same authorized snapshot."""
+    # An unsupported second question cannot be answered by one relation edge.
+    if intent == "relations" and re.search(
+        r"(?:谁|哪位).*?[，,？?].*?(?:什么|谁|哪|几|多久|何时)", question
+    ):
+        return tools, "abstain"
+    subject = question_subject(question)
+    if subject:
+        start = tools.prefix.text.rfind(subject)
+        if start >= 0:
+            return tools.focus(Span(start, start + len(subject))), intent
+    if not tools.prefix.text or intent in {"first", "previous", "chain"}:
+        return tools, "abstain"
+    # Without a named endpoint only a search can start the plan.
+    return tools, "search"
+
+
+def unbound_evidence(session, spans):
+    """Object-led questions lack a named actor. Check the original search and roles."""
+    roots = {
+        session.spans[eid]
+        for step in session.observations
+        if not step["source"] and step["tool"] == "search"
+        for eid in step["ids"]
+    }
+    spans = [span for span in spans if span in roots]
+    question = session.question
+    text = session.tools.prefix.text
+    verb = re.search(VERBS["GIVE"], question)
+    if not verb:
+        action = ACTION.search(question)
+        if not action:
+            return spans
+        return [
+            span
+            for span in spans
+            if any(
+                action[0] in line and not DENY.search(line) and label(line) == "QUOTE"
+                for line in statements(text[slice(*span)])
+            )
+        ]
+    before = question[: verb.start()].removesuffix("当时")
+    after = question[verb.end() :].removeprefix("了").strip("？?呢啊")
+    # “纸舟交给谁” omits 把. “谁把纸舟交给林安” names the recipient.
+    if not transferred(question) and before not in {"", "谁"}:
+        question = "把" + before + question[verb.start() :]
+    valid = {
+        (a, b)
+        for sub, pred, obj, a, b in literal_links(text, spans)
+        if pred == "GIVE"
+        and after in {"", "谁", "哪位", obj}
+        and matches_transfer(question, text[a:b], sub, obj)
+    }
+    return [span for span in spans if span in valid]
+
+
 class Session:
     def __init__(self, tools, question):
         self.tools = tools
@@ -357,6 +446,8 @@ class Session:
             raise Rejected("budget")
         target = self.resolve(action)
         name = action.tool
+        if target.sel is None and name != "search":
+            raise Rejected("invalid_action")
         key = (name, target.term, target.sel.start if name == "previous" else None)
         if key in self.seen:
             raise Rejected("duplicate")
