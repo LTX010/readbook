@@ -59,7 +59,7 @@ const operations: Record<string, string> = {
   fallback: "转为本地检索",
 };
 
-function ToolTrace({ answer }: { answer: Answer }) {
+function ToolTrace({ answer, direct }: { answer: Answer; direct: boolean }) {
   const steps = answer.steps ?? [];
   const mode = answer.engine === "rules" ? "本地规则检索" : "模型检索";
   return (
@@ -73,7 +73,11 @@ function ToolTrace({ answer }: { answer: Answer }) {
             const origin = steps.findIndex((s) => s.ids.includes(step.source));
             return (
               <li key={index}>
-                {origin >= 0 ? `沿第 ${origin + 1} 步线索` : "从选区"}
+                {origin >= 0
+                  ? `沿第 ${origin + 1} 步线索`
+                  : direct
+                    ? "从问题"
+                    : "从选区"}
                 {operations[step.tool]} · {step.ids.length} 条原文
               </li>
             );
@@ -107,7 +111,7 @@ export function Assistant({
   const [relations, setRelations] = useState<Relation[]>([]);
   const [answer, setAnswer] = useState<Answer>();
   const status = useAnalysis(key, revision, fail);
-  const { analysis } = status;
+  const canAsk = !!status.analysis && !status.offline && !!book.cursor;
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const request = useRef(0);
@@ -115,6 +119,7 @@ export function Assistant({
   useEffect(
     () => () => {
       search.current++;
+      request.current++;
     },
     [],
   );
@@ -134,7 +139,7 @@ export function Assistant({
     setRelations([]);
     setInput("");
     setQuery("");
-    setTab(0);
+    if (anchor) setTab(0);
     setMissing(false);
     setLoading(false);
     if (!selected) return;
@@ -191,7 +196,7 @@ export function Assistant({
   }
 
   async function ask(question: string) {
-    if (!analysis || !question.trim() || busy) return;
+    if (!canAsk || !question.trim() || busy) return;
     const id = request.current;
     setBusy(true);
     setQuery(question);
@@ -276,40 +281,6 @@ export function Assistant({
         )}
         {book.cursor > 0 && <button onClick={() => rollback(0)}>重置</button>}
       </div>
-      <form className="find" onSubmit={find}>
-        <Search size={18} />
-        <input
-          value={input}
-          placeholder="在已读原文中查找…"
-          aria-label="查找已读原文"
-          maxLength={24}
-          onChange={(e) => {
-            setInput(e.target.value);
-            setMissing(false);
-          }}
-        />
-        {input && (
-          <button
-            aria-label="清空查找"
-            type="button"
-            onClick={() => {
-              setInput("");
-              setMissing(false);
-              setAnchor(null);
-            }}
-          >
-            <X size={16} />
-          </button>
-        )}
-        <button className="findGo" disabled={!input.trim()}>
-          查找
-        </button>
-      </form>
-      {missing && (
-        <div className="notice">
-          {book.cursor ? "已读部分未找到这个写法。" : "读到章末后会自动记录。"}
-        </div>
-      )}
       <div className="tabs">
         {[BookOpen, MessageCircleQuestion, Network].map((Icon, i) => (
           <button key={i} aria-pressed={tab === i} onClick={() => setTab(i)}>
@@ -318,8 +289,152 @@ export function Assistant({
           </button>
         ))}
       </div>
+      {status.analysis?.external && (
+        <p className="notice">
+          已启用外部模型。提问时，问题、选中的词和相关已读片段可能发送给模型服务商。
+        </p>
+      )}
+      {tab === 1 ? (
+        <>
+          {selected && matches && (
+            <div className="questionContext">
+              <h3 className="term">{matches.term}</h3>
+              <button
+                onClick={() => setAnchor(null)}
+                aria-label="取消选区，直接提问"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          <form
+            className="question"
+            onSubmit={(e) => {
+              e.preventDefault();
+              e.currentTarget.querySelector("input")?.focus();
+              ask(query);
+            }}
+          >
+            <input
+              aria-label="问前文"
+              value={query}
+              maxLength={200}
+              placeholder={
+                selected ? "围绕选中文字提问…" : "直接提问，想回忆哪段情节？"
+              }
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setAnswer(undefined);
+              }}
+              disabled={!book.cursor}
+              readOnly={busy}
+            />
+            <button
+              className="icon"
+              aria-label="提交问题"
+              disabled={!canAsk || !query.trim() || busy}
+            >
+              {busy ? <LoaderCircle size={18} /> : <ArrowUp size={18} />}
+            </button>
+          </form>
+        </>
+      ) : (
+        <>
+          <form className="find" onSubmit={find}>
+            <Search size={18} />
+            <input
+              value={input}
+              placeholder="在已读原文中查找…"
+              aria-label="查找已读原文"
+              maxLength={24}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setMissing(false);
+              }}
+            />
+            {input && (
+              <button
+                aria-label="清空查找"
+                type="button"
+                onClick={() => {
+                  setInput("");
+                  setMissing(false);
+                  setAnchor(null);
+                }}
+              >
+                <X size={16} />
+              </button>
+            )}
+            <button className="findGo" disabled={!input.trim()}>
+              查找
+            </button>
+          </form>
+          {missing && (
+            <div className="notice">
+              {book.cursor
+                ? "已读部分未找到这个写法。"
+                : "读到章末后会自动记录。"}
+            </div>
+          )}
+        </>
+      )}
       <div className="results" aria-live="polite">
-        {!matches ? (
+        {tab === 1 ? (
+          <>
+            {!selected && !answer && !busy && (
+              <div className="onboard">
+                <BookDrawing />
+                <h3>{book.cursor ? "想回忆哪段情节？" : "暂无已读内容"}</h3>
+                <p>
+                  {book.cursor
+                    ? "写下还记得的人物、地点或物件，例如“那封信交给了谁？”"
+                    : "读完第一章后，就可以直接提问。"}
+                </p>
+              </div>
+            )}
+            {answer && (
+              <>
+                {answer.fallback && (
+                  <p className="notice fallback" role="status">
+                    {answer.fallback === "timeout"
+                      ? "模型响应超时"
+                      : answer.fallback === "unavailable"
+                        ? "模型暂不可用"
+                        : "模型结果未通过校验"}
+                    ，本次已改用本地规则检索。
+                  </p>
+                )}
+                <ToolTrace answer={answer} direct={!selected} />
+                {answer.items.length === 0 && (
+                  <p className="notice">在已读内容中未找到足够依据。</p>
+                )}
+                {answer.items.map((q) => (
+                  <button
+                    className="excerpt"
+                    onClick={() => preview(q)}
+                    key={`${q.start}-${q.end}`}
+                  >
+                    <span className="meta">
+                      <QuoteIcon size={13} />
+                      {labels[q.kind]}
+                      <ChevronRight size={14} />
+                    </span>
+                    {q.text}
+                  </button>
+                ))}
+              </>
+            )}
+            {selected && (
+              <div className="suggest">
+                {suggestions.map((q) => (
+                  <button key={q} disabled={!canAsk || busy} onClick={() => ask(q)}>
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : !matches ? (
           <div className="onboard">
             <BookDrawing />
             {loading ? (
@@ -335,17 +450,11 @@ export function Assistant({
               </>
             ) : (
               <>
-                <h3>
-                  {["划选文字，回看前情", "围绕原文提问", "查看人物关系"][tab]}
-                </h3>
+                <h3>{tab === 0 ? "划选文字，回看前情" : "查看人物关系"}</h3>
                 <p>
-                  {
-                    [
-                      "选中正文中的人名或线索，查看它在已读部分的首次与最近提及。",
-                      "选好人名或物品后，询问上次出现的位置或相关事件。",
-                      "选中一个人名，查看原文明确提到的交付、同行、帮助和自称。",
-                    ][tab]
-                  }
+                  {tab === 0
+                    ? "选中正文中的人名或线索，查看首次与最近提及。也可以点“问前文”直接提问。"
+                    : "选中一个人名，查看原文明确提到的交付、同行、帮助和自称。"}
                 </p>
                 {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
               </>
@@ -379,84 +488,6 @@ export function Assistant({
                     加载更早的原文
                   </button>
                 )}
-              </>
-            )}
-            {tab === 1 && (
-              <>
-                {analysis?.external && (
-                  <p className="notice">
-                    已启用外部模型。提问时，问题、选中的词和相关已读片段可能发送给模型服务商。
-                  </p>
-                )}
-                <form
-                  className="question"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    ask(query);
-                  }}
-                >
-                  <input
-                    aria-label="问前文"
-                    value={query}
-                    maxLength={200}
-                    placeholder="想回忆哪段情节？"
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      setAnswer(undefined);
-                    }}
-                    disabled={busy}
-                  />
-                  <button
-                    className="icon"
-                    aria-label="提交问题"
-                    disabled={!analysis || !query.trim() || busy}
-                  >
-                    {busy ? <LoaderCircle size={18} /> : <ArrowUp size={18} />}
-                  </button>
-                </form>
-                {answer && (
-                  <>
-                    {answer.fallback && (
-                      <p className="notice fallback" role="status">
-                        {answer.fallback === "timeout"
-                          ? "模型响应超时"
-                          : answer.fallback === "unavailable"
-                            ? "模型暂不可用"
-                            : "模型结果未通过校验"}
-                        ，本次已改用本地规则检索。
-                      </p>
-                    )}
-                    <ToolTrace answer={answer} />
-                    {answer.items.length === 0 && (
-                      <p className="notice">在已读内容中未找到足够依据。</p>
-                    )}
-                    {answer.items.map((q) => (
-                      <button
-                        className="excerpt"
-                        onClick={() => preview(q)}
-                        key={`${q.start}-${q.end}`}
-                      >
-                        <span className="meta">
-                          <QuoteIcon size={13} />
-                          {labels[q.kind]}
-                          <ChevronRight size={14} />
-                        </span>
-                        {q.text}
-                      </button>
-                    ))}
-                  </>
-                )}
-                <div className="suggest">
-                  {suggestions.map((q) => (
-                    <button
-                      key={q}
-                      disabled={!analysis || busy}
-                      onClick={() => ask(q)}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
               </>
             )}
             {tab === 2 && (

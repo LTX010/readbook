@@ -186,3 +186,8 @@ def test_automatic_chapter_progress(tmp_path, scenario):
     else:
         seed_story(tmp_path)
     run_reader(tmp_path, scenario)
+
+
+def test_direct_question_without_selection(tmp_path):
+    seed_story(tmp_path, read=True)
+    run_reader(tmp_path, "directQuestion")

@@ -143,6 +143,12 @@ export async function skipAhead() {
   assert.equal(saved.cursor, saved.view_offset);
   assert.equal(saved.revision, 1);
   clock.atEnd();
+  await click("问前文");
+  const input = await wait(() => q(".question input"), "Question field");
+  input.focus();
+  clock.advance(6000);
+  assert.equal((await book()).revision, 1, "Do not interrupt direct questions");
+  input.blur();
   clock.advance(2000);
   await wait(
     () => q(".bounds").textContent.includes("第 2 章"),

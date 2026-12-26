@@ -573,6 +573,18 @@ mark {
 .edge svg {
   display: block;
 }
+.questionContext {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.questionContext .term {
+  margin: 0;
+}
+.questionContext button {
+  color: var(--muted);
+}
 .question {
   padding-right: 6px;
   margin: 13px 0;

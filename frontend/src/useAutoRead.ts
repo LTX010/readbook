@@ -54,6 +54,7 @@ export function useAutoRead(
       if (
         document.visibilityState !== "visible" ||
         !document.hasFocus() ||
+        document.activeElement?.closest(".question") ||
         (narrow?.matches && aside)
       )
         return;
@@ -90,6 +91,8 @@ export function useAutoRead(
     stop.current = leave;
     check();
     document.addEventListener("visibilitychange", update);
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
     window.addEventListener("pagehide", pause);
     window.addEventListener("blur", pause);
     window.addEventListener("pageshow", update);
@@ -100,6 +103,8 @@ export function useAutoRead(
       leave();
       stop.current = () => {};
       document.removeEventListener("visibilitychange", update);
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
       window.removeEventListener("pagehide", pause);
       window.removeEventListener("blur", pause);
       window.removeEventListener("pageshow", update);

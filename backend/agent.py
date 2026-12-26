@@ -10,7 +10,7 @@ import logging
 import httpx
 
 from .comparison import comparison, lookup_comparison
-from .evidence import needs_explanation, select_evidence
+from .evidence import needs_explanation, plot_candidates, select_evidence
 from .inference import Action, Answer
 from .planning import (
     Rejected,
@@ -37,7 +37,7 @@ class ReadingTools:
     def __init__(self, prefix: Prefix, selection, get_links, calls=None):
         self.prefix = prefix
         self.sel = selection
-        self.term = prefix.selection(selection)
+        self.term = prefix.selection(selection) if selection is not None else ""
         self.get_links = get_links
         self.calls = ["check_scope"] if calls is None else calls
 
@@ -50,6 +50,8 @@ class ReadingTools:
 
     def search(self, question, limit=8, budget=2200):
         self.calls.append("search")
+        if self.sel is None:
+            return plot_candidates(self.prefix, question, limit, budget)
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
@@ -142,6 +144,9 @@ class ReadingAgent:
             raise Problem()
         tools = self.tools(key, revision, selection)
         intent = route(question)
+        if selection is None and intent != "abstain":
+            # Position and relation tools require an explicit reference in the text.
+            intent = "search"
         session = Session(tools, question)
         engine = "rules"
         fallback = None
@@ -167,7 +172,9 @@ class ReadingAgent:
             session = Session(tools, question)
         if engine == "rules":
             spans = self.run_local(session, intent)
-        if spans and (
+        if selection is None:
+            spans = spans[:3]
+        elif spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
             spans = select_evidence(session, spans, model=engine == "model")
@@ -193,7 +200,7 @@ class ReadingAgent:
     async def run_model(self, session):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
-        if hasattr(self.model, "plan"):
+        if session.tools.sel is not None and hasattr(self.model, "plan"):
             while session.remaining:
                 calls.append("plan")
                 raw = await self.model.plan(session.payload())
@@ -207,7 +214,7 @@ class ReadingAgent:
                     break
                 session.execute(action)
         else:
-            # Selection-only adapters can still operate on a single lookup.
+            # Direct questions and selection-only adapters use one bounded search.
             session.execute(Action(tool="search"), single=True)
         if not session.spans:
             return []

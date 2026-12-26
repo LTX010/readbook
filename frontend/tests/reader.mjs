@@ -101,3 +101,44 @@ export async function mentions() {
     assert.match(q(".results").textContent, /此前未找到相同写法/);
   }
 }
+
+export async function directQuestion() {
+  await click("问前文");
+  await wait(() => q(".question input"), "Ask without selecting");
+  assert(!q(".term") && !q(".find"));
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  ).set;
+  const ask = (question) => {
+    const input = q(".question input");
+    setter.call(input, question);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    q(".question button").click();
+  };
+  ask("之前谁捡起了伞？");
+  const quote = await wait(() => q(".excerpt"), "Direct answer");
+  assert.match(quote.textContent, /白露捡起伞。/);
+  assert.match(q(".toolTrace ol").textContent, /从问题/);
+  quote.click();
+  await wait(() => q("dialog .original"), "Direct quote");
+  assert.doesNotMatch(q("dialog").textContent, /山顶/);
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close source");
+  ask("谁去了山顶？");
+  await wait(
+    () => q(".results").textContent.includes("未找到足够依据"),
+    "Unread",
+  );
+  assert(!q(".excerpt"));
+  select(line("白露捡起伞。"), "白露");
+  await wait(() => q(".term")?.textContent === "白露", "Switch to selected");
+  await click("问前文");
+  await wait(() => q(".questionContext button"), "Selection chip");
+  q(".questionContext button").click();
+  await wait(
+    () => !q(".term") && q(".question input"),
+    "Back to direct questions",
+  );
+  assert.equal(q(".question input").value, "");
+}

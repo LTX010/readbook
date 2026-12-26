@@ -48,7 +48,8 @@ class Find(Version):
     term: str = Field(min_length=1, max_length=24)
 
 
-class Ask(Selected):
+class Ask(Version):
+    selection: Range | None = None
     question: str = Field(min_length=1, max_length=200)
 
 

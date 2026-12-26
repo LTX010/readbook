@@ -301,3 +301,48 @@ def test_denied_untrusted_id(tmp_path):
     r = asyncio.run(agent.run(key, 1, Span(3, 4), PAPER))
     assert r["status"] == "RAW_ONLY" and all(item["end"] <= 26 for item in r["items"])
     s.db.close()
+
+
+def test_direct_plot_question_respects_scope(client):
+    text = (
+        "第一章 邮局\n陆桥把信交给苏禾。\n陆桥把伞交给林安。\n"
+        "那是只米色信封。封口处用蓝墨水画了一只燕子。\n第二章 晴天\n苏禾把钥匙交给许伯。"
+    )
+    path = import_book(client, text)
+    end = text.index("第二章")
+
+    def ask(question, revision=1, **extra):
+        return client.post(path + "/ask", json=dict(question=question, revision=revision, **extra))
+
+    question = "那封信当时交给了谁？"
+    assert ask(question, 0).json()["status"] == "INSUFFICIENT"
+    mark(client, path, 0, end)
+    for query, expected in [
+        (question, "陆桥把信交给苏禾。"),
+        ("谁把信交给了苏禾？", "陆桥把信交给苏禾。"),
+        ("信封上画了什么？", "那是只米色信封。封口处用蓝墨水画了一只燕子。"),
+    ]:
+        result = ask(query).json()
+        assert result["status"] == "RAW_ONLY"
+        assert result["tools"] == ["check_scope", "search", "verify"]
+        assert [q["text"] for q in result["items"]] == [expected]
+        item = result["items"][0]
+        assert text[item["start"] : item["end"]] == expected and item["end"] <= end
+    for query in [
+        "钥匙交给了谁？",
+        "谁把钥匙交给了苏禾？",
+        "谁把伞交给了苏禾？",
+        "那封信的结局是什么？",
+        "前面发生了什么？",
+        "信是谁写的？",
+    ]:
+        assert ask(query, selection=None).json()["status"] == "INSUFFICIENT"
+    assert ask("  ").status_code == 422
+    assert ask(question, selection={"start": end, "end": end + 1}).status_code == 422
+    for op in ["mentions", "relations"]:
+        assert client.post(path + "/" + op, json={"revision": 1}).status_code == 422
+    mark(client, path, 1, len(text))
+    assert "许伯" in ask("钥匙交给了谁？", 2).json()["items"][0]["text"]
+    mark(client, path, 2, end)
+    assert ask(question, 2).status_code == 409
+    assert ask("钥匙交给了谁？", 3).json()["items"] == []
