@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { q, click, wait, select, line, readingClock } from "./dom.mjs";
+import { q, book, click, wait, select, line, readingClock } from "./dom.mjs";
 
 export async function agent() {
   assert.equal(q("h1").textContent, "迟到的信");
@@ -95,4 +95,79 @@ export async function mentions() {
     assert.equal(q(".excerpt mark").textContent, term);
     assert.match(q(".results").textContent, /此前未找到相同写法/);
   }
+}
+
+export async function immersive() {
+  const root = document.documentElement;
+  const key = (key, target = window) =>
+    target.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key, bubbles: true }),
+    );
+  const active = () => root.dataset.immersive === "true";
+  key("i");
+  await wait(active, "Immersive mode");
+  assert(!q(".harbor"));
+  window.scrollY = 240;
+  window.dispatchEvent(new window.Event("scroll"));
+  assert(root.classList.contains("quiet"));
+  q(".prose").click();
+  assert(!root.classList.contains("quiet"));
+  key("c");
+  await wait(() => q("dialog h2")?.textContent === "目录", "Contents shortcut");
+  key("ArrowRight", q(".jump input"));
+  assert.equal(q("h1").textContent, "归途");
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Closed contents");
+  key("a");
+  await wait(() => q(".asideWrap.show"), "Assistant shortcut");
+  key("Escape");
+  await wait(() => !q(".asideWrap.show"), "Close assistant");
+  assert(active());
+  key("Escape");
+  await wait(() => !active(), "Normal reading");
+  key("ArrowRight");
+  await wait(() => q("h1").textContent === "晴天", "Next chapter");
+  await click("书架");
+  await wait(
+    () => q(".shelfItem small")?.textContent.includes("上次读到第 2 章"),
+    "Shelf bookmark",
+  );
+  assert.equal(
+    (await book()).cursor,
+    0,
+    "Navigation alone cannot grant access",
+  );
+}
+
+export async function typography() {
+  q(".textbtn").click();
+  await wait(() => q(".settings"), "Settings");
+  await click("暖纸");
+  await click("系统字体");
+  q('[aria-label="增大字号"]').click();
+  await click("宽");
+  q(".leading button:last-child").click();
+  q(".spacing button:first-child").click();
+  const saved = () => JSON.parse(localStorage.getItem("reading-preferences"));
+  await wait(() => saved()?.spacing === "compact", "Save typography");
+  assert.deepEqual(saved(), {
+    theme: "paper",
+    font: "sans",
+    size: 21,
+    leading: "loose",
+    spacing: "compact",
+    width: "wide",
+    immersive: false,
+  });
+  assert.equal(document.documentElement.dataset.theme, "paper");
+  await click("深色");
+  await wait(
+    () => document.documentElement.dataset.theme === "dark",
+    "Dark mode",
+  );
+  await click("恢复默认排版");
+  await wait(
+    () => saved().size === 20 && saved().theme === "light",
+    "Restore defaults",
+  );
 }

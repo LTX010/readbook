@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, ReactNode, useCallback } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  ReactNode,
+  useCallback,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   BookOpen,
@@ -10,10 +17,9 @@ import {
   Trash2,
   List,
   BookmarkCheck,
-  Type,
-  Sparkles,
-  Plus,
-  Minus,
+  Maximize,
+  Minimize,
+  MessageCircleQuestion,
   Check,
   ShieldCheck,
   FileText,
@@ -31,6 +37,8 @@ import {
   chars,
   progress,
 } from "./api";
+import { useReaderSettings, ReaderSettings } from "./ReaderSettings";
+import { useReadingControls } from "./useReadingControls";
 import { ChapterMeter } from "./ChapterMeter";
 import { useReadingPosition, visiblePosition } from "./readingPosition";
 import { chapterPage, useChapterWindow } from "./useChapterWindow";
@@ -38,6 +46,7 @@ import { clockKey, useAutoRead } from "./useAutoRead";
 import { Assistant } from "./Assistant";
 import { Harbor } from "./Illustrations";
 import "./style.css";
+import "./reading.css";
 
 type Modal = "library" | "contents" | "delete" | "source" | "type" | "import";
 
@@ -51,8 +60,10 @@ function Dialog({
   close: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
   }, []);
   return (
     <dialog
@@ -79,6 +90,8 @@ function Dialog({
 const cnTitle =
   /^\s*(第\s*[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+\s*[章节回卷]|chapter\s+\d+)\s*(.*)$/i;
 
+const narrow = window.matchMedia?.("(max-width: 840px)");
+
 function App() {
   const [page, setPage] = useState<Page>();
   const [books, setBooks] = useState<ShelfBook[]>([]);
@@ -92,13 +105,14 @@ function App() {
   const [corrected, setCorrected] = useState<Page>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [size, setSize] = useState(
-    Number(localStorage.getItem("text-size")) || 18,
-  );
   const [chapter, setChapter] = useState("");
   const [firstChapter, setFirstChapter] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const reading = useRef<HTMLDivElement>(null);
+  const settings = useReaderSettings(reading);
+  const { immersive } = settings.prefs;
+  const assistantButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const { restoreOffset, flush } = useReadingPosition(page, reading);
   const chapterWindow = useChapterWindow(page, reading, setPage, navigating);
   const request = useRef(0);
@@ -112,7 +126,7 @@ function App() {
     !!modal ||
       navigating ||
       (!!corrected && corrected.book === book) ||
-      (openAside && !!window.matchMedia?.("(max-width: 840px)").matches),
+      openAside,
     completeChapter,
   );
   const controller = useRef<BroadcastChannel | null>(null);
@@ -175,7 +189,7 @@ function App() {
       setPage(p);
       setNavigating(false);
       setAnchor(preserve);
-      setAside(!!preserve);
+      setAside(!!preserve && (immersive || !!narrow?.matches));
       setReady(true);
       document.title = title(p.book) + " · 前情";
       if (
@@ -389,7 +403,7 @@ function App() {
       return;
     }
     setAnchor({ start, end });
-    setAside(true);
+    setAside(immersive || !!narrow?.matches);
   }
   const lines = page?.text.split("\n") || [];
   const heading =
@@ -411,9 +425,13 @@ function App() {
     void load(page.book, "chapter=" + n);
   }
   const homeImport = (
-    <button className="primary" onClick={() => setModal("import")}>
+    <button
+      aria-label="导入 TXT"
+      className="primary"
+      onClick={() => setModal("import")}
+    >
       <Upload size={16} />
-      导入 TXT
+      <span>导入 TXT</span>
     </button>
   );
   const chapterList = () => {
@@ -423,14 +441,46 @@ function App() {
       setModal("contents");
     }
   };
+  function showAssistant() {
+    if (immersive || narrow?.matches) setAside(true);
+    else
+      panel.current
+        ?.querySelector<HTMLInputElement>(".find input")
+        ?.focus({ preventScroll: true });
+  }
+  const toggleMode = () => settings.change({ immersive: !immersive });
+  useReadingControls({
+    page,
+    immersive,
+    blocked: !!modal || navigating,
+    drawer: openAside,
+    turn: changeChapter,
+    contents: chapterList,
+    assistant: showAssistant,
+    closeAssistant: () => setAside(false),
+    toggle: toggleMode,
+  });
+  useEffect(() => {
+    if (!openAside) return;
+    const button = assistantButton.current;
+    panel.current
+      ?.querySelector<HTMLElement>(".closeAside")
+      ?.focus({ preventScroll: true });
+    const close = () => setAside(false);
+    narrow?.addEventListener("change", close);
+    return () => {
+      narrow?.removeEventListener("change", close);
+      button?.focus({ preventScroll: true });
+    };
+  }, [openAside]);
+
   return (
     <>
-      <header className="top">
+      <header className="top" inert={openAside}>
         <div className="shell bar">
           <button className="brand" onClick={library} aria-label="前情书架">
             <BookOpen size={24} strokeWidth={2} />
             <b>前情</b>
-            <small>ChapterWise</small>
           </button>
           <div className="divider" />
           <button className="navBtn" onClick={library}>
@@ -446,13 +496,35 @@ function App() {
           )}
           <div className="space" />
           {book && (
-            <button
-              className="icon textbtn"
-              onClick={() => setModal("type")}
-              aria-label="字号设置"
-            >
-              Aa
-            </button>
+            <>
+              <button
+                className="icon focusToggle"
+                aria-pressed={immersive}
+                aria-label={immersive ? "退出沉浸" : "沉浸阅读"}
+                title={immersive ? "退出沉浸 (Esc)" : "沉浸阅读 (I)"}
+                onClick={toggleMode}
+              >
+                {immersive ? <Minimize size={19} /> : <Maximize size={19} />}
+              </button>
+              <button
+                className="icon textbtn"
+                onClick={() => setModal("type")}
+                aria-label="阅读设置"
+                title="阅读设置"
+              >
+                Aa
+              </button>
+              <button
+                ref={assistantButton}
+                className="icon assistantToggle"
+                aria-label="前情助手"
+                aria-expanded={openAside}
+                title="前情助手 (A)"
+                onClick={showAssistant}
+              >
+                <MessageCircleQuestion size={21} />
+              </button>
+            </>
           )}
           {homeImport}
         </div>
@@ -469,7 +541,7 @@ function App() {
       />
       {page && book ? (
         <main className="shell layout">
-          <div className="reader">
+          <div className="reader" inert={openAside}>
             <div className="readerBar">
               <button className="navBtn" onClick={chapterList}>
                 <List size={18} />
@@ -501,16 +573,23 @@ function App() {
               )}
             </div>
             <article>
-              {page.start === page.chapter_start && (
-                <div className="hero">
-                  <Harbor />
-                  <div className="chapter">
-                    <span>{heading?.[1] || "第 " + page.chapter + " 章"}</span>
-                    <h1>{heading?.[2]?.trim() || title(book)}</h1>
+              {page.start === page.chapter_start &&
+                (immersive ? (
+                  <h1 className="readingTitle">
+                    {heading?.[2]?.trim() || title(book)}
+                  </h1>
+                ) : (
+                  <div className="hero">
+                    <Harbor />
+                    <div className="chapter">
+                      <span>
+                        {heading?.[1] || "第 " + page.chapter + " 章"}
+                      </span>
+                      <h1>{heading?.[2]?.trim() || title(book)}</h1>
+                    </div>
                   </div>
-                </div>
-              )}
-              {chapterWindow.failed && (
+                ))}
+              {chapterWindow.failed && page.start > page.chapter_start && (
                 <button className="loadFailed" onClick={chapterWindow.retry}>
                   正文加载失败，重试
                 </button>
@@ -518,7 +597,6 @@ function App() {
               <div
                 ref={reading}
                 className="prose"
-                style={{ fontSize: size }}
                 onMouseUp={select}
                 onTouchEnd={() => setTimeout(select, 100)}
                 onKeyUp={select}
@@ -596,7 +674,13 @@ function App() {
           {openAside && (
             <div className="veil" onClick={() => setAside(false)} />
           )}
-          <div className={"asideWrap" + (openAside ? " show" : "")}>
+          <div
+            ref={panel}
+            className={"asideWrap" + (openAside ? " show" : "")}
+            role={openAside ? "dialog" : undefined}
+            aria-modal={openAside || undefined}
+            aria-label={openAside ? "前情助手" : undefined}
+          >
             <Assistant
               key={book.id + ":" + book.revision}
               page={page}
@@ -609,13 +693,6 @@ function App() {
               close={() => setAside(false)}
             />
           </div>
-          <button
-            className="mobileAgent primary"
-            onClick={() => setAside(true)}
-          >
-            <Sparkles size={18} />
-            前情助手
-          </button>
         </main>
       ) : ready ? (
         <div className="empty">
@@ -713,36 +790,8 @@ function App() {
         </Dialog>
       )}
       {modal === "type" && (
-        <Dialog heading="阅读字号" close={hide}>
-          <div className="typeRow">
-            <Type size={20} />
-            <button
-              className="icon"
-              aria-label="减小字号"
-              disabled={size <= 14}
-              onClick={() => {
-                setSize(size - 1);
-                localStorage.setItem("text-size", String(size - 1));
-              }}
-            >
-              <Minus />
-            </button>
-            {size} px
-            <button
-              className="icon"
-              aria-label="增大字号"
-              disabled={size >= 30}
-              onClick={() => {
-                setSize(size + 1);
-                localStorage.setItem("text-size", String(size + 1));
-              }}
-            >
-              <Plus />
-            </button>
-          </div>
-          <p className="original" style={{ fontSize: size }}>
-            一页一页，读到哪里，记到哪里。
-          </p>
+        <Dialog heading="阅读设置" close={hide}>
+          <ReaderSettings {...settings} />
         </Dialog>
       )}
       {modal === "contents" && book && page && (

@@ -2,18 +2,20 @@
   box-sizing: border-box;
 }
 :root {
-  --bg: #f5f5f0;
-  --ink: #213635;
-  --muted: #707d79;
-  --green: #23665b;
-  --line: #e4e7df;
-  --pale: #ebf3ed;
-  --paper: #fffefa;
+  --bg: #f5f5f7;
+  --ink: #1d1d1f;
+  --muted: #606066;
+  --accent: #0066cc;
+  --on-accent: white;
+  --line: #dadae0;
+  --pale: #ddeeff;
+  --paper: #fff;
   --serif: "Songti SC", "STSong", "Noto Serif SC", "SimSun", serif;
-  font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family:
+    -apple-system, "PingFang SC", system-ui, "Microsoft YaHei", sans-serif;
   color: var(--ink);
   background: var(--bg);
-  font-size: 14px;
+  font-size: 16px;
   -webkit-font-smoothing: antialiased;
 }
 button,
@@ -36,7 +38,7 @@ button {
     box-shadow 0.18s;
 }
 button:hover {
-  color: var(--green);
+  color: var(--accent);
 }
 button:disabled {
   opacity: 0.45;
@@ -49,11 +51,11 @@ input {
   outline: none;
 }
 button:focus-visible {
-  outline: 2px solid #6c9c91;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 input::placeholder {
-  color: #858e8b;
+  color: var(--muted);
 }
 svg {
   flex-shrink: 0;
@@ -72,8 +74,8 @@ h2 {
 ::selection,
 mark,
 .selected {
-  color: #17463c;
-  background: #d5ebd7;
+  color: var(--ink);
+  background: var(--pale);
 }
 mark {
   border-radius: 3px;
@@ -87,8 +89,8 @@ mark {
   position: sticky;
   top: 0;
   z-index: 4;
-  background: #fffefa;
-  border-bottom: 1px solid #dfe3db;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
 }
 .bar {
   height: 70px;
@@ -97,12 +99,12 @@ mark {
   align-items: center;
 }
 .brand {
-  color: var(--green);
+  color: var(--accent);
   gap: 9px;
 }
 .brand svg {
   border-radius: 10px;
-  background: #26685e;
+  background: #23665b;
   color: #fff;
   padding: 6px;
   width: 37px;
@@ -110,16 +112,11 @@ mark {
   stroke-width: 1.7;
 }
 .brand b {
-  color: #163e37;
+  color: var(--ink);
   font-family: var(--serif);
   font-size: 24px;
   font-weight: bold;
   letter-spacing: 0.06em;
-}
-.brand small {
-  font-family: Georgia, serif;
-  letter-spacing: 0.015em;
-  font-size: 17px;
 }
 .divider {
   height: 21px;
@@ -131,7 +128,7 @@ mark {
 .icon {
   border-radius: 7px;
   padding: 7px;
-  color: #50625e;
+  color: var(--ink);
   flex-shrink: 0;
 }
 .navBtn:hover,
@@ -146,7 +143,7 @@ mark {
   font-weight: 500;
 }
 .crumb {
-  color: #9ca7a1;
+  color: var(--muted);
 }
 .space {
   flex: 1;
@@ -160,19 +157,19 @@ mark {
   flex-shrink: 0;
 }
 .primary {
-  background: var(--green);
-  color: white;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .primary:hover {
-  background: #164e44;
-  color: white;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .soft {
   background: var(--pale);
-  color: var(--green);
+  color: var(--accent);
 }
 .soft:hover {
-  background: #deeee3;
+  background: var(--pale);
 }
 .textbtn {
   font: 20px Georgia;
@@ -188,7 +185,7 @@ mark {
 }
 .reader,
 .assistant {
-  border: 1px solid #e0e4dc;
+  border: 1px solid var(--line);
   background: var(--paper);
   border-radius: 16px;
   box-shadow:
@@ -210,11 +207,11 @@ mark {
   border-left: 1px solid var(--line);
   padding-left: 21px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 .count em {
   font-style: normal;
-  color: #bdc4c0;
+  color: var(--muted);
   margin: 0 5px;
 }
 .readState,
@@ -222,8 +219,8 @@ mark {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--green);
-  font-size: 13px;
+  color: var(--accent);
+  font-size: 14px;
 }
 .resumeRead {
   text-decoration: underline;
@@ -258,7 +255,7 @@ mark {
   font-weight: 600;
   font-size: 14px;
   letter-spacing: 0.17em;
-  color: var(--green);
+  color: #23665b;
   display: flex;
   align-items: center;
   gap: 13px;
@@ -282,21 +279,21 @@ mark {
 }
 .prose {
   padding: 29px 8% 12px;
-  font: 18px/2.1 var(--serif);
-  color: #222f2d;
+  font: var(--reading-size) / var(--leading) var(--reading-font);
+  color: var(--ink);
   letter-spacing: 0.035em;
 }
 .line {
   position: relative;
-  margin-bottom: 1em;
+  margin-bottom: var(--spacing);
 }
 .line p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  scroll-margin-top: 110px;
+  scroll-margin-top: 88px;
 }
 .stop {
-  border-right: 2px solid #579680;
+  border-right: 2px solid var(--muted);
 }
 .pageNav {
   border-top: 1px solid var(--line);
@@ -304,10 +301,10 @@ mark {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: var(--green);
+  color: var(--accent);
 }
 .pageNav span {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
 }
 .asideWrap {
@@ -319,7 +316,7 @@ mark {
   flex-direction: column;
   max-height: calc(100dvh - 120px);
   padding: 24px 22px 0;
-  background: #fff;
+  background: var(--paper);
 }
 .asideTitle,
 .bounds,
@@ -330,7 +327,6 @@ mark {
 .edge,
 .dialogHead,
 .actions,
-.typeRow,
 .shelfItem,
 .jump {
   display: flex;
@@ -341,7 +337,7 @@ mark {
   margin-bottom: 20px;
 }
 .spark {
-  color: var(--green);
+  color: var(--accent);
   background: var(--pale);
   border-radius: 10px;
   width: 34px;
@@ -350,10 +346,10 @@ mark {
   place-items: center;
 }
 .badge {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
-  color: #357565;
-  background: #eff6f0;
+  color: var(--accent);
+  background: var(--pale);
   border-radius: 24px;
   display: flex;
   align-items: center;
@@ -364,18 +360,18 @@ mark {
 }
 .bounds {
   flex-wrap: wrap;
-  color: var(--green);
+  color: var(--accent);
   border-radius: 8px;
-  background: #f2f6f1;
+  background: var(--pale);
   padding: 12px 13px;
-  font-size: 13px;
+  font-size: 14px;
   gap: 7px;
 }
 .bounds span {
   margin-right: auto;
 }
 .bounds button {
-  font-size: 12px;
+  font-size: 14px;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -383,7 +379,7 @@ mark {
 .question,
 .jump input {
   padding: 0 12px;
-  border: 1px solid #dce1db;
+  border: 1px solid var(--line);
   border-radius: 9px;
   height: 43px;
   color: var(--muted);
@@ -396,7 +392,7 @@ mark {
 .find:focus-within,
 .question:focus-within,
 .jump input:focus {
-  border-color: #609386;
+  border-color: var(--accent);
   box-shadow: 0 0 0 3px #60938612;
 }
 .find input,
@@ -406,14 +402,14 @@ mark {
   height: 100%;
   color: var(--ink);
   width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 .findGo {
   font-weight: 500;
-  color: var(--green);
+  color: var(--accent);
   padding-left: 10px;
   border-left: 1px solid var(--line);
-  font-size: 13px;
+  font-size: 14px;
 }
 .tabs {
   display: flex;
@@ -433,8 +429,8 @@ mark {
   font-size: 14px;
 }
 .tabs button[aria-pressed="true"] {
-  border-color: var(--green);
-  color: var(--green);
+  border-color: var(--accent);
+  color: var(--accent);
   font-weight: 600;
 }
 .results {
@@ -457,20 +453,20 @@ mark {
   font-weight: 600;
 }
 .onboard p {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.9;
   color: var(--muted);
   max-width: 235px;
 }
 .onboard .soft {
-  font-size: 13px;
+  font-size: 14px;
   margin-top: 22px;
 }
 .mode {
   border-top: 1px solid var(--line);
   padding: 16px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
   gap: 8px;
 }
 .mode i {
@@ -483,7 +479,7 @@ mark {
   margin-left: auto;
 }
 .mode button {
-  color: var(--green);
+  color: var(--accent);
 }
 .term {
   font: 600 20px var(--serif);
@@ -492,7 +488,7 @@ mark {
 }
 .toolTrace summary {
   cursor: pointer;
-  color: var(--green);
+  color: var(--accent);
 }
 .toolTrace ol {
   margin: 6px 0;
@@ -500,8 +496,8 @@ mark {
 }
 .excerpt,
 .edge {
-  background: #f8f9f5;
-  border: 1px solid #ecede6;
+  background: var(--bg);
+  border: 1px solid var(--line);
   display: block;
   width: 100%;
   padding: 14px;
@@ -513,13 +509,13 @@ mark {
 }
 .excerpt:hover,
 .edge:hover {
-  background: #eff6ef;
+  background: var(--pale);
 }
 .meta {
   display: flex;
   gap: 5px;
-  color: var(--green);
-  font-size: 12px;
+  color: var(--accent);
+  font-size: 14px;
   margin-bottom: 6px;
 }
 .meta svg:last-child {
@@ -528,7 +524,7 @@ mark {
 .notice {
   display: block;
   margin: 8px 0 12px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.75;
   color: var(--muted);
 }
@@ -542,8 +538,8 @@ mark {
   font-weight: 500;
 }
 .edge span {
-  font-size: 12px;
-  color: var(--green);
+  font-size: 14px;
+  color: var(--accent);
   text-align: center;
 }
 .edge svg {
@@ -554,8 +550,8 @@ mark {
   margin: 13px 0;
 }
 .question button {
-  background: var(--green);
-  color: white;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .suggest {
   display: flex;
@@ -565,13 +561,12 @@ mark {
   margin-top: 16px;
 }
 .suggest button {
-  font-size: 13px;
-  color: var(--green);
+  font-size: 14px;
+  color: var(--accent);
   background: var(--pale);
   padding: 7px 12px;
   border-radius: 15px;
 }
-.mobileAgent,
 .closeAside,
 .veil {
   display: none;
@@ -584,7 +579,7 @@ dialog {
   border-radius: 16px;
   box-shadow: 0 12px 70px #142e2c26;
   color: var(--ink);
-  background: #fffefa;
+  background: var(--paper);
 }
 dialog::backdrop,
 .veil {
@@ -596,7 +591,7 @@ dialog section {
 }
 dialog p {
   line-height: 1.85;
-  color: #43534e;
+  color: var(--ink);
   margin: 12px 0;
   overflow-wrap: anywhere;
 }
@@ -629,7 +624,7 @@ dialog p {
 .shelfItem small {
   display: block;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
 }
 .shelfItem svg {
@@ -641,39 +636,35 @@ dialog p {
   width: 42px;
   height: 56px;
   border-radius: 3px 6px 6px 3px;
-  color: var(--green);
-  background: #deebdf;
-  border-left: 3px solid #8eb2aa;
+  color: var(--accent);
+  background: var(--pale);
+  border-left: 3px solid var(--line);
   flex-shrink: 0;
 }
 .drop {
   padding: 38px 10px;
   width: 100%;
   border-radius: 12px;
-  border: 1px dashed #84af9e;
-  background: #f1f6ef;
-  color: #56726a;
+  border: 1px dashed var(--muted);
+  background: var(--bg);
+  color: var(--ink);
   flex-direction: column;
   gap: 10px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .drop b {
   font-size: 16px;
-  color: var(--green);
+  color: var(--accent);
 }
 .privacy {
   display: flex;
   align-items: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   gap: 7px;
 }
-.typeRow {
-  gap: 14px;
-  justify-content: space-around;
-}
 .original {
-  font: 17px/2.1 var(--serif);
+  font: var(--reading-size) / var(--leading) var(--reading-font);
   white-space: pre-wrap;
 }
 .jump {
@@ -687,13 +678,13 @@ dialog p {
   margin-top: 18px;
 }
 .toc button {
-  background: #f0f2ec;
+  background: var(--bg);
   height: 38px;
   border-radius: 6px;
 }
 .toc button[aria-pressed="true"] {
-  color: white;
-  background: var(--green);
+  color: var(--on-accent);
+  background: var(--accent);
 }
 .toast {
   position: fixed;
@@ -714,7 +705,7 @@ dialog p {
   align-items: center;
   gap: 17px;
   padding: 16vh 20px;
-  color: var(--green);
+  color: var(--accent);
 }
 @media (max-width: 1040px) {
   .layout {
@@ -735,7 +726,6 @@ dialog p {
   }
 }
 @media (max-width: 840px) {
-  .brand small,
   .divider,
   .crumb {
     display: none;
@@ -769,15 +759,6 @@ dialog p {
   }
   .closeAside {
     display: flex;
-  }
-  .mobileAgent {
-    display: flex;
-    position: fixed;
-    right: 16px;
-    bottom: 16px;
-    z-index: 3;
-    box-shadow: 0 3px 12px #10201e25;
-    border-radius: 24px;
   }
   .bar {
     height: 58px;
@@ -818,7 +799,7 @@ dialog p {
   .primary {
     height: 36px;
     padding: 0 12px;
-    font-size: 13px;
+    font-size: 14px;
   }
   .reader {
     border: none;
@@ -834,15 +815,14 @@ dialog p {
   }
   .count {
     padding-left: 11px;
-    font-size: 12px;
+    font-size: 14px;
   }
   .readState,
   .resumeRead {
-    font-size: 12px;
+    font-size: 14px;
   }
   .prose {
     padding: 23px 21px 15px;
-    line-height: 1.95;
   }
 
   .hero {
@@ -858,7 +838,7 @@ dialog p {
     );
   }
   .chapter span {
-    font-size: 12px;
+    font-size: 14px;
   }
   .chapter h1 {
     font-size: 22px;

@@ -175,3 +175,42 @@ export async function longChapter() {
   );
   assert.equal((await book()).cursor, 5000);
 }
+
+export async function interruptedChapter() {
+  const clock = readingClock();
+  clock.advance(1200);
+  await click("下一章");
+  await wait(() => q("h1").textContent === "晴天", "Leave chapter");
+  clock.advance(60000);
+  await click("上一章");
+  await wait(
+    () => q("h1").textContent === "归途",
+    "Return to unfinished chapter",
+  );
+  clock.atEnd();
+  clock.advance(799);
+  assert.equal((await book()).cursor, 0);
+  clock.advance(1);
+  await wait(
+    () => q(".readState")?.textContent.includes("已读"),
+    "Resume active time only",
+  );
+  assert.equal((await book()).revision, 1);
+}
+
+export async function partialProgress() {
+  assert.equal(q("h1").textContent, "远航");
+  assert(!q(".resumeRead"));
+  assert.equal(q(".bookProgress").textContent, "全书已读 0.05%");
+  const clock = readingClock();
+  clock.advance(15000);
+  assert.equal((await book()).revision, 1);
+  assert.equal(q(".prose p").textContent.slice(0, 2), "🌊");
+  await wait(() => q(".prose").textContent.includes("终点"), "Prefetch to end");
+  clock.atEnd();
+  await wait(
+    () => q(".readState")?.textContent.includes("已读"),
+    "Long chapter read",
+  );
+  assert.equal((await book()).revision, 2);
+}

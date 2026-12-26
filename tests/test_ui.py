@@ -145,3 +145,21 @@ def test_automatic_chapter_progress(tmp_path, scenario):
     else:
         seed_story(tmp_path)
     run_reader(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("scenario", ["immersive", "typography", "interruptedChapter"])
+def test_reading_controls(tmp_path, scenario):
+    seed_story(tmp_path)
+    run_reader(tmp_path, scenario)
+
+
+def test_partial_progress_and_large_chapter(tmp_path):
+    store = Store(tmp_path, "v1-rules")
+    try:
+        first = "第一章 岸边\n".ljust(29, "海") + "\n"
+        text = first + "第二章 远航\n" + "🌊" * 55000 + "终点"
+        key = store.add("海路.txt", text.encode())["id"]
+        store.progress(key, Change(revision=0, auto_chapter=1, view_offset=len(first) + 3010))
+    finally:
+        store.db.close()
+    run_reader(tmp_path, "partialProgress")

@@ -32,8 +32,8 @@ export function ChapterMeter({ page, reader }: { page: Page; reader: Reader }) {
   const minutes = Math.ceil(remaining / charsPerMinute);
   return (
     <span className="chapterMeter" title="按每分钟约 500 字估算">
-      第 {page.chapter} 章 ·{" "}
-      {minutes ? "还约 " + minutes + " 分钟" : "已到章末"}
+      <span className="chapterIndex">第 {page.chapter} 章 ·&nbsp;</span>
+      {minutes ? "约 " + minutes + " 分钟" : "已到章末"}
       <progress
         aria-label="本章浏览位置"
         value={Math.max(0, position - page.chapter_start)}

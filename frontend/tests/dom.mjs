@@ -39,8 +39,13 @@ window.HTMLElement.prototype.scrollIntoView = function () {
 window.HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };
+window.HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
 window.HTMLElement.prototype.showPopover = () => {};
-window.scrollTo = () => {};
+window.scrollTo = (_, y) => {
+  window.scrollY = y;
+};
 window.scrollBy = () => {};
 window.Range.prototype.getBoundingClientRect = () => ({ top: 88 });
 const wait = async (fn, name) => {
@@ -57,6 +62,7 @@ const line = (text) => byText(text, ".line p");
 const position = (row) => Number(row.dataset.pos);
 
 function scrollToRow(row) {
+  window.scrollY = position(row);
   // jsdom has no layout. Put all earlier paragraphs above the sticky header.
   for (const el of document.querySelectorAll(".line p")) {
     el.getBoundingClientRect = () => ({

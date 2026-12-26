@@ -48,7 +48,7 @@ export function readingPoint(
       hi = node.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (characterTop(node, mid) < topLine) lo = mid + 1;
+      if (characterTop(node, mid) < topLine - 1) lo = mid + 1;
       else hi = mid;
     }
     if (lo === node.length) lo--;
@@ -96,27 +96,36 @@ export function restorePoint(reader: HTMLElement, point: ReadingPoint) {
 export function useReadingPosition(page: Page | undefined, reader: Reader) {
   const restoreOffset = useRef<number | null>(null);
   const flush = useRef<() => Promise<unknown> | undefined>(() => undefined);
+  const segmentStart = useRef(0);
+  const restoredY = useRef<number | null>(null);
+  const book = page?.book;
   useLayoutEffect(() => {
     if (!page) return;
-    const {
-      book: { id, revision },
-      start,
-    } = page;
+    segmentStart.current = page.start;
     const offset = restoreOffset.current;
     if (offset !== null) {
       restoreOffset.current = null;
       window.scrollTo(0, 0);
-      if (offset > start && reader.current)
+      if (offset > page.start && reader.current)
         restorePoint(reader.current, { offset, top: topLine });
+      // Reflow may wrap a saved character onto a different line. Do not replace
+      // that exact offset with the start of the line on a programmatic scroll.
+      restoredY.current = window.scrollY;
     }
+  }, [page, reader]);
 
+  // Prefetching changes the rendered text, not the reading session. Keep any
+  // pending viewport save alive until the navigation or progress version changes.
+  useLayoutEffect(() => {
+    if (!book) return;
+    const { id, revision } = book;
     let timer: number | undefined;
     let pending: Promise<unknown> | undefined;
     function write() {
       if (timer === undefined) return pending;
       window.clearTimeout(timer);
       timer = undefined;
-      const view_offset = visiblePosition(reader.current, start);
+      const view_offset = visiblePosition(reader.current, segmentStart.current);
       if (view_offset === undefined) return pending;
       pending = api(
         "/" + id + "/progress",
@@ -128,6 +137,8 @@ export function useReadingPosition(page: Page | undefined, reader: Reader) {
     }
     flush.current = write;
     function save() {
+      if (restoredY.current === window.scrollY) return;
+      restoredY.current = null;
       window.clearTimeout(timer);
       timer = window.setTimeout(write, 250);
     }
@@ -144,6 +155,6 @@ export function useReadingPosition(page: Page | undefined, reader: Reader) {
       window.clearTimeout(timer);
       flush.current = () => undefined;
     };
-  }, [page, reader]);
+  }, [book, reader]);
   return { restoreOffset, flush };
 }
