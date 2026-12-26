@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -127,3 +130,61 @@ def test_interrupted_request_is_not_rebilled(tmp_path):
     journal.write_text(json.dumps({"model": "fake", "key": "q"}) + "\n", encoding="utf8")
     model = SimpleNamespace(name="fake")
     assert asyncio.run(request(model, {"q": {}}, journal)) == {"q": None}
+
+
+def test_only_one_process_can_reserve_calls_in_the_same_journal(tmp_path):
+    journal = tmp_path / "calls.jsonl"
+    other = """
+import asyncio, sys
+from pathlib import Path
+from types import SimpleNamespace
+from scripts.eval_rag_selector import request
+
+async def choose(data):
+    raise AssertionError("The second process must not send a request")
+
+try:
+    asyncio.run(request(SimpleNamespace(name="fake", choose=choose),
+                        {"new": {}}, Path(sys.argv[1])))
+except RuntimeError as exc:
+    assert "in use" in str(exc)
+else:
+    raise AssertionError("Expected the journal to be busy")
+"""
+    calls = []
+
+    async def choose(payload):
+        calls.append(payload)
+        # The parent has logged both attempts, but has not received an answer.
+        if len(calls) == 2:
+            child = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, "-B", "-c", other, str(journal)],
+                cwd=Path(__file__).resolve().parents[1],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            assert child.returncode == 0, child.stderr
+        return Answer(status="INSUFFICIENT", items=[])
+
+    model = SimpleNamespace(name="fake", choose=choose)
+    inputs = {"q": {"a": 1}, "p": {"b": 2}}
+    result = asyncio.run(request(model, inputs, journal))
+    assert asyncio.run(request(model, inputs, journal)) == result
+    assert calls == list(inputs.values())
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf8").splitlines()]
+    assert sorted(row["key"] for row in rows) == ["p", "p", "q", "q"]
+
+
+def test_cancelled_batch_releases_the_journal_without_rebilling(tmp_path):
+    journal = tmp_path / "api.jsonl"
+
+    async def stop(_):
+        raise asyncio.CancelledError
+
+    model = SimpleNamespace(name="fake", choose=stop)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(request(model, {"charged": {}}, journal))
+    assert asyncio.run(request(model, {"charged": {}}, journal)) == {"charged": None}

@@ -2,9 +2,11 @@
 
 import argparse
 import asyncio
+import errno
 import json
 import sys
 from collections import Counter
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -95,9 +97,32 @@ class Selection:
                 row[prefix + "outcome"] = semantic_outcome(case, session.tools.prefix.text, result)
 
 
-def recorded(journal, model_name=None):
+@contextmanager
+def locked_journal(path, mode):
+    """Keep the same file descriptor from the quota check through the last write."""
+    with path.open(mode, encoding="utf8") as file:
+        file.seek(0)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                # Lock byte zero even on a newly created, empty journal.
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise RuntimeError("Journal already in use. Resume after the other run exits.") from exc
+        # Closing the descriptor also releases the lock on cancellation or process exit.
+        yield file
+
+
+def read_records(file, model_name=None):
     answers = {}
-    for line in journal.read_text(encoding="utf8").splitlines():
+    for line in file:
         record = json.loads(line)
         if model_name is None:
             model_name = record["model"]
@@ -107,18 +132,24 @@ def recorded(journal, model_name=None):
     return answers
 
 
+def recorded(journal, model_name=None):
+    with locked_journal(journal, "r") as file:
+        return read_records(file, model_name)
+
+
 async def request(model, inputs, journal):
     """Do not retry billed attempts. A stopped run can resume in the same journal."""
     if len(inputs) > 300:
         raise ValueError("Too many V2 requests")
     errors = Counter()
-    answers = recorded(journal, model.name) if journal.exists() else {}
-    todo = [k for k in inputs if k not in answers]
-    if len(answers) + len(todo) > 300:
-        raise ValueError("Too many V2 requests across revisions")
     journal.parent.mkdir(parents=True, exist_ok=True)
-    print("Unique prompts", len(inputs), "pending", len(todo), flush=True)
-    with journal.open("a", encoding="utf8") as file:
+    with locked_journal(journal, "a+") as file:
+        answers = read_records(file, model.name)
+        todo = [k for k in inputs if k not in answers]
+        if len(answers) + len(todo) > 300:
+            raise ValueError("Too many V2 requests across revisions")
+        print("Unique prompts", len(inputs), "pending", len(todo), flush=True)
+        file.seek(0, 2)
 
         def log(k, **fields):
             print(json.dumps(dict(model=model.name, key=k, **fields)), file=file, flush=True)
@@ -139,7 +170,11 @@ async def request(model, inputs, journal):
 
         for i in range(0, len(todo), 2):
             batch = todo[i : i + 2]
-            await asyncio.gather(*(one(k) for k in batch))
+            # Do not close the journal while a sibling can still log its response.
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(one(key)) for key in batch]
+            for task in tasks:
+                task.result()  # Propagate cancellation of an individual request.
             if (i + 2) % 20 == 0 or i == 0:
                 print("Recorded", len(answers), "errors", dict(errors), flush=True)
             if sum(errors.values()) >= 6:

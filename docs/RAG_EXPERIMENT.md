@@ -87,6 +87,8 @@ $modelDir = '.cache/bge-small-zh-v1.5'
 
 外部选证脚本只接受固定版本的公开 V2。默认仅在本地回放已有日志。加上 `--send-public-v2 --config llm.local.toml` 会向配置的服务发送公开题目及候选，产生 API 费用。一次使用同一份日志，最多记录 300 个不同请求，不自动重试已记录的调用。模型、服务或提示变更时应分开记录。
 
+同一份日志同时只允许一个进程使用。脚本在核对配额前加锁，直到全部请求完成或进程结束才释放。遇到 `Journal already in use` 时，等原进程退出后用原日志续跑。新建日志会重新计算配额，可能产生重复费用。
+
 ```powershell
 .venv/Scripts/python.exe scripts/eval_rag_selector.py --model-dir $modelDir --journal .cache/public-v2.jsonl --output .cache/selection.json
 ```
