@@ -201,9 +201,38 @@ export async function immersiveAssistant() {
   assert(root.classList.contains("quiet"));
   assert.equal(root.dataset.immersive, "true");
   assert.equal(q(".prose .selected").textContent, "林安");
+  const toggle = q(".top .assistantToggle");
+  const panel = q("#reader-assistant");
+  assert.equal(
+    document.querySelectorAll('[aria-controls="reader-assistant"]').length,
+    1,
+  );
+  assert(!q(".closeAside"));
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  toggle.click();
+  await wait(() => panel.hidden && q(".layout.solo"), "Fold inline assistant");
+  assert.equal(localStorage.getItem("assistant-collapsed"), "true");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(root.dataset.immersive, "true");
+  toggle.click();
+  await wait(
+    () => !panel.hidden && !q(".layout.solo"),
+    "Reopen inline assistant",
+  );
+  assert.equal(q(".question input").value, "第一次出现在哪里？");
+  assert.match(q(".excerpt").textContent, /林安是医生/);
+  assert.equal(q(".prose .selected").textContent, "林安");
   q(".focusToggle").click();
   await wait(() => root.dataset.immersive === "false", "Normal mode");
   assert.match(q(".excerpt").textContent, /林安是医生/);
+  toggle.click();
+  await wait(() => panel.hidden, "Fold in normal mode");
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a" }));
+  await wait(
+    () => !panel.hidden && document.activeElement === q(".find input"),
+    "Open folded assistant by keyboard",
+  );
+  assert.equal(localStorage.getItem("assistant-collapsed"), "false");
 }
 
 export async function immersiveMobile() {

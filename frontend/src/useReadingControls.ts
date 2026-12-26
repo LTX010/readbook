@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Page } from "./api";
 
 type Controls = {
@@ -6,6 +6,7 @@ type Controls = {
   immersive: boolean;
   blocked: boolean;
   drawer: boolean;
+  sidebarHidden: boolean;
   turn: (direction: number) => void;
   contents: () => void;
   assistant: () => void;
@@ -14,7 +15,7 @@ type Controls = {
 };
 
 export function useReadingControls(controls: Controls) {
-  const { page, immersive, blocked } = controls;
+  const { page, immersive, blocked, sidebarHidden } = controls;
   const latest = useRef(controls);
   latest.current = controls;
   useEffect(() => {
@@ -74,7 +75,9 @@ export function useReadingControls(controls: Controls) {
     return () => window.removeEventListener("keydown", onKey);
   }, [!!page, blocked]);
 
-  useEffect(() => {
+  // Start measuring scroll after the text has reflowed and its position is
+  // restored. Opening the sidebar must not hide its own toolbar button.
+  useLayoutEffect(() => {
     if (!page || !immersive) return;
     const root = document.documentElement;
     let previous = window.scrollY;
@@ -121,5 +124,5 @@ export function useReadingControls(controls: Controls) {
       document.removeEventListener("click", tap);
       root.classList.remove("quiet");
     };
-  }, [page?.book.id, page?.chapter, immersive]);
+  }, [page?.book.id, page?.chapter, immersive, sidebarHidden]);
 }

@@ -20,6 +20,7 @@ import {
   Maximize,
   Minimize,
   MessageCircleQuestion,
+  PanelRight,
   Check,
   ShieldCheck,
   FileText,
@@ -97,6 +98,7 @@ function App() {
   const [books, setBooks] = useState<ShelfBook[]>([]);
   const [ready, setReady] = useState(false);
   const [anchor, updateAnchor] = useState<Span | null>(null);
+  const [smallScreen, setSmallScreen] = useState(!!narrow?.matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modal, updateModal] = useState<Modal>();
   const [remove, setRemove] = useState<Book>();
@@ -111,6 +113,8 @@ function App() {
   const reading = useRef<HTMLDivElement>(null);
   const settings = useReaderSettings(reading);
   const { immersive } = settings.prefs;
+  const { collapsed, toggleAssistant } = settings;
+  const sidebarHidden = !smallScreen && collapsed;
   const assistantButton = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const { restoreOffset, flush } = useReadingPosition(page, reading);
@@ -442,11 +446,16 @@ function App() {
     }
   };
   function showAssistant() {
-    if (narrow?.matches) setDrawerOpen(true);
-    else
+    if (smallScreen) {
+      setDrawerOpen(true);
+      return;
+    }
+    if (collapsed) toggleAssistant();
+    requestAnimationFrame(() =>
       panel.current
         ?.querySelector<HTMLInputElement>(".find input")
-        ?.focus({ preventScroll: true });
+        ?.focus({ preventScroll: true }),
+    );
   }
   const toggleMode = () => settings.change({ immersive: !immersive });
   useReadingControls({
@@ -454,6 +463,7 @@ function App() {
     immersive,
     blocked: !!modal || navigating,
     drawer: drawerOpen,
+    sidebarHidden,
     turn: changeChapter,
     contents: chapterList,
     assistant: showAssistant,
@@ -461,15 +471,21 @@ function App() {
     toggle: toggleMode,
   });
   useEffect(() => {
+    if (!narrow) return;
+    const resize = () => {
+      setSmallScreen(narrow.matches);
+      setDrawerOpen(false);
+    };
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
+  }, []);
+  useEffect(() => {
     if (!drawerOpen) return;
     const button = assistantButton.current;
     panel.current
       ?.querySelector<HTMLElement>(".closeAside")
       ?.focus({ preventScroll: true });
-    const close = () => setDrawerOpen(false);
-    narrow?.addEventListener("change", close);
     return () => {
-      narrow?.removeEventListener("change", close);
       if (narrow?.matches) button?.focus({ preventScroll: true });
     };
   }, [drawerOpen]);
@@ -516,14 +532,24 @@ function App() {
               </button>
               <button
                 ref={assistantButton}
-                className="icon assistantToggle"
+                className={
+                  smallScreen
+                    ? "icon assistantToggle"
+                    : "navBtn assistantToggle"
+                }
                 aria-label="前情助手"
                 aria-controls="reader-assistant"
-                aria-expanded={drawerOpen}
-                title="前情助手 (A)"
-                onClick={showAssistant}
+                aria-expanded={smallScreen ? drawerOpen : !collapsed}
+                title={
+                  smallScreen || collapsed ? "展开前情助手 (A)" : "收起前情助手"
+                }
+                onClick={smallScreen ? showAssistant : toggleAssistant}
               >
-                <MessageCircleQuestion size={21} />
+                {smallScreen ? (
+                  <MessageCircleQuestion size={21} />
+                ) : (
+                  <PanelRight size={18} />
+                )}
                 <span>前情助手</span>
               </button>
             </>
@@ -542,7 +568,7 @@ function App() {
         }}
       />
       {page && book ? (
-        <main className="shell layout">
+        <main className={"shell layout" + (sidebarHidden ? " solo" : "")}>
           <div className="reader" inert={drawerOpen}>
             <div className="readerBar">
               <button className="navBtn" onClick={chapterList}>
@@ -678,6 +704,7 @@ function App() {
           )}
           <div
             id="reader-assistant"
+            hidden={sidebarHidden}
             ref={panel}
             className={"asideWrap" + (drawerOpen ? " show" : "")}
             role={drawerOpen ? "dialog" : undefined}
@@ -693,7 +720,7 @@ function App() {
               rollback={rollback}
               gap={auto.gap}
               fail={fail}
-              close={() => setDrawerOpen(false)}
+              close={drawerOpen ? () => setDrawerOpen(false) : undefined}
             />
           </div>
         </main>

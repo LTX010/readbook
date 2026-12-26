@@ -66,9 +66,13 @@
   color: var(--accent);
   background: var(--pale);
 }
-.assistantToggle,
-.assistantToggle span {
-  display: none;
+.assistantToggle {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.assistantToggle[aria-expanded="true"] {
+  color: var(--accent);
+  font-weight: 600;
 }
 .chapterMeter {
   display: inline-flex;
@@ -184,11 +188,15 @@
     transform: translateY(-102%);
     pointer-events: none;
   }
-  /* The assistant stays in the reading layout, even with the toolbar hidden. */
+  /* Keep the assistant next to the text unless the reader explicitly folds it. */
   [data-immersive="true"] .layout {
     width: min(94%, calc(var(--measure) + 440px));
     grid-template-columns: minmax(0, 1fr) clamp(325px, 30vw, 380px);
     gap: clamp(20px, 3vw, 44px);
+  }
+  .layout.solo {
+    grid-template-columns: minmax(0, 900px);
+    justify-content: center;
   }
   [data-immersive="true"] :is(.readerBar, .readingTitle, .prose, .pageNav) {
     width: 100%;
@@ -327,8 +335,8 @@
   .bar .bookName {
     display: none;
   }
-  .assistantToggle {
-    display: flex;
+  .assistantToggle span {
+    display: none;
   }
   .preference button {
     min-height: 44px;

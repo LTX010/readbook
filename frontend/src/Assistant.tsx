@@ -34,7 +34,7 @@ type Props = {
   gap: boolean;
   preview: (s: Span) => void;
   fail: (e: unknown) => void;
-  close: () => void;
+  close?: () => void;
 };
 
 const labels: Record<string, string> = {
@@ -282,13 +282,15 @@ export function Assistant({
         <span className="badge">
           <ShieldCheck size={14} /> 仅限已读
         </span>
-        <button
-          aria-label="收起助手"
-          className="icon closeAside"
-          onClick={close}
-        >
-          <X size={19} />
-        </button>
+        {close && (
+          <button
+            aria-label="收起助手"
+            className="icon closeAside"
+            onClick={close}
+          >
+            <X size={19} />
+          </button>
+        )}
       </div>
       <div className="bounds">
         <BookmarkCheck size={17} />

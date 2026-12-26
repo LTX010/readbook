@@ -49,10 +49,21 @@ function initialSettings(): Preferences {
 
 export function useReaderSettings(reader: Reader) {
   const [prefs, setPrefs] = useState(initialSettings);
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem("assistant-collapsed") === "true",
+  );
   const anchor = useRef<ReadingPoint | undefined>(undefined);
-  function change(patch: Partial<Preferences>) {
+  function rememberPosition() {
     anchor.current =
       window.scrollY > 0 ? readingPoint(reader.current) : undefined;
+  }
+  function toggleAssistant() {
+    rememberPosition();
+    localStorage.setItem("assistant-collapsed", String(!collapsed));
+    setCollapsed(!collapsed);
+  }
+  function change(patch: Partial<Preferences>) {
+    rememberPosition();
     setPrefs((prev) => ({ ...prev, ...patch }));
   }
   useLayoutEffect(() => {
@@ -76,12 +87,14 @@ export function useReaderSettings(reader: Reader) {
       "--measure",
       { slim: "560px", regular: "700px", wide: "860px" }[prefs.width],
     );
+    localStorage.setItem(storageKey, JSON.stringify(prefs));
+  }, [prefs]);
+  useLayoutEffect(() => {
     if (reader.current && anchor.current)
       restorePoint(reader.current, anchor.current);
     anchor.current = undefined;
-    localStorage.setItem(storageKey, JSON.stringify(prefs));
-  }, [prefs, reader]);
-  return { prefs, change };
+  }, [prefs, collapsed, reader]);
+  return { prefs, change, collapsed, toggleAssistant };
 }
 
 export function ReaderSettings({
