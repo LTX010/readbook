@@ -259,7 +259,9 @@ class Session:
             hits = target.search(self.question, MAX_QUOTES, MAX_CHARS)
             spans = prioritize_group(target.term, self.question, target.prefix.text, hits)
         elif name == "search":
-            spans = target.search(self.question, count, budget)
+            # A follow-up often rediscovers its source. Allow for known passages
+            # while retrieving, then charge only new IDs against the budget below.
+            spans = target.search(self.question, count + len(self.spans), budget + self.chars)
         elif name == "relations":
             predicate, incoming = relation_filter(target.term, relation_question)
             edges = target.relations(prioritize=single, predicate=predicate, incoming=incoming)

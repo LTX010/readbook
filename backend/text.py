@@ -3,7 +3,9 @@
 import re
 from array import array
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from .bm25 import BM25Index
 
 MAX_BYTES = 50 * 1024 * 1024
 HEADING = re.compile(
@@ -66,6 +68,7 @@ class TextIndex:
     def __init__(self, text, starts):
         self.text = text
         self.starts = starts
+        self._bm25 = BM25Index()
         self.lines = array("I", [0])
         self.lines.extend(m.end() for m in re.finditer("\n", text))
 
@@ -94,7 +97,9 @@ class TextIndex:
         return dict(start=start, end=end, text=self.text[start:end], **self.position(start))
 
     def prefix(self, snap):
-        return Prefix(self.text[: snap.cursor], snap, self.lines)
+        if snap.cursor < self._bm25.cursor:
+            self._bm25 = BM25Index()
+        return Prefix(self.text[: snap.cursor], snap, self.lines, self._bm25)
 
 
 @dataclass
@@ -102,6 +107,7 @@ class Prefix:
     text: str
     scope: Snapshot
     lines: array
+    _bm25: BM25Index = field(default_factory=BM25Index, repr=False, compare=False)
 
     def selection(self, sel):
         if not 0 <= sel.start < sel.end <= len(self.text) or sel.end - sel.start > 24:
@@ -162,13 +168,27 @@ class Prefix:
 
     def candidates(self, sel, question, limit=8, budget=2200, cues=()):
         term = self.selection(sel)
+        if limit <= 0 or budget <= 0:
+            return []
+        if question:
+            self._bm25.update(self.text, search_passages, heading=HEADING)
+            ranked = self._bm25.rank(self.text, term, question, sel.start, limit, cues)
+        else:
+            ranked = self._relation_context(sel, term)
+        chosen = []
+        for a, b in ranked:
+            if b - a <= budget:
+                chosen.append((a, b))
+                budget -= b - a
+            if len(chosen) == limit:
+                break
+        # Keep BM25 order for the evidence filter. Public citations are sorted
+        # by offset when verified, and relation probes retain chronological order.
+        return chosen if question else sorted(chosen)
+
+    def _relation_context(self, sel, term):
+        """Unscored relation probes use their original nearest-mention policy."""
         anchors = {self.text.find(term), sel.start}
-        # A character's last dialogue may be far outside the recent mentions.
-        phrases = [term + cue for cue in cues]
-        for phrase in phrases:
-            pos = self.text.rfind(phrase)
-            if pos >= 0:
-                anchors.add(pos)
         for offset in [sel.start, len(self.text)]:
             for _ in range(12):
                 offset = self.text.rfind(term, 0, offset)
@@ -181,26 +201,17 @@ class Prefix:
             for i, (a, b) in enumerate(parts):
                 if a <= pos < b:
                     spans.update(parts[max(0, i - 1) : i + 2])
-        words = {question[i : i + 2] for i in range(len(question) - 1)}
-
-        def score(span):
-            a, b = span
-            quote = self.text[a:b]
-            overlap = sum(word in quote for word in words)
-            matched = any(phrase in quote for phrase in phrases)
-            return (not matched, -overlap, term not in quote, abs(a - sel.start), a)
-
-        chosen = []
-        for a, b in sorted(spans, key=score):
-            if b - a <= budget:
-                chosen.append((a, b))
-                budget -= b - a
-            if len(chosen) == limit:
-                break
-        return sorted(chosen)
+        return sorted(
+            spans, key=lambda s: (term not in self.text[s[0] : s[1]], abs(s[0] - sel.start), s[0])
+        )
 
 
-def sentences(text, start, end):
+def search_passages(text, start, end):
+    """Only retrieval tolerates a dropped closing quote in a terminated TXT paragraph."""
+    return sentences(text, start, end, for_search=True)
+
+
+def sentences(text, start, end, *, for_search=False):
     # Keep paragraph-level dialogue together whenever possible, including its speaker.
     out = []
     for line in text[start:end].splitlines(keepends=True):
@@ -210,7 +221,19 @@ def sentences(text, start, end):
         if not value:
             continue
         if len(value) <= 480 and (line.endswith("\n") or TERMINAL.search(value)):
-            if not any(value.count(o) > value.count(c) for o, c in [("“", "”"), ("「", "」")]):
+            missing = 0
+            if "“" in value:
+                missing += max(0, value.count("“") - value.count("”"))
+            if "「" in value:
+                missing += max(0, value.count("「") - value.count("」"))
+            # Some TXT editions use an ellipsis in place of a closing quote.
+            # Never infer a line break from the cursor or reach into the suffix.
+            if not missing or (
+                for_search
+                and missing == 1
+                and line.endswith("\n")
+                and re.search(r"[。！？.!?]…+$", value)
+            ):
                 out.append((a, a + len(value)))
             continue
         last = 0
