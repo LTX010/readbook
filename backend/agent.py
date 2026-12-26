@@ -163,6 +163,8 @@ class ReadingAgent:
                     if action.source or action.term:
                         raise Rejected("invalid_action")
                     break
+                if session.repeats_root_search(action):
+                    break
                 session.execute(action)
         else:
             # Selection-only adapters can still operate on a single lookup.
@@ -170,13 +172,14 @@ class ReadingAgent:
         if not session.spans:
             return []
         calls.append("select")
-        raw = await self.model.choose(session.payload())
+        payload, groups = session.selection_payload()
+        raw = await self.model.choose(payload)
         self.store.meta(scope.book_id, scope.revision)
         result = Answer.model_validate(raw)
         ids = [item.id for item in result.items]
         if (result.status == "EVIDENCE") != bool(ids):
             raise Rejected("invalid_selection")
-        return session.select(ids)
+        return session.select_model(ids, groups)
 
     def run_local(self, session, intent):
         if intent == "abstain":

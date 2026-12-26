@@ -3,6 +3,7 @@
 import re
 
 from .comparison import compare_times, comparison
+from .joint import linked_answer
 from .rules import VERBS, label
 from .text import HEADING
 
@@ -190,6 +191,9 @@ def select_evidence(session, spans, *, model=False):
             (span, line) for span, quote in sorted(quotes.items()) for line in statements(quote)
         ]
         return compare_times(term, question, sentences)
+    linked_answer_spans = linked_answer(term, question, quotes, text)
+    if linked_answer_spans is not None:
+        return linked_answer_spans
     checks, creator = support(term, question)
     focus = FILLERS.sub(" ", question.replace(term, " "))
     words = set(re.findall(r"(?=(\w\w))", focus))
