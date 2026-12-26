@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { q, fill, click, wait, select, line, readingClock } from "./dom.mjs";
 
 export async function agent() {
-  assert.equal(q("h1").textContent, "迟到的信");
+  assert.equal(q("h1").textContent, "石碑前的两次测验");
   await wait(
     () => q(".mode")?.textContent.includes("本地规则模式"),
     "Rules enabled",
@@ -15,12 +15,12 @@ export async function agent() {
     () => q(".bounds")?.textContent.includes("第 1 章"),
     "Marked progress",
   );
-  select(line("陆桥把信交给苏禾。"), "陆桥");
-  await wait(() => q(".term")?.textContent === "陆桥", "Character card");
+  select(line("萧炎与萧薰儿一同离开测验场。"), "萧炎");
+  await wait(() => q(".term")?.textContent === "萧炎", "Character card");
   await click("问前文");
   await click("第一次出现在哪里？");
   await wait(
-    () => q(".excerpt")?.textContent.includes("邮差"),
+    () => q(".excerpt")?.textContent.includes("三段斗之气"),
     "Previous quote",
   );
   q(".excerpt").click();
@@ -34,9 +34,9 @@ export async function agent() {
   q(".toolTrace summary").click();
   assert.match(q(".toolTrace ol").textContent, /沿第 1 步线索查首次提及/);
   assert.equal(document.querySelectorAll(".excerpt").length, 2);
-  assert.match(q(".excerpt").textContent, /苏禾回到雾港/);
+  assert.match(q(".excerpt").textContent, /萧薰儿在同一场测验/);
   await click("关系");
-  await wait(() => q(".edge")?.textContent.includes("苏禾"), "Relationship");
+  await wait(() => q(".edge")?.textContent.includes("萧薰儿"), "Relationship");
   await click("重置");
   await wait(
     () => q(".bounds")?.textContent.includes("暂无已读记录"),
@@ -44,7 +44,7 @@ export async function agent() {
   );
   assert(!q(".term") && !q(".edge"));
   await click("下一页");
-  await wait(() => q("h1")?.textContent === "燕子的左翼", "Chapter 2");
+  await wait(() => q("h1")?.textContent === "萧家的客人", "Chapter 2");
   await click("书架");
   await wait(() => q(".shelfItem"), "Shelf");
   console.log(
