@@ -59,7 +59,14 @@ const operations: Record<string, string> = {
 
 function ToolTrace({ answer, direct }: { answer: Answer; direct: boolean }) {
   const steps = answer.steps ?? [];
-  const mode = answer.engine === "rules" ? "本地规则检索" : "模型检索";
+  let mode = "本地规则检索";
+  if (answer.engine === "model") {
+    mode = answer.tools.includes("plan")
+      ? answer.tools.includes("select")
+        ? "模型规划与选证"
+        : "模型规划"
+      : "模型选证";
+  }
   return (
     <details className="notice toolTrace">
       <summary>

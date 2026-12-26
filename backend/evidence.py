@@ -279,7 +279,7 @@ def linked_positions(session, quotes):
     return linked
 
 
-def select_evidence(session, spans, *, model=False):
+def select_evidence(session, spans, *, model=False, direct=False):
     """Only remove unsupported spans. Never expand a model selection."""
     term, question = session.tools.term, session.question
     text = session.tools.prefix.text
@@ -296,7 +296,14 @@ def select_evidence(session, spans, *, model=False):
     if linked_answer_spans is not None:
         return linked_answer_spans
     checks, creator = support(term, question)
-    focus = FILLERS.sub(" ", question.replace(term, " "))
+    if direct and term:
+        # A name or alias alone cannot settle whether two people are the same.
+        other = re.search(
+            re.escape(term) + r"[和与跟]([\w·]{1,12}?)(?:是否|是不是|是|为)同一", question
+        )
+        if other:
+            checks.append(lambda line: other[1] in line)
+    focus = FILLERS.sub(" ", question.replace(term, " ") if term else question)
     words = set(re.findall(r"(?=(\w\w))", focus))
     linked = set()
     if model and not checks and re.search("出现|提到|提及|登场", question):
@@ -321,6 +328,11 @@ def select_evidence(session, spans, *, model=False):
             if not all(test(sentence) for test in checks):
                 continue
             score = sum(word in sentence for word in words)
+            # An automatically inferred name is a weaker signal than a reader's
+            # selection. A long question needs corroboration beyond that name
+            # and one common phrase, even if an attribute (e.g. a number) fits.
+            if direct and term and len(words) >= 10 and score * 3 < len(words):
+                continue
             if score or checks or span in linked or "发生了什么" in question:
                 scores.append(score)
         if scores:

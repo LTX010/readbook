@@ -346,7 +346,7 @@ export async function externalQuestions() {
       () => q(".excerpt")?.textContent.includes(expected),
       "Model answer",
     );
-    assert.match(q(".toolTrace").textContent, /模型检索/);
+    assert.match(q(".toolTrace").textContent, /模型规划与选证/);
   }
   await click("原文");
   await wait(() => q(".find input"), "Lookup");

@@ -206,9 +206,15 @@ def test_external_mode_in_all_question_fields(tmp_path):
         def __init__(self):
             self.ready = True
             self.questions = []
+            self.plans = []
 
         async def plan(self, data):
-            pytest.fail("Direct questions must skip planning")
+            self.plans.append(data["question"])
+            assert data["anchor"] == "" and "山顶" not in str(data)
+            if not data["observations"]:
+                return {"tool": "search"}
+            assert data["observations"][0]["ids"] == ["E1"]
+            return {"tool": "finish"}
 
         async def choose(self, data):
             self.questions.append(data["question"])
@@ -223,3 +229,4 @@ def test_external_mode_in_all_question_fields(tmp_path):
     model = ExternalStub()
     run_reader(tmp_path, "externalQuestions", app=create_app(tmp_path, model=model, samples=False))
     assert model.questions == ["谁捡起了伞？", "谁留下了信？", "谁捡起了伞？"]
+    assert model.plans == [q for q in model.questions for _ in range(2)]
