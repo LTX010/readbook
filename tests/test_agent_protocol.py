@@ -176,6 +176,7 @@ def test_direct_measurement_is_still_evidence(story):
         "魏松说：“如果下周达不到六段，那么就要离队。”",
         "“需要达到六段才能留队。”魏松说。",
         "魏松说测试最低要求是六段。",
+        "魏松郑重地说道：“测试至少要达到六段才能留队。”",
     ],
 )
 def test_minimum_and_observed_reading_are_different_facts(story, rule):
@@ -201,6 +202,14 @@ def test_minimum_and_observed_reading_are_different_facts(story, rule):
         "魏松说这次测试不到九分。",
         "魏松在场，沈遥说测试至少要九分。",
         "魏松说自己测试至少得了九分。",
+        "魏松从没说过测试至少要九分才能留队。",
+        "魏松从来不说测试至少要九分才能留队。",
+        "魏松没有说测试至少要九分才能留队。",
+        "魏松说自己刚刚入队，沈遥说测试至少要六分才能留队。",
+        "魏松只说过自己得了五分，测试至少要六分才能留队这句话是沈遥说的。",
+        "沈遥说测试至少要九分才能留队，魏松说他还不清楚。",
+        "魏松说测试至少要九分才能留队的消息是假的。",
+        "“测试至少要九分才能留队。”沈遥说，魏松表示赞同。",
     ],
 )
 def test_minimum_requires_a_supported_threshold(story, text):
@@ -308,6 +317,39 @@ def test_in_sentence_price_after_auction_setting(story):
     line = "拍卖古琴时，黎东出价八十两。"
     _, run = story(line, "古琴", BID_QUESTION)
     assert [item["text"] for item in run(None)["items"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", ["黎东为古琴出价八十两", PRICE + "\n为古琴出价的人是黎东"])
+@pytest.mark.parametrize(
+    "tail,accepted",
+    [
+        ("，是真的吗？", False),
+        ("，这绝不是事实。", False),
+        ("，后来证实这是假的。", False),
+        ("，这个消息并不可靠。", False),
+        ("，这个说法不对。", False),
+        ("，此事纯属捏造。", False),
+        ("，这只是传闻。", False),
+        ("，之后没有再出价。", True),
+        ("，他手头没有多少钱了。", True),
+        ("，余钱不多。", True),
+    ],
+)
+def test_bid_checks_what_the_later_clause_denies(story, prefix, tail, accepted):
+    text = prefix + tail
+    _, run = story(text, "古琴", "黎东为古琴出价多少？")
+
+    async def choose(data):
+        return {
+            "status": "EVIDENCE",
+            "items": [{"id": i, "kind": "QUOTE"} for i in data["evidence"]],
+        }
+
+    for model in (None, SimpleNamespace(ready=True, choose=choose)):
+        result = run(model)
+        assert result["fallback"] is None
+        assert [item["text"] for item in result["items"]] == (text.splitlines() if accepted else [])
+        assert (result["status"] == "INSUFFICIENT") != accepted
 
 
 def test_plain_search_preserves_followup_budget(story):

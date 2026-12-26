@@ -9,6 +9,16 @@ NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块钱?|万|亿|两(?:银子)?|钱|[金银]币?|币)")
 PRICE_LINE = re.compile(rf"[“「]{AMOUNT.pattern}[。！!…]*[”」]")
 BID = re.compile("开价|报价|出价|喊价|叫价|竞价")
+SPEECH = re.compile(r"说道|说|道|宣布|表示|强调|提醒")
+# A correction or a question can follow the entire numerical assertion.
+# Do not apply DENY to unrelated clauses about the bidder's remaining funds.
+DISPUTED = re.compile(
+    r"[？?]|不属实|并非事实|说法有误|误传|弄错了|否认|谣言|谣传|传闻|假消息|"
+    r"(?:不是|并非|绝非)(?:事实|真的|实情|如此)|(?:是|为)(?:假|错的)|"
+    r"不(?:真实|可靠|可信|确切|准确|成立|作数)|有待(?:确认|核实)|"
+    r"(?:消息|说法|声明|这话|此事|报价|价格|金额)(?:并|根本|完全)?(?:不对|有误|错了|存疑)|"
+    r"(?:纯属|只是|是|系)(?:捏造|虚构|杜撰|谣言)"
+)
 MEASUREMENT = re.compile("测出|测得|测量|测验|测试")
 MINIMUM = re.compile(
     r"(?:至少|最低|起码)(?:还|也)?(?:需要|必须|要|得|应)?(?:达到|拿到|考到|考|为|是)?"
@@ -40,6 +50,31 @@ def requirement_pattern(unit):
     )
 
 
+def attributed_requirement(speaker, sentence, match):
+    """Bind an affirmative reporting verb to this rule, including trailing dialogue tags."""
+    before = sentence[: match.start()]
+    tag = speaker.search(before)
+    if tag:
+        # A new speaker or a closed quotation ends the previous attribution.
+        gap = before[tag.end() :]
+        if SPEECH.search(gap) or re.search("[”」]", gap):
+            return False
+        if re.search(r"(?:是|由)[\w·]{2,8}(?:说|提出|宣布|制定)的", sentence[match.end() :]):
+            return False
+    else:
+        # A name later in ordinary narration cannot own an earlier rule.
+        if not re.search(r"[“「][^”」]*$", before):
+            return False
+        close = re.search(r"[”」]", sentence[match.end() :])
+        if not close:
+            return False
+        after = sentence[match.end() + close.end() :]
+        tag = speaker.search(after)
+        if not tag or SPEECH.search(after[: tag.start()]):
+            return False
+    return not re.search("没|未|不|并非|拒绝|听|转述", tag[1])
+
+
 def minimum_check(term, question):
     """A test may be the setting for a requirement, without any actual reading."""
     minimum = MINIMUM.search(question)
@@ -47,16 +82,16 @@ def minimum_check(term, question):
         return None
     requirement = requirement_pattern(minimum[1])
     speaker = None
-    if re.search(re.escape(term) + r"[^，。？！]{0,20}说", question):
-        speaker = re.compile(re.escape(term) + r"[\w·]{0,10}(?:说|道|宣布|表示|强调|提醒)")
+    if term and re.search(re.escape(term) + r"[^，。？！]{0,20}说", question):
+        speaker = re.compile(
+            rf"(?:^|[，,：:“”「」]){re.escape(term)}([\w·]{{0,10}}?)(?:{SPEECH.pattern})"
+        )
 
     def supported(sentence):
-        if label(sentence) in {"GUESS", "REPORTED"} or re.search("[？?]", sentence):
-            return False
-        if speaker and not speaker.search(sentence):
+        if label(sentence) in {"GUESS", "REPORTED"} or DISPUTED.search(sentence):
             return False
         match = requirement.search(sentence)
-        if not match:
+        if not match or (speaker and not attributed_requirement(speaker, sentence, match)):
             return False
         lead = re.split("[，,：:]", sentence[: match.start()])[-1]
         return not re.search("并非|不是|不必|无需|不用|未要求|不要求|不需要", lead)
@@ -145,7 +180,7 @@ def bid_answer(term, question, quotes, text):
     for anchor, statement in quotes.items():
         if term not in statement or label(statement) in {"GUESS", "REPORTED"}:
             continue
-        if re.search("不属实|并非事实|说法有误|误传|弄错了|否认", statement):
+        if DISPUTED.search(statement):
             continue
         amount = direct.search(statement)
         binding = amount or speaker.search(statement)
