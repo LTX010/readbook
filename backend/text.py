@@ -128,6 +128,9 @@ class Prefix:
             raise Problem()
         return term
 
+    def line_at(self, offset):
+        return bisect_right(self.lines, offset)
+
     def excerpt(self, start, end, radius=42):
         if not 0 <= start < end <= len(self.text):
             raise Problem()
@@ -135,7 +138,7 @@ class Prefix:
             "start": start,
             "end": end,
             "text": self.text[start:end],
-            "line": bisect_right(self.lines, start),
+            "line": self.line_at(start),
             "left": self.text[max(0, start - radius) : start],
             "right": self.text[end : end + radius],
         }

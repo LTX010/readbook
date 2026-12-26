@@ -54,6 +54,17 @@ const book = async () => (await (await fetch("/api/books")).json())[0];
 const line = (text) => byText(text, ".line p");
 const position = (row) => Number(row.dataset.pos);
 
+// Go through the native setter so React observes the input event.
+export function fill(selector, value) {
+  const input = q(selector);
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  ).set;
+  setter.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+
 function scrollToRow(row) {
   // jsdom has no layout. Put all earlier paragraphs above the sticky header.
   for (const el of document.querySelectorAll(".line p")) {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, FormEvent } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   ArrowUp,
   ChevronRight,
@@ -90,6 +90,59 @@ function ToolTrace({ answer, direct }: { answer: Answer; direct: boolean }) {
   );
 }
 
+function AnswerView({
+  answer,
+  direct,
+  preview,
+}: {
+  answer: Answer;
+  direct: boolean;
+  preview: Props["preview"];
+}) {
+  return (
+    <>
+      {answer.fallback && (
+        <p className="notice fallback" role="status">
+          {answer.fallback === "timeout"
+            ? "模型响应超时"
+            : answer.fallback === "unavailable"
+              ? "模型暂不可用"
+              : "模型结果未通过校验"}
+          ，本次已改用本地规则检索。
+        </p>
+      )}
+      <ToolTrace answer={answer} direct={direct} />
+      {answer.items.length === 0 && (
+        <p className="notice">在已读内容中未找到足够依据。</p>
+      )}
+      {answer.items.map((q) => (
+        <button
+          className="excerpt"
+          onClick={() => preview(q)}
+          key={`${q.start}-${q.end}`}
+        >
+          <span className="meta">
+            <QuoteIcon size={13} />
+            {labels[q.kind]} · 第 {q.line} 行
+            <ChevronRight size={14} />
+          </span>
+          {q.text}
+        </button>
+      ))}
+    </>
+  );
+}
+
+// A question mark also lets readers explicitly ask about an ambiguous short phrase.
+function isQuestion(value: string) {
+  return (
+    Array.from(value).length > 24 ||
+    /[?？\s]|谁|什么|怎么|怎样|如何|为什么|为何|哪[里儿个位次天年种件]|在哪|多久|多少|是否|有没有|能不能|几[次个点年天时]|[吗呢]$|请问|我忘了|想不起/.test(
+      value,
+    )
+  );
+}
+
 export function Assistant({
   page,
   anchor,
@@ -106,6 +159,10 @@ export function Assistant({
   const [tab, setTab] = useState(0);
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
+  const [lookupAnswer, setLookupAnswer] = useState<Answer>();
+  const [askingLookup, setAskingLookup] = useState(false);
+  const term = input.trim();
+  const questionMode = isQuestion(term);
   const [missing, setMissing] = useState(false);
   const [matches, setMatches] = useState<Mentions>();
   const [relations, setRelations] = useState<Relation[]>([]);
@@ -132,7 +189,9 @@ export function Assistant({
     });
   useEffect(() => {
     const id = ++request.current;
-    search.current++;
+    const searchId = ++search.current;
+    setLookupAnswer(undefined);
+    setAskingLookup(false);
     setAnswer(undefined);
     setBusy(false);
     setMatches(undefined);
@@ -148,7 +207,7 @@ export function Assistant({
       .then((data) => {
         if (request.current === id) {
           setMatches(data);
-          setInput(data.term);
+          if (search.current === searchId) setInput(data.term);
         }
       })
       .catch((e) => {
@@ -177,21 +236,48 @@ export function Assistant({
     };
   }, [tab, selected, status.analysis?.done]);
 
-  async function find(e: FormEvent) {
-    e.preventDefault();
-    if (!input.trim()) return;
+  function editLookup(value: string) {
+    search.current++;
+    setInput(value);
+    setMissing(false);
+    setLookupAnswer(undefined);
+    setAskingLookup(false);
+  }
+
+  async function lookup(asQuestion: boolean) {
+    if (!term || askingLookup) return;
     const id = ++search.current;
+    setMissing(false);
     try {
+      if (asQuestion) {
+        if (!book.cursor) {
+          setMissing(true);
+          return;
+        }
+        setAskingLookup(true);
+        setLookupAnswer(undefined);
+        // The shared lookup field replaces a previous name, even if its card is open.
+        const result = await call<Answer>("ask", {
+          question: term,
+          selection: null,
+        });
+        if (search.current !== id) return;
+        setLookupAnswer(result);
+        if (result.fallback) void status.refresh();
+        return;
+      }
       const data = await api<{ selection: Span | null }>(
         key + "/find",
         "POST",
-        { term: input.trim(), revision },
+        { term, revision },
       );
       if (search.current !== id) return;
       if (data.selection) setAnchor(data.selection);
       else setMissing(true);
     } catch (e) {
       if (search.current === id) fail(e);
+    } finally {
+      if (search.current === id) setAskingLookup(false);
     }
   }
 
@@ -340,40 +426,50 @@ export function Assistant({
         </>
       ) : (
         <>
-          <form className="find" onSubmit={find}>
+          <form
+            className="find"
+            onSubmit={(e) => {
+              e.preventDefault();
+              e.currentTarget.querySelector("input")?.focus();
+              void lookup(questionMode);
+            }}
+          >
             <Search size={18} />
             <input
               value={input}
-              placeholder="在已读原文中查找…"
+              placeholder="查人名、线索或直接提问…"
               aria-label="查找已读原文"
-              maxLength={24}
-              onChange={(e) => {
-                setInput(e.target.value);
-                setMissing(false);
-              }}
+              maxLength={200}
+              onChange={(e) => editLookup(e.target.value)}
             />
             {input && (
               <button
                 aria-label="清空查找"
                 type="button"
                 onClick={() => {
-                  setInput("");
-                  setMissing(false);
+                  editLookup("");
                   setAnchor(null);
                 }}
               >
                 <X size={16} />
               </button>
             )}
-            <button className="findGo" disabled={!input.trim()}>
-              查找
+            <button className="findGo" disabled={!term || askingLookup}>
+              {askingLookup ? "检索中" : questionMode ? "提问" : "查找"}
             </button>
           </form>
           {missing && (
             <div className="notice">
-              {book.cursor
-                ? "已读部分未找到这个写法。"
-                : "读到章末后会自动记录。"}
+              {book.cursor ? (
+                <>
+                  已读部分未找到这个写法。
+                  <button className="askInstead" onClick={() => lookup(true)}>
+                    按问题检索
+                  </button>
+                </>
+              ) : (
+                "读到章末后会自动记录。"
+              )}
             </div>
           )}
         </>
@@ -393,36 +489,11 @@ export function Assistant({
               </div>
             )}
             {answer && (
-              <>
-                {answer.fallback && (
-                  <p className="notice fallback" role="status">
-                    {answer.fallback === "timeout"
-                      ? "模型响应超时"
-                      : answer.fallback === "unavailable"
-                        ? "模型暂不可用"
-                        : "模型结果未通过校验"}
-                    ，本次已改用本地规则检索。
-                  </p>
-                )}
-                <ToolTrace answer={answer} direct={!selected} />
-                {answer.items.length === 0 && (
-                  <p className="notice">在已读内容中未找到足够依据。</p>
-                )}
-                {answer.items.map((q) => (
-                  <button
-                    className="excerpt"
-                    onClick={() => preview(q)}
-                    key={`${q.start}-${q.end}`}
-                  >
-                    <span className="meta">
-                      <QuoteIcon size={13} />
-                      {labels[q.kind]}
-                      <ChevronRight size={14} />
-                    </span>
-                    {q.text}
-                  </button>
-                ))}
-              </>
+              <AnswerView
+                answer={answer}
+                direct={!selected}
+                preview={preview}
+              />
             )}
             {selected && (
               <div className="suggest">
@@ -434,6 +505,10 @@ export function Assistant({
               </div>
             )}
           </>
+        ) : askingLookup ? (
+          <p className="notice">正在查找已读原文…</p>
+        ) : lookupAnswer ? (
+          <AnswerView answer={lookupAnswer} direct preview={preview} />
         ) : !matches ? (
           <div className="onboard">
             <BookDrawing />
@@ -453,8 +528,8 @@ export function Assistant({
                 <h3>{tab === 0 ? "划选文字，回看前情" : "查看人物关系"}</h3>
                 <p>
                   {tab === 0
-                    ? "选中正文中的人名或线索，查看首次与最近提及。也可以点“问前文”直接提问。"
-                    : "选中一个人名，查看原文明确提到的交付、同行、帮助和自称。"}
+                    ? "输入人名查找首次和最近提及，或直接问“那封信交给了谁？”"
+                    : "选中人名查看人物关系，或直接输入问题回查原文。"}
                 </p>
                 {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
               </>

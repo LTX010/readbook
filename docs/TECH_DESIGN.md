@@ -75,7 +75,7 @@ docs/                   本组文档
 - `revision` 每次修改已读边界时递增。每次导入生成新 `book_id`，即使文件名相同也不继承任何知识。前端每次导航增加请求序号。同一本书的跳章会等待尚未完成的已读标记写入，再读取新版本的页面。切换到其他书无需等待，原书的迟到响应不会触发跳转。
 - 后端 Python 使用码点切片。前端 DOM 选区偏移是 UTF-16 代码单元，按当前渲染片段计算 `Array.from(text.slice(0, domOffset)).length` 并加片段起点。反向定位也由片段内的码点到 DOM 偏移表转换。测试覆盖 emoji、扩展汉字、组合字符和跨节点选择。
 
-章节长度按换行归一化后的 Unicode 码点计算，包含标题和空白。服务端返回整章阈值 `min(10, 1 + ceil(章节长度 / 500))` 秒。前端用单调时钟累计同一本书、同一进度版本、同一章内连续翻页的阅读时间。页面隐藏、失焦、在提问框输入、打开对话框或窄屏助手遮挡正文时暂停。切章或刷新后重新计时，不持久化尚未完成的分页记录。
+章节长度按换行归一化后的 Unicode 码点计算，包含标题和空白。服务端返回整章阈值 `min(10, 1 + ceil(章节长度 / 500))` 秒。前端用单调时钟累计同一本书、同一进度版本、同一章内连续翻页的阅读时间。页面隐藏、失焦、在助手的查找或提问框输入、打开对话框或窄屏助手遮挡正文时暂停。切章或刷新后重新计时，不持久化尚未完成的分页记录。
 
 前端在末页底部可见或从末页向后翻页时检查时长。自动记录只提交章序号和视口，服务端根据进度版本和首个未读位置校验章节，自行计算章末。原有的 `cursor, confirm=true` 接口保留兼容性，阅读器仅在回退、重置时使用。回退后定位到新的已读边界。
 
@@ -345,7 +345,7 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 | `GET /books/{id}/page` | `start, limit` 或章序号 | 正文、起止位置、段落序号、章节范围、首个未读章、整章阈值 `read_seconds` | FR-02 |
 | `PATCH /books/{id}/progress` | `revision`、可选 `view_offset`，自动记录用 `auto_chapter`，回退用 `cursor, confirm=true` | `view_offset, cursor, revision`，自动记录另返回 `read_position` | FR-02、FR-08 |
 | `POST /books/{id}/mentions` | `revision, selection, before`，最后一项可选 | 首次、此前最近一次、已读命中分页及来源 | FR-03 |
-| `POST /books/{id}/ask` | `revision, question` 和可选的 `selection` | 状态、来源类别、原句与位置、执行步骤和回退原因 | FR-04 |
+| `POST /books/{id}/ask` | `revision, question` 和可选的 `selection` | 状态、来源类别、原句、起止位置、起始行号、执行步骤和回退原因 | FR-04 |
 | `GET /books/{id}/source` | `revision, start, end` | 经边界限制的来源原文及上下文 | FR-05 |
 | `POST /books/{id}/relations` | `revision, selection` | 快照内的节点、边、来源及局部覆盖状态 | FR-06 |
 | `GET /books/{id}/analysis` | `revision` | 已读范围的任务状态及模型可用性 | FR-07 |

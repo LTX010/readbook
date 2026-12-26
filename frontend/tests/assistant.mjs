@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
-import { q, click, wait, select, line, book, scrollToRow } from "./dom.mjs";
+import {
+  q,
+  fill,
+  click,
+  wait,
+  select,
+  line,
+  book,
+  scrollToRow,
+} from "./dom.mjs";
 
 const first = "林安在河滩捡到纸舟。";
 const transfer = "林安把纸舟交给苏禾。";
@@ -302,3 +311,17 @@ export const rollbackThenSwitch = () =>
   delayedResults({ rollback: true, switchBook: true });
 export const switchBooks = () =>
   delayedResults({ rollback: false, switchBook: true });
+
+export async function lateLookupAnswer() {
+  const old = holdNext("ask");
+  fill(".find input", "纸舟交给了谁？");
+  await click("提问");
+  await wait(() => old.body, "Old answer");
+  assert.equal(old.body.items[0].text, transfer);
+  fill(".find input", "谁捡到了纸舟？");
+  await click("提问");
+  await wait(() => q(".excerpt")?.textContent.includes(first), "New answer");
+  await old.deliver();
+  assert.match(q(".excerpt").textContent, /林安在河滩捡到纸舟/);
+  assert.doesNotMatch(q(".results").textContent, /苏禾/);
+}

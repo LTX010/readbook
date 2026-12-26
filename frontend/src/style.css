@@ -408,6 +408,10 @@ mark {
   width: 0;
   font-size: 13px;
 }
+.askInstead {
+  color: var(--green);
+  text-decoration: underline;
+}
 .findGo {
   font-weight: 500;
   color: var(--green);

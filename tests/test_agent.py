@@ -328,6 +328,7 @@ def test_direct_plot_question_respects_scope(client):
         assert [q["text"] for q in result["items"]] == [expected]
         item = result["items"][0]
         assert text[item["start"] : item["end"]] == expected and item["end"] <= end
+        assert item["line"] == text.count("\n", 0, item["start"]) + 1
     for query in [
         "钥匙交给了谁？",
         "谁把钥匙交给了苏禾？",

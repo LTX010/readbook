@@ -127,6 +127,7 @@ def test_card_answer_and_relation_sources(two_books):
         "switchPeople",
         "cachedResults",
         "latePreview",
+        "lateLookupAnswer",
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",
@@ -188,6 +189,7 @@ def test_automatic_chapter_progress(tmp_path, scenario):
     run_reader(tmp_path, scenario)
 
 
-def test_direct_question_without_selection(tmp_path):
+@pytest.mark.parametrize("scenario", ["directQuestion", "questionsInLookup"])
+def test_direct_question_without_selection(tmp_path, scenario):
     seed_story(tmp_path, read=True)
-    run_reader(tmp_path, "directQuestion")
+    run_reader(tmp_path, scenario)

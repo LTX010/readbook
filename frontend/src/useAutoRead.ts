@@ -54,7 +54,7 @@ export function useAutoRead(
       if (
         document.visibilityState !== "visible" ||
         !document.hasFocus() ||
-        document.activeElement?.closest(".question") ||
+        document.activeElement?.closest(".question, .find") ||
         (narrow?.matches && aside)
       )
         return;

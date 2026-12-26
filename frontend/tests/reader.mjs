@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { q, click, wait, select, line, readingClock } from "./dom.mjs";
+import { q, fill, click, wait, select, line, readingClock } from "./dom.mjs";
 
 export async function agent() {
   assert.equal(q("h1").textContent, "迟到的信");
@@ -57,14 +57,7 @@ export async function mentions() {
     [...document.querySelectorAll(".excerpt .meta")].map((el) =>
       el.textContent.trim(),
     );
-  // Enter a search via the native setter so React observes the input event.
-  const input = q(".find input");
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    "value",
-  ).set;
-  setter.call(input, "林安");
-  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  fill(".find input", "林安");
   await click("查找");
   await wait(() => q(".term")?.textContent === "林安", "Namesake card");
   assert.deepEqual(headings(), [
@@ -106,14 +99,8 @@ export async function directQuestion() {
   await click("问前文");
   await wait(() => q(".question input"), "Ask without selecting");
   assert(!q(".term") && !q(".find"));
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    "value",
-  ).set;
   const ask = (question) => {
-    const input = q(".question input");
-    setter.call(input, question);
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    fill(".question input", question);
     q(".question button").click();
   };
   ask("之前谁捡起了伞？");
@@ -141,4 +128,55 @@ export async function directQuestion() {
     "Back to direct questions",
   );
   assert.equal(q(".question input").value, "");
+}
+
+export async function questionsInLookup() {
+  const question = "之前谁捡起了伞";
+  fill(".find input", question);
+  await click("提问");
+  const result = await wait(() => q(".excerpt"), "Inline quote");
+  assert.match(result.textContent, /第 6 行.*白露捡起伞/);
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "原文");
+  result.click();
+  await wait(() => q("dialog .original"), "Inline preview");
+  assert.equal(q("dialog mark").textContent, "白露捡起伞。");
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close source");
+  await click("问前文");
+  await wait(() => q(".question input"), "Standalone question");
+  assert.equal(q(".question input").value, "");
+  fill(".question input", "谁留下了信？");
+  q(".question button").click();
+  await wait(
+    () => q(".excerpt")?.textContent.includes("医生留下信"),
+    "Separate answer",
+  );
+  await click("关系");
+  await wait(() => q(".find input")?.value === question, "Shared lookup");
+  fill(".find input", "谁去了山顶？");
+  await click("提问");
+  await wait(
+    () => q(".results").textContent.includes("未找到足够依据"),
+    "Hidden passage",
+  );
+  assert.equal(q(".tabs [aria-pressed=true]").textContent, "关系");
+  assert(!q(".excerpt"));
+  await click("问前文");
+  await wait(
+    () => q(".question input")?.value === "谁留下了信？",
+    "Preserved question",
+  );
+  assert.match(q(".excerpt").textContent, /医生留下信/);
+  await click("原文");
+  await wait(() => q(".find input"), "Back to search");
+  fill(".find input", "林安");
+  await click("查找");
+  await wait(() => q(".term")?.textContent === "林安", "Name card");
+  fill(".find input", "谁捡起了伞？");
+  await click("提问");
+  await wait(
+    () => q(".excerpt")?.textContent.includes("白露捡起伞"),
+    "Independent of old name",
+  );
+  assert(!q(".term"));
 }

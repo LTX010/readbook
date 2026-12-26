@@ -125,6 +125,7 @@ class ReadingTools:
                 "start": a,
                 "end": b,
                 "text": self.prefix.text[a:b],
+                "line": self.prefix.line_at(a),
                 "kind": label(self.prefix.text[a:b]),
             }
             for a, b in sorted(set(spans))

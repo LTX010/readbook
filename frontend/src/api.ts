@@ -42,7 +42,7 @@ export type Answer = {
     ids: string[];
   }[];
   fallback: string | null;
-  items: (Span & { text: string; kind: string })[];
+  items: (Span & { text: string; kind: string; line: number })[];
 };
 export type Relation = Span & {
   subject: string;
