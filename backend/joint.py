@@ -18,10 +18,16 @@ def nearby(text, first, second):
     return len(lines) <= 1 and not any(HEADING.fullmatch(line.strip("【】")) for line in lines)
 
 
+def reading_pattern(unit):
+    # Time spent waiting in minutes is not a score in points.
+    suffix = r"分(?!钟)" if unit == "分" else re.escape(unit)
+    return rf"{NUM}{suffix}"
+
+
 def measurement_result(question, unit, reply):
     """Match a result label, excluding a new person's name or an unrelated unit."""
-    found = re.match(rf"[“「]?([\w·]{{1,12}})[:：]\s*{NUM}{re.escape(unit)}", reply)
-    if not found or re.search("[？?]|未测|据说|可能|预计", reply):
+    found = re.match(rf"[“「]?([\w·]{{1,12}})[:：]\s*{reading_pattern(unit)}", reply)
+    if not found or DENY.search(reply) or re.search("未测|据说|可能|预计", reply):
         return False
     return found[1] in question or found[1] in {
         "结果",
@@ -41,8 +47,8 @@ def adjacent_answer(term, question, quotes, text):
     bid = BID.search(question) and re.search("多少|几[元万两]|什么价", question)
     name = re.search("真名|本名|全名", question)
     measurement = re.search(r"测出|测得|测量|测验|测试", question)
-    unit = re.search(r"(?:几|多少)([\w])", question)
-    if not (bid or name or (measurement and unit)):
+    unit = re.search(r"(?:几|多少)(分钟|\w)", question) if measurement else None
+    if not (bid or name or unit):
         return None
     candidates = []
     for anchor, statement in quotes.items():
@@ -52,10 +58,8 @@ def adjacent_answer(term, question, quotes, text):
             if (
                 not BID.search(statement)
                 or label(statement) in {"GUESS", "REPORTED"}
-                or re.search(
-                    rf"(?:没有|未|不曾|未曾|没|不)(?:{BID.pattern})|起拍价|拒绝|假如|如果",
-                    statement,
-                )
+                or DENY.search(statement)
+                or re.search(rf"未(?:{BID.pattern})|起拍价|假如", statement)
             ):
                 continue
             # If the question names the bidder, verify them in the attribution.
@@ -65,7 +69,7 @@ def adjacent_answer(term, question, quotes, text):
             if who and who[1] not in statement:
                 continue
             direct = re.search(rf"(?:{BID.pattern})(?:是|为|了|到)?\s*{AMOUNT.pattern}", statement)
-            if direct and not re.search("[?？]", statement):
+            if direct:
                 candidates.append((anchor,))
             elif re.search("之人|的人|的是|喊道|说道|报出", statement):
                 for span, reply in quotes.items():
@@ -74,6 +78,21 @@ def adjacent_answer(term, question, quotes, text):
                     ):
                         candidates.append((span, anchor))
             continue
+        if unit:
+            # A spectator or an absent participant cannot own the next reading.
+            if (
+                DENY.search(statement)
+                or label(statement) in {"GUESS", "REPORTED"}
+                or re.search("未参加|未能|未测|看着|望着|旁观|目睹|注视|观看", statement)
+                or not re.search("测|检验|触|按下", statement)
+            ):
+                continue
+            if re.search(
+                rf"(?:测[得出]|测试|测验|成绩|得分|读数|得)[了是为：:\s]*{reading_pattern(unit[1])}",
+                statement,
+            ):
+                candidates.append((anchor,))
+                continue
         for span, reply in quotes.items():
             if not nearby(text, anchor, span) or term in reply:
                 continue
@@ -82,15 +101,13 @@ def adjacent_answer(term, question, quotes, text):
                 and re.search("真名|本名|全名", statement)
                 and "？" in statement
                 and not text[anchor[1] : span[0]].strip()
-                and re.search(r"[“「].{0,18}(?:名叫|叫做|是叫|姓)[\w·]{1,8}", reply)
-                and not re.search("没[有]?说|不知道|不清楚|[？?]", reply)
+                and re.search(r"[“「].{0,18}(?:名叫|叫做|是叫|姓\w{1,2}[，,]?名)[\w·]{1,8}", reply)
+                and not DENY.search(reply)
+                and label(reply) not in {"GUESS", "REPORTED"}
             ):
                 candidates.append((anchor, span))
             if (
-                measurement
-                and unit
-                and re.search("测|检验|触|按下", statement)
-                and not re.search("没有|拒绝|未能|没能|不曾", statement)
+                unit
                 and not re.search(
                     "“|「|换人|接着是|轮到|换成|上前|下一位", text[anchor[1] : span[0]]
                 )
@@ -99,7 +116,8 @@ def adjacent_answer(term, question, quotes, text):
                 candidates.append((anchor, span))
     if candidates:
         return list(candidates[0]) if len(candidates) == 1 else []
-    return [] if bid else None
+    # A mention of the test alone cannot answer a request for a numeric reading.
+    return [] if bid or unit else None
 
 
 def reported_event(term, question, quotes, text):

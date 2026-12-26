@@ -139,6 +139,37 @@ def test_measurement_excludes_another_subject_or_unit(gap, reply):
     assert not linked_answer("赵青", "赵青测试得了几分？", quotes, text)
 
 
+@pytest.mark.parametrize(
+    "term,question,text",
+    [
+        ("赵青", "赵青测出了几米？", "赵青没参加测试。\n读数：八米。"),
+        ("赵青", "赵青测试得了几分？", "赵青看着李雨按下测试按钮。\n得分：九分。"),
+        ("赵青", "赵青测试得了几分？", "赵青按下测试按钮。\n轮到李雨上前。\n得分：九分。"),
+        ("赵青", "赵青测试得了几分？", "赵青按下测试按钮。\n读数：九分钟。"),
+        ("浮云", "浮云的真名叫什么？", "“浮云的真名叫什么？”\n“我只知道他姓王。”"),
+        ("浮云", "浮云的真名叫什么？", "“浮云的真名叫什么？”\n“他不叫做林澄。”"),
+        ("古画", "竞拍古画时，乔朗开价多少？", "“八百元。”\n为古画开价的人不是乔朗。"),
+    ],
+)
+def test_unproven_pairs_do_not_pass_as_joint_or_keyword_evidence(story, term, question, text):
+    session, run = story(text, term, question)
+    session.execute(Action(tool="search"))
+    assert session.payload()["joint_candidates"] == []
+    assert run(None)["status"] == "INSUFFICIENT"
+
+    async def choose(data):
+        ids = data["evidence"]
+        return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
+
+    result = run(SimpleNamespace(ready=True, choose=choose))
+    assert result["engine"] == "model" and result["status"] == "INSUFFICIENT"
+
+
+def test_direct_measurement_is_still_evidence(story):
+    _, run = story("赵青测试得了九分。", "赵青", "赵青测试得了几分？")
+    assert run(None)["status"] == "RAW_ONLY"
+
+
 def test_plain_search_preserves_followup_budget(story):
     text = "\n".join(f"秋水在第{i}天收到了来信。" for i in range(15))
     session, _ = story(text, "秋水", "秋水收到了什么？")
