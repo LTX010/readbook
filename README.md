@@ -95,6 +95,8 @@ uv run --frozen python scripts/eval_semantic.py --suite v2
 
 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
+加入 `--direct` 可直接提问，不传选区。加入 `--diagnose-evidence` 可在原报告旁生成脱敏的逐题证据诊断。运行 `--engine sglang` 需要本机模型服务就绪。两种入口的复跑命令、模型调用口径与基线结果见[评测说明](docs/EVALUATION.md)，旧功能与迁移进度见[功能矩阵](docs/FEATURE_MATRIX.md)。
+
 [《斗破苍穹》长篇独立评测](eval/doupo/README.md)使用本地小说文件，包含 50 组证据出现前后的配对问题和 32 次跨章回查。[BM25 复评](eval/doupo/bm25.md)分别统计候选是否找齐、最终引文是否命中以及误答和错误拒答。
 
 ### 前端回归测试
