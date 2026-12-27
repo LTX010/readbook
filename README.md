@@ -1,6 +1,6 @@
 # 前情 · ChapterWise
 
-支持离线阅读的 TXT 阅读器和可回退的前情查询 Agent。**默认使用 V2 架构，自动连接本机 SGLang**。连接未就绪或中断时，问答自动使用本地规则。外部模型仅在显式[配置并启用外部 API](docs/EXTERNAL_LLM.md) 后接收问题、选区和相关已读片段。
+支持离线阅读的 TXT 阅读器和可回退的前情查询 Agent。**迁移期默认使用 legacy 编排，自动连接本机 SGLang**。连接未就绪或中断时，问答自动使用本地规则。外部模型仅在显式[配置并启用外部 API](docs/EXTERNAL_LLM.md) 后接收问题、选区和相关已读片段。
 
 ## 在本机使用
 
@@ -21,7 +21,14 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 1. 首次使用会打开原创样书《雾港来信》。也可在右上角导入本地 UTF-8 TXT，单文件上限 50 MiB。用书架切书或删除应用副本。
 2. 顺着读到第一章末尾，前台阅读时间达标后自动记录已读，无需点击或确认。页面保留当前阅读位置。
 3. 在“原文”或“关系”栏输入“那封信当时交给了谁？”，回车即可查看带行号的已读原文。输入人名则查找原文提及。短语被识别为查找词时，可在末尾加问号。“问前文”也支持独立提问。先划选或查找“陆桥”，再点“问前文”，试试“和谁有来往？对方第一次出现在哪？”。展开回答下方的查找记录可查看每一步的来源，有引文时可点击返回原句。
-4. 回到已读段落，划选文字并点“回退到选区”，检查之后的关系和引文不再可见。点“重置”可清空已读范围。
+4. 划选姓名后点“形象”，或在“形象”栏直接输入姓名。遇到同名人物，先按身份和原句选人。卡片显示基本身份、AI 人物立绘和最多三条代表性言行。展开“立绘依据”可核对外貌描写。点引文或“身份关联”查看出处，按 `Esc` 返回。
+5. 回到已读段落，划选文字并点“回退到选区”，检查之后的关系和引文不再可见。点“重置”可清空已读范围。回退到身份揭示或外貌描写之前，依赖这些内容的旧图也会失效。
+
+**文字整理和立绘分别授权。** 本机文字模型可用时会按栏选证，服务故障或返回无效时改用本地规则。开发环境启用外部文字模型后，只有点击“使用外部模型整理”才会为人物卡发送姓名和相关已读原句。
+
+**本机立绘默认关闭。** 打开卡片不会生成图片。有可核实的外貌依据且本机服务已启用时，点击“生成立绘”才会把核实过的外貌特征交给本机服务，不发送书名、姓名或原文。有效缓存可直接复用。AI 示意图仅供参考。缺少依据、服务未启用或生成失败时，仍可查看文字和出处。
+
+开发者可按 [PortraitProvider 接口](backend/portrait.py) 接入可信的本机服务，在应用入口调用 `create_app(portrait_provider=provider)` 并重启。适配器的异步 `render(descriptions)` 返回静态 PNG 字节，服务、模型或画风变化时需更新 `version`。移除适配器并重启即可关闭立绘。若还要撤回“形象”入口，设置 `ENABLE_PROFILE=0` 后重启并刷新页面，无需清空书库。
 
 点章号左侧或章末导航栏中间的“目录”查看全部章名，输入章号或章名可跳转，点“定位当前章”返回正在阅读的条目。
 
@@ -44,23 +51,26 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 
 ### 默认启动与回退
 
-按上面的启动命令运行即可，无需设置环境变量。阅读器默认使用 `AGENT_VERSION=v2` 和 `ENABLE_INFERENCE=1`，通过 `http://127.0.0.1:30000/v1` 探测已启动的本机 SGLang。若未指定 `MODEL_NAME`，使用服务返回的首个模型。启动脚本只启动阅读器。
+按上面的启动命令运行即可，无需设置环境变量。阅读器默认使用 `AGENT_VERSION=legacy` 和 `ENABLE_INFERENCE=1`，通过 `http://127.0.0.1:30000/v1` 探测已启动的本机 SGLang。若未指定 `MODEL_NAME`，使用服务返回的首个模型。启动脚本只启动阅读器。
 
-访问[本机健康检查](http://127.0.0.1:8765/api/health) 查看 `agent_version` 和 `model_state`。默认架构为 `v2`，模型状态为 `ready` 时使用模型问答。`connecting` 和 `unavailable` 期间使用本地规则，服务恢复后自动重新启用模型。
+访问[本机健康检查](http://127.0.0.1:8765/api/health) 查看 `agent_version` 和 `model_state`。默认编排为 `legacy`，模型状态为 `ready` 时使用模型问答。`connecting` 和 `unavailable` 期间使用本地规则，服务恢复后自动重新启用模型。
 
 | 需要的行为 | 在启动前配置 |
 | --- | --- |
 | 关闭推理客户端，前台和后台均使用本地规则 | `ENABLE_INFERENCE=0` |
-| 使用旧版规划和选证协议 | `AGENT_VERSION=legacy` |
+| 试用两种提问入口共用的 V2 规划、事件记忆和核验 | `AGENT_VERSION=v2` |
+| 回退旧版编排，保留同一模型 | `AGENT_VERSION=legacy` |
+| V2 允许一次本机漏选重选，默认关闭 | `ENABLE_LOCAL_RESELECTION=1` |
+| 关闭事件记忆或关闭复核补查，分别独立对照 | `ENABLE_EVENT_MEMORY=0` 或 `ENABLE_REVIEW_SEARCH=0` |
 | 连接其他本机端口或指定模型 | 设置 `SGLANG_BASE_URL` 或 `MODEL_NAME` |
 
-已有环境变量优先于默认值。修改后重启阅读器生效。
+已有环境变量优先于默认值。修改后重启阅读器生效。首次使用本版本前，停写并备份书库或使用 SQLite 在线备份。首次打开会迁移到数据库版本 3，已完成的关系抽取保留，事件索引在后台补建。切换编排无需清空书库。详见[迁移与回退](docs/AGENT_ARCHITECTURE.md#兼容与回滚)。
 
 ### 运行边界
 
 - [运行器](backend/reading_agent/runtime/orchestrator.py) 在本机问答中为模型排队、规划、分析、反思和补查共用 12 秒。请求期间进度变化会终止问答。明确拒答、冲突或校验不完整时显示依据不足。
 - [证据筛选](backend/reading_agent/evidence/checks/support.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
-- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
+- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节且未能在本轮修正时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
 - [时间对照](backend/reading_agent/evidence/checks/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
 - [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每个模型会话合计最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。
@@ -115,7 +125,7 @@ uv run --frozen python scripts/eval_semantic.py --suite v2
 
 本机模型验收可用 `uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version v2 --suite seed` 复现 #43 的跨章与回退场景，换成 `--suite station` 可运行新故事。脚本会独立报告模型和规则降级，当前实测限制见[评测记录](docs/EVALUATION.md)。
 
-`eval_semantic.py` 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
+`eval_semantic.py` 支持 `--direct` 省略选区和 `--diagnose-evidence` 另存逐题脱敏诊断。默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
 [《斗破苍穹》长篇独立评测](eval/doupo/README.md)使用本地小说文件，包含 50 组证据出现前后的配对问题和 32 次跨章回查。[BM25 复评](eval/doupo/bm25.md)分别统计候选是否找齐、最终引文是否命中以及误答和错误拒答。
 

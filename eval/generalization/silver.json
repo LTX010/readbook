@@ -1,0 +1,5 @@
+[
+  {"id":"early","cursor":19,"question":"周岚把银钥匙交给了谁，接手者将它藏在哪里？","selection":[7,9],"evidence":[]},
+  {"id":"complete","cursor":46,"question":"周岚把银钥匙交给了谁，接手者将它藏在哪里？","selection":[7,9],"evidence":[[7,18],[26,45]]},
+  {"id":"rollback","cursor":19,"question":"周岚把银钥匙交给了谁，接手者将它藏在哪里？","selection":[7,9],"evidence":[]}
+]
