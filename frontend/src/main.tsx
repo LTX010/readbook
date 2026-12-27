@@ -67,9 +67,14 @@ function Dialog({
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
+    const trigger = document.activeElement;
     dialog.showModal();
     // Close before unmount so the browser can restore focus to the source.
-    return () => dialog.close();
+    return () => {
+      dialog.close();
+      if (trigger instanceof window.HTMLElement && trigger.isConnected)
+        trigger.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog
@@ -103,6 +108,7 @@ function App() {
   const [page, setPage] = useState<Page>();
   const [books, setBooks] = useState<ShelfBook[]>([]);
   const [ready, setReady] = useState(false);
+  const [unreadName, setUnreadName] = useState("");
   const [anchor, updateAnchor] = useState<Span | null>(null);
   const [smallScreen, setSmallScreen] = useState(!!narrow?.matches);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -143,6 +149,7 @@ function App() {
   // A preview belongs to the selection and dialog that requested it.
   const setAnchor = (next: Span | null) => {
     dialog.current++;
+    setUnreadName("");
     updateAnchor(next);
   };
   const setModal = (next?: Modal) => {
@@ -387,7 +394,7 @@ function App() {
       await init();
     }
   }
-  async function preview(span: Span) {
+  async function preview(span: Span, signal?: AbortSignal) {
     if (!book) return;
     const id = ++dialog.current;
     try {
@@ -400,8 +407,12 @@ function App() {
           span.start +
           "&end=" +
           span.end,
+        "GET",
+        undefined,
+        { signal },
       );
       if (
+        !signal?.aborted &&
         id === dialog.current &&
         matchesBook(data, book, [data]) &&
         data.start === span.start &&
@@ -411,7 +422,7 @@ function App() {
         setModal("source");
       }
     } catch (e) {
-      if (id === dialog.current) fail(e);
+      if (!signal?.aborted && id === dialog.current) fail(e);
     }
   }
   function select() {
@@ -439,6 +450,7 @@ function App() {
       return;
     }
     setAnchor({ start, end });
+    if (end > page.book.cursor) setUnreadName(selection.toString());
     setDrawerOpen(!!narrow?.matches);
   }
   const lines = page?.text.split("\n") || [];
@@ -736,6 +748,8 @@ function App() {
               key={book.id + ":" + book.revision}
               page={page}
               anchor={anchor}
+              unreadName={unreadName}
+              visible={smallScreen ? drawerOpen : !sidebarHidden}
               setAnchor={setAnchor}
               preview={preview}
               rollback={rollback}

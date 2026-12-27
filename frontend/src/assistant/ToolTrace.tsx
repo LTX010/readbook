@@ -24,7 +24,7 @@ export function ToolTrace({
   answer,
   direct,
 }: {
-  answer: Answer;
+  answer: Pick<Answer, "steps" | "tools" | "engine">;
   direct: boolean;
 }) {
   const steps = answer.steps ?? [];

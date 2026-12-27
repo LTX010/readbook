@@ -75,6 +75,7 @@ export type Relation = Span & {
   object: string;
 };
 export type Analysis = Pick<ReadingScope, "book_id" | "revision"> & {
+  profiles?: boolean;
   agent_version?: "legacy" | "v2";
   model: boolean;
   external: boolean;
@@ -97,6 +98,11 @@ const messages: Record<string, string> = {
   SCOPE_CHANGED: "阅读进度已变更，已刷新当前页面",
   BOOK_NOT_FOUND: "书籍已移除",
   FILE_TOO_LARGE: "文件不能超过 50 MiB",
+  PROFILE_EXPIRED: "卡片已过期，请重新查找人物",
+  NO_APPEARANCE: "已读内容中缺少立绘依据",
+  PORTRAIT_CONFIG_CHANGED: "立绘配置已变更，请重新查找人物",
+  PORTRAIT_FAILED: "立绘生成失败，可稍后手动重试",
+  PORTRAIT_DISABLED: "本机立绘服务未启用",
   STORAGE_UNAVAILABLE: "本地存储暂不可用",
 };
 export class ApiError extends Error {
@@ -126,3 +132,28 @@ export async function api<T>(
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }
+
+export type ProfileSource = Span & Position & { text: string };
+export type ProfileFact = {
+  kind: string;
+  value?: string;
+  source: ProfileSource;
+  via?: ProfileSource;
+  max_input_end?: number;
+};
+export type Candidate = { value: string; source: ProfileSource };
+export type Character = ReadingScope &
+  Pick<Answer, "engine" | "tools" | "steps" | "fallback"> & {
+    name: string;
+    selection: Span;
+    candidate: number | null;
+    choices: Candidate[];
+    identity: ProfileFact[];
+    appearance: ProfileFact[];
+    highlights: ProfileFact[];
+    image: string | null;
+    profile_ref: string | null;
+    service: "local" | "disabled";
+    external: boolean;
+  };
+export type Portrait = ReadingScope & { image: string; profile_ref: string };

@@ -58,6 +58,7 @@ async def analysis(request: Request, key: str, revision: int):
         **store.analysis(key, revision),
         **model_status(request.app.state.model),
         agent_version=request.app.state.agent.version,
+        profiles=request.app.state.portraits is not None,
         revision=revision,
         book_id=key,
     )

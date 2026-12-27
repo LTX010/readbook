@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import {
+  UserRound,
   ArrowUp,
   Search,
   Network,
@@ -23,6 +24,7 @@ import {
 } from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
 import { AnswerView } from "./assistant/AnswerView";
+import { CharacterProfile } from "./assistant/CharacterProfile";
 import { ProfileCard } from "./assistant/ProfileCard";
 
 type Props = {
@@ -31,12 +33,14 @@ type Props = {
   setAnchor: (s: Span | null) => void;
   rollback: (end: number) => void;
   gap: boolean;
-  preview: (s: Span) => void;
+  unreadName: string;
+  visible: boolean;
+  preview: (s: Span, signal?: AbortSignal) => void;
   fail: (e: unknown) => void;
   close?: () => void;
 };
 
-const intents = ["原文", "问前文", "关系"];
+const intents = ["原文", "问前文", "关系", "形象"];
 const suggestions = [
   "第一次出现在哪里？",
   "上次在什么地方提到？",
@@ -67,6 +71,8 @@ export function Assistant({
   rollback,
   gap,
   preview,
+  unreadName,
+  visible,
   fail,
   close,
 }: Props) {
@@ -81,7 +87,7 @@ export function Assistant({
   const term = input.trim();
   const questionMode = isQuestion(term);
   const [missing, setMissing] = useState(false);
-  const [matches, setMatches] = useState<Mentions>();
+  const [matches, setMatches] = useState<Mentions & { anchor: Span }>();
   const [relations, setRelations] = useState<Relation[]>([]);
   const [answer, setAnswer] = useState<Answer>();
   const status = useAnalysis(key, revision, fail);
@@ -115,7 +121,7 @@ export function Assistant({
     setRelations([]);
     setInput("");
     setQuery("");
-    if (anchor) setTab(0);
+    if (anchor) setTab((tab) => (tab === 3 ? 3 : 0));
     setMissing(false);
     setLoading(false);
     if (!selected) return;
@@ -123,7 +129,7 @@ export function Assistant({
     call<Mentions>("mentions")
       .then((data) => {
         if (request.current === id && validMentions(data, book)) {
-          setMatches(data);
+          setMatches({ ...data, anchor: selected });
           if (search.current === searchId) setInput(data.term);
         }
       })
@@ -220,7 +226,11 @@ export function Assistant({
     try {
       const r = await call<Mentions>("mentions", { before: matches.before });
       if (request.current === id && validMentions(r, book))
-        setMatches({ ...r, hits: matches.hits.concat(r.hits) });
+        setMatches({
+          ...r,
+          anchor: matches.anchor,
+          hits: matches.hits.concat(r.hits),
+        });
     } catch (e) {
       if (request.current === id) fail(e);
     } finally {
@@ -262,7 +272,12 @@ export function Assistant({
         {book.cursor > 0 && <button onClick={() => rollback(0)}>重置</button>}
       </div>
       <div className="tabs">
-        {[BookOpen, MessageCircleQuestion, Network].map((Icon, i) => (
+        {[
+          BookOpen,
+          MessageCircleQuestion,
+          Network,
+          ...(status.analysis?.profiles ? [UserRound] : []),
+        ].map((Icon, i) => (
           <button key={i} aria-pressed={tab === i} onClick={() => setTab(i)}>
             <Icon size={16} />
             {intents[i]}
@@ -274,7 +289,17 @@ export function Assistant({
           已启用外部模型。提问时，问题、选中的词和相关已读片段可能发送给模型服务商。
         </p>
       )}
-      {tab === 1 ? (
+      {tab === 3 ? (
+        <CharacterProfile
+          key={anchor?.start + ":" + anchor?.end}
+          book={book}
+          anchor={selected}
+          name={matches?.anchor === selected ? matches.term : unreadName}
+          visible={visible}
+          preview={preview}
+          fail={fail}
+        />
+      ) : tab === 1 ? (
         <>
           {selected && matches && (
             <div className="questionContext">
@@ -375,92 +400,94 @@ export function Assistant({
           )}
         </>
       )}
-      <div className="results" aria-live="polite">
-        {tab === 1 ? (
-          <>
-            {!selected && !answer && !busy && (
-              <div className="onboard">
-                <MessageCircleQuestion
-                  size={36}
-                  strokeWidth={1.4}
-                  aria-hidden
+      {tab !== 3 && (
+        <div className="results" aria-live="polite">
+          {tab === 1 ? (
+            <>
+              {!selected && !answer && !busy && (
+                <div className="onboard">
+                  <MessageCircleQuestion
+                    size={36}
+                    strokeWidth={1.4}
+                    aria-hidden
+                  />
+                  <h3>{book.cursor ? "想回忆哪段情节？" : "暂无已读内容"}</h3>
+                  <p>
+                    {book.cursor
+                      ? "写下还记得的人物、地点或物件，例如“那封信交给了谁？”"
+                      : "读完第一章后，就可以直接提问。"}
+                  </p>
+                </div>
+              )}
+              {answer && (
+                <AnswerView
+                  answer={answer}
+                  direct={!selected}
+                  preview={preview}
                 />
-                <h3>{book.cursor ? "想回忆哪段情节？" : "暂无已读内容"}</h3>
-                <p>
-                  {book.cursor
-                    ? "写下还记得的人物、地点或物件，例如“那封信交给了谁？”"
-                    : "读完第一章后，就可以直接提问。"}
-                </p>
-              </div>
-            )}
-            {answer && (
-              <AnswerView
-                answer={answer}
-                direct={!selected}
-                preview={preview}
-              />
-            )}
-            {selected && (
-              <div className="suggest">
-                {suggestions.map((q) => (
-                  <button
-                    key={q}
-                    disabled={!canAsk || busy}
-                    onClick={() => ask(q)}
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        ) : askingLookup ? (
-          <p className="notice">正在查找已读原文…</p>
-        ) : lookupAnswer ? (
-          <AnswerView answer={lookupAnswer} direct preview={preview} />
-        ) : !matches ? (
-          <div className="onboard">
-            {tab === 0 ? (
-              <BookOpen size={36} strokeWidth={1.4} aria-hidden />
-            ) : (
-              <Network size={36} strokeWidth={1.4} aria-hidden />
-            )}
-            {loading ? (
-              <h3>正在查找…</h3>
-            ) : anchor && !selected ? (
-              <>
-                <h3>选区超出已读范围</h3>
-                <p>
-                  {gap
-                    ? "请先读完前面跳过的章节。"
-                    : "读到章末后自动记录，届时即可查询。"}
-                </p>
-              </>
-            ) : (
-              <>
-                <h3>{tab === 0 ? "划选文字，回看前情" : "查看人物关系"}</h3>
-                <p>
-                  {tab === 0
-                    ? "输入人名查找首次和最近提及，或直接问“那封信交给了谁？”"
-                    : "选中人名查看人物关系，或直接输入问题回查原文。"}
-                </p>
-                {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
-              </>
-            )}
-          </div>
-        ) : (
-          <ProfileCard
-            matches={matches}
-            anchor={anchor}
-            preview={preview}
-            more={more}
-            loading={loading}
-            showRelations={tab === 2}
-            relations={relations}
-            notice={relationNotice(status)}
-          />
-        )}
-      </div>
+              )}
+              {selected && (
+                <div className="suggest">
+                  {suggestions.map((q) => (
+                    <button
+                      key={q}
+                      disabled={!canAsk || busy}
+                      onClick={() => ask(q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : askingLookup ? (
+            <p className="notice">正在查找已读原文…</p>
+          ) : lookupAnswer ? (
+            <AnswerView answer={lookupAnswer} direct preview={preview} />
+          ) : !matches ? (
+            <div className="onboard">
+              {tab === 0 ? (
+                <BookOpen size={36} strokeWidth={1.4} aria-hidden />
+              ) : (
+                <Network size={36} strokeWidth={1.4} aria-hidden />
+              )}
+              {loading ? (
+                <h3>正在查找…</h3>
+              ) : anchor && !selected ? (
+                <>
+                  <h3>选区超出已读范围</h3>
+                  <p>
+                    {gap
+                      ? "请先读完前面跳过的章节。"
+                      : "读到章末后自动记录，届时即可查询。"}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3>{tab === 0 ? "划选文字，回看前情" : "查看人物关系"}</h3>
+                  <p>
+                    {tab === 0
+                      ? "输入人名查找首次和最近提及，或直接问“那封信交给了谁？”"
+                      : "选中人名查看人物关系，或直接输入问题回查原文。"}
+                  </p>
+                  {!book.cursor && <p>在前台阅读并到达章末后自动记录。</p>}
+                </>
+              )}
+            </div>
+          ) : (
+            <ProfileCard
+              matches={matches}
+              anchor={anchor}
+              preview={preview}
+              more={more}
+              loading={loading}
+              showRelations={tab === 2}
+              relations={relations}
+              notice={relationNotice(status)}
+            />
+          )}
+        </div>
+      )}
       <AnalysisStatus {...status} />
     </aside>
   );
