@@ -3,6 +3,7 @@
 import re
 
 from ..contracts import Rejected, Span, ToolAction
+from ..evidence.checks import numbered
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
 from ..llm.schemas import TaskPlan
@@ -84,6 +85,12 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         "tools": tools,
         "replan_source": source,
     }
+    if numbered.reference(session.question):
+        # These questions require an exact identifier from a returned passage.
+        # Relation and actor indices cannot supply a subsequent object's use.
+        clues = numbered.identifiers(session.question, payload["evidence"])
+        tools = ("search", "person") if session.tools.term else ("search",)
+        payload.update(tools=tools, reference_terms=clues)
     if trace := observer.get():
         trace.call("replan" if source is not None else "act")
     raw = await model.act(payload)

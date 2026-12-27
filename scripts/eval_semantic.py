@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -336,6 +337,11 @@ async def main():
     parser.add_argument("--engine", choices=("rules", "sglang"), default="rules")
     parser.add_argument("--direct", action="store_true", help="Ask without passing a selection")
     parser.add_argument(
+        "--no-review-search",
+        action="store_true",
+        help="Disable the optional review lookup for this run, keeping all evidence checks",
+    )
+    parser.add_argument(
         "--diagnose-evidence",
         action="store_true",
         help="Write a separate redacted *.diagnostics.json report with per-step evidence coverage",
@@ -347,6 +353,8 @@ async def main():
     )
     parser.add_argument("--strict", action="store_true", help="Fail on any incorrect case")
     args = parser.parse_args()
+    if args.no_review_search:
+        os.environ["ENABLE_REVIEW_SEARCH"] = "0"
     diagnostics = (
         Diagnostics(args.suite, args.direct, args.engine) if args.diagnose_evidence else None
     )

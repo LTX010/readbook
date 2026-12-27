@@ -3,7 +3,7 @@
 import re
 
 from ..contracts import Action
-from ..evidence.checks import direct, grounding, records, roles
+from ..evidence.checks import direct, grounding, numbered, records, roles
 from ..evidence.checks.comparison import TIME
 from ..evidence.checks.joins import TRANSFER, normalize_item
 from ..evidence.checks.references import NAME, PRONOUN, ROLE, SIBLINGS, certain, role_terms
@@ -62,6 +62,14 @@ def search_candidates(session, target, window):
     """None delegates to the normal registry. The caller owns authorization and charging."""
     q = direct.clean(session.question)
     term = target.term
+    if term and numbered.reference(q):
+        target.calls.append("search")
+        return _matches(
+            target.prefix,
+            [(term,)],
+            lambda line: bool(numbered.identifiers(q, {0: line})),
+            window.slots,
+        )
     owner, request = direct.role_query(q)
     if request:
         step = roles.chain(request, owner, observed(session))
@@ -249,6 +257,12 @@ def _occupation_links(session):
 
 
 def followup_action(session):
+    if numbered.reference(session.question):
+        quotes = {eid: session.quote(eid) for eid in session.spans}
+        for eid, terms in numbered.identifiers(session.question, quotes).items():
+            for word in terms:
+                if ("search", word, None) not in session.seen:
+                    return Action(tool="search", source=eid, term=word)
     q = direct.clean(session.question)
     root = session.tools.term
     if review_occupations(session.question, {}) is not None:
@@ -267,7 +281,8 @@ def followup_action(session):
 
 def linked_search(q):
     return bool(
-        direct.ROLE_HEAD.match(q)
+        numbered.reference(q)
+        or direct.ROLE_HEAD.match(q)
         or direct.HANDOVER.match(q)
         or direct.TIMESPAN.search(q)
         or direct.CONTAINER.match(q)

@@ -3,7 +3,7 @@
 from ..contracts import EvidenceGroup, ReviewResult
 from ..guardrails.budget import MAX_CITATIONS
 from ..memory.proof import review as review_events
-from .checks import comparison, grounding, handoff, numeric, reasoning, roles
+from .checks import comparison, grounding, handoff, numbered, numeric, reasoning, roles
 from .checks.direct import review_direct
 from .checks.discourse import Proof
 from .checks.joint import linked_answer
@@ -29,6 +29,9 @@ def _path(session, quotes):
     occupations = review_occupations(question, quotes)
     if occupations is not None:
         return occupations
+    numbered_evidence = numbered.assess(question, term, quotes)
+    if numbered_evidence is not None:
+        return numbered_evidence
     task = session.handoff or handoff.passive_request(question)
     if task:
         return handoff.assess(session, task)

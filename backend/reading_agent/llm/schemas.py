@@ -83,6 +83,9 @@ def action_schema(data):
     # the cited sentence. Do not let the decoder concatenate a goal and a name.
     # Other passages retain arbitrary literal follow-ups, validated in resolve().
     linked = {}
+    for eid, terms in data.get("reference_terms", {}).items():
+        if eid in fields["source"]["enum"]:
+            linked[eid] = set(terms)
     for step in data.get("observations", []):
         for edge in step.get("links", []):
             eid = edge["id"]

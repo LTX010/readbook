@@ -21,7 +21,7 @@ from .state import Session
 
 
 def execute_once(session, action):
-    """A duplicate ends the attempt without a weaker rule-based retry."""
+    """Reject a duplicate before lookup. Never turn it into a rule-based retry."""
     try:
         session.execute(action)
     except Rejected as exc:
@@ -42,7 +42,12 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         if action is None:
             break
         if not execute_once(session, action):
-            session.record_review("plan", ReviewResult("unverified"), reason="duplicate")
+            # Stop retrieval. A complete, independently verified candidate group
+            # may still go to its first model selection under the same deadline.
+            review = review_candidates(session)
+            session.record_review("plan", review, reason="duplicate")
+            if review.code == "ready":
+                break
             return []
         if session.observations[-1].get("outcome") == "conflict":
             session.record_review("coverage", ReviewResult("conflict"))
