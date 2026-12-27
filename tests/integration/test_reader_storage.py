@@ -20,14 +20,17 @@ def test_reopen_recover_and_roll_back_fact_dependencies(tmp_path):
         key = store.add("station.txt", body.encode())["id"]
         store.progress(key, Change(revision=0, cursor=len(body), confirm=True))
         claimed = store.claim()
-        assert claimed == (key, 1, 0, len(body))
+        assert claimed[:4] == (key, 1, 0, len(body))
 
     store = Store(tmp_path, "v1-rules", samples=True)
     with closing(store.db):
-        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 3
         assert [book["id"] for book in store.books()] == [key]
-        assert store.claim() == claimed
+        retry = store.claim()
+        assert retry[:4] == claimed[:4] and claimed.token != retry.token
         store.finish(claimed, [edge])
+        assert store.facts.lookup(store.visible(key, 1).scope, "周柠") == []
+        store.finish(retry, [edge])
         assert store.facts.lookup(store.visible(key, 1).scope, "周柠") == [edge]
         # The quote fits at 10, but the extracting job used later text too.
         store.progress(key, Change(revision=1, cursor=10, confirm=True))
@@ -50,7 +53,7 @@ def test_background_gets_only_the_claimed_block_and_returns_book_positions(tmp_p
         key = store.add("test.txt", (first + last + "不可见。").encode())["id"]
         store.progress(key, Change(revision=0, cursor=len(first + last), confirm=True))
         job = store.claim()
-        assert job[2:] == (len(first), len(first + last))
+        assert job[2:4] == (len(first), len(first + last))
 
         class Block:
             async def extract(self, text, a, b):

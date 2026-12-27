@@ -2,20 +2,12 @@
 
 import re
 
-from ...language import DENY, VERBS, label
+from ...language import DENY, TRANSFER, label, normalize_item
 from ...memory.resolve import ALIAS, alias_evidence, owns_alias
 from .comparison import TIME
 
 NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 DATE = re.compile(rf"{NUM}月{NUM}[日号]|\d{{1,2}}[-/.]\d{{1,2}}")
-TRANSFER = re.compile(
-    rf"(?P<actor>[\w·]{{2,12}}?)[把将](?P<item>[\w·]{{1,12}}?)(?:{VERBS['GIVE']})"
-    r"了?(?P<recipient>[\w·]{2,8})(?=[，。；！]|$)"
-)
-
-
-def normalize_item(item):
-    return re.sub(r"^(?:这|那|一)[枚封本张把份只个件盘台支]", "", item)
 
 
 def transfer_item(text, subject, recipient):

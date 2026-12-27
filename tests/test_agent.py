@@ -188,7 +188,7 @@ def test_resume_after_pipeline_switch(tmp_path, old_cursor, cursor):
         store = Store(tmp_path, "rules")
         if cursor:
             job = store.claim()
-            assert job == (key, 2, 0, cursor)
+            assert job[:4] == (key, 2, 0, cursor)
             store.finish(job, [])
         assert store.claim() is None
         count = int(cursor > 0)

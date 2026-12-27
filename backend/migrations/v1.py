@@ -1,4 +1,4 @@
-"""Original reader schema. Existing databases remain at user_version 1."""
+"""Original reader schema, also used to bootstrap a new database before migrations."""
 
 DDL = """
 PRAGMA foreign_keys = ON;

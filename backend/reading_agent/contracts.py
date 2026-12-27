@@ -50,13 +50,22 @@ class Observation(TypedDict):
     source: str
     ids: list[str]
     links: NotRequired[list[dict[str, str]]]
-    outcome: NotRequired[Literal["hit", "miss", "not_ready"]]
+    outcome: NotRequired[Literal["not_applicable", "miss", "hit", "conflict", "error", "not_ready"]]
 
 
 class ToolAction(ReadAction):
-    """The four reader capabilities. Finish only returns control to the runtime."""
+    """The reader capabilities. Finish only returns control to the runtime."""
 
-    tool: Literal["search", "person", "relations", "memory", "finish"]
+    tool: Literal["search", "person", "relations", "memory", "finish", "first", "previous"]
+
+
+@dataclass(frozen=True)
+class Origin:
+    """One independently valid route to a literal span in this attempt."""
+
+    tool: str
+    dependencies: tuple[str, ...]
+    max_input_end: int
 
 
 @dataclass
@@ -67,6 +76,7 @@ class Evidence:
     kind: str
     tools: set[str] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
+    origins: list[Origin] = field(default_factory=list)
 
 
 class FactLookup(Protocol):
@@ -76,7 +86,31 @@ class FactLookup(Protocol):
 
 
 EvidenceSpan = tuple[int, int]
-EvidenceGroup = tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EvidenceGroup:
+    required_ids: tuple[str, ...]
+    context_ids: tuple[str, ...] = ()
+    display_ids: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        required = set(self.required_ids)
+        if not self.display_ids:
+            object.__setattr__(
+                self,
+                "display_ids",
+                tuple(i for i in self.required_ids if i not in self.context_ids),
+            )
+        if (
+            not self.display_ids
+            or len(required) != len(self.required_ids)
+            or len(set(self.display_ids)) != len(self.display_ids)
+            or len(set(self.context_ids)) != len(self.context_ids)
+            or set(self.context_ids) & set(self.display_ids)
+            or set(self.context_ids) | set(self.display_ids) != required
+        ):
+            raise Rejected("invalid_selection")
 
 
 @dataclass(frozen=True)
@@ -89,8 +123,31 @@ class QuestionRequest:
 
 @dataclass(frozen=True)
 class ReviewResult:
-    code: Literal["complete", "incomplete_selection", "abstain"]
+    code: Literal[
+        "complete",
+        "incomplete_selection",
+        "abstain",
+        "ready",
+        "verified",
+        "missing_fact",
+        "conflict",
+        "unverified",
+        "not_applicable",
+    ]
     missing_ids: tuple[str, ...] = ()
+    missing_facts: tuple[str, ...] = ()
+    source_ids: tuple[str, ...] = ()
+    allowed_actions: tuple[str, ...] = ()
+    groups: tuple[EvidenceGroup, ...] = ()
+
+    def feedback(self):
+        return {
+            "code": self.code,
+            "missing_ids": list(self.missing_ids),
+            "missing_facts": list(self.missing_facts),
+            "source_ids": list(self.source_ids),
+            "allowed_actions": list(self.allowed_actions),
+        }
 
 
 class QuestionTools(Protocol):

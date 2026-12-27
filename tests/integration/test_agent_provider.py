@@ -59,7 +59,7 @@ def test_explicit_legacy_uses_original_model_protocol(tmp_path, monkeypatch):
         assert second["source"] in first["ids"]
 
 
-def test_default_sglang_uses_v2_scoped_schemas_and_replans(tmp_path, monkeypatch):
+def test_explicit_v2_uses_scoped_schemas_and_replans(tmp_path, monkeypatch):
     async def send(self, request, **kwargs):
         assert (request.url.scheme, request.url.host, request.url.port) == (
             "http",
@@ -123,6 +123,7 @@ def test_default_sglang_uses_v2_scoped_schemas_and_replans(tmp_path, monkeypatch
 
     for key in ("ENABLE_INFERENCE", "AGENT_VERSION", "SGLANG_BASE_URL", "MODEL_NAME"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AGENT_VERSION", "v2")
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     monkeypatch.setattr("backend.main.Model", CountedModel)
     with TestClient(create_app(tmp_path, samples=False)) as client:

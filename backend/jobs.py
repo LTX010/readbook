@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 async def extract_job(store, job, model: Extractor | None):
     """Adapters see only this authorized block. Persist positions in book coordinates."""
-    key, revision, start, end = job
+    key, revision, start, end = job[:4]
     meta = store.meta(key, revision)
     if not 0 <= start < end <= meta["cursor"]:
         raise ValueError("invalid job range")
@@ -38,7 +38,8 @@ async def extract_job(store, job, model: Extractor | None):
 async def worker(store, model: Extractor | None = None):
     while True:
         if (model and (not model.ready or model.front)) or not (job := store.claim()):
-            await asyncio.sleep(0.5)
+            rebuilt = store.backfill_events() if not (model and model.front) else False
+            await asyncio.sleep(0.01 if rebuilt else 0.5)
             continue
         try:
             edges = await extract_job(store, job, model)

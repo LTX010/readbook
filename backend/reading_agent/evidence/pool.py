@@ -1,29 +1,57 @@
-"""Stable evidence IDs, deduplication and explicit group selection."""
+"""Request-local evidence IDs and alternative, acyclic provenance chains."""
 
-from ..contracts import Evidence, EvidenceSpan, Rejected
-from ..guardrails.budget import MAX_CITATIONS
+from ..contracts import Evidence, EvidenceSpan, Origin, Rejected
+from ..guardrails.budget import MAX_CHARS, MAX_CITATIONS, MAX_QUOTES
 from ..language import label
+from ..observations import observer
 
 
 class EvidencePool:
-    def __init__(self):
+    def __init__(self, scope=None, processing_version=None):
+        self.scope = scope
+        self.processing_version = processing_version
         self.spans: dict[str, EvidenceSpan] = {}
         self.evidence: dict[str, Evidence] = {}
         self.chars = 0
 
+    def _validate_source(self, edge, cursor):
+        if self.scope and any(
+            key in edge and edge[key] != getattr(self.scope, key) for key in ("book_id", "revision")
+        ):
+            raise Rejected("invalid_action")
+        if (
+            self.processing_version is not None
+            and edge.get("processing_version", self.processing_version) != self.processing_version
+        ):
+            raise Rejected("invalid_action")
+        if not 0 <= edge["start"] < edge["end"] <= edge["max_input_end"] <= cursor:
+            if trace := observer.get():
+                trace.invalid_candidate((edge["start"], edge["end"]))
+            raise Rejected("invalid_action")
+
     def register_evidence(self, spans, *, cursor, count, budget, action=None, edges=(), text=None):
+        if self.scope and cursor != self.scope.cursor:
+            raise Rejected("invalid_action")
+        source = action.source if action else ""
+        if source and not self.visible_origins(source, cursor):
+            raise Rejected("invalid_action")
         limits = {}
         for edge in edges:
+            self._validate_source(edge, cursor)
             span = (edge["start"], edge["end"])
             limits[span] = max(limits.get(span, 0), edge["max_input_end"])
         ids = {}
         known = {span: eid for eid, span in self.spans.items()}
+        count = min(count, MAX_QUOTES - len(known))
+        budget = min(budget, MAX_CHARS - self.chars)
         for a, b in spans:
             limit = limits.get((a, b), b)
-            if not 0 <= a < b <= limit <= cursor:
+            if not 0 <= a < b <= limit <= cursor or (text is not None and b > len(text)):
+                if trace := observer.get():
+                    trace.invalid_candidate((a, b))
                 raise Rejected("invalid_action")
             if (a, b) not in known:
-                if not count or b - a > budget:
+                if count <= 0 or b - a > budget:
                     continue
                 eid = f"E{len(self.spans) + 1}"
                 self.spans[eid] = (a, b)
@@ -34,39 +62,68 @@ class EvidencePool:
             eid = known[a, b]
             kind = label(text[a:b]) if text is not None else "QUOTE"
             item = self.evidence.setdefault(eid, Evidence(a, b, limit, kind))
-            item.max_input_end = max(item.max_input_end, limit)
-            if action:
-                item.tools.add(action.tool)
-                if action.source and action.source != eid:
-                    item.sources.add(action.source)
+            tool = action.tool if action else ""
+            if tool:
+                item.tools.add(tool)
             ids[a, b] = eid
-        # An old ID can be rediscovered via a longer input. Propagate that
-        # bound to descendants, including cycles, without allocating new IDs.
-        for _ in range(len(self.evidence)):
-            changed = False
-            for item in self.evidence.values():
-                for source in item.sources:
-                    if item.max_input_end < self.evidence[source].max_input_end:
-                        item.max_input_end = self.evidence[source].max_input_end
-                        changed = True
-            if not changed:
-                break
+            # Rediscovery along an existing chain is a hit, never a new
+            # justification for its own ancestor. Freeze each route at lookup
+            # time so a later disclosure cannot rewrite the earlier route.
+            if source:
+                if source == eid:
+                    continue
+                routes = [
+                    Origin(tool, (*origin.dependencies, source), max(origin.max_input_end, limit))
+                    for origin in self.visible_origins(source, cursor)
+                    if eid not in origin.dependencies
+                ]
+                if routes:
+                    item.sources.add(source)
+            else:
+                routes = [Origin(tool, (), limit)]
+            for route in routes:
+                if route not in item.origins:
+                    item.origins.append(route)
+                item.max_input_end = max(item.max_input_end, route.max_input_end)
         return ids
 
+    def visible_origins(self, eid, cursor):
+        """A raw hit can survive rollback even if a derived association cannot."""
+        item = self.evidence.get(eid)
+        if not item or not 0 <= item.start < item.end <= cursor:
+            return ()
+        return tuple(
+            route
+            for route in item.origins
+            if item.end <= route.max_input_end <= cursor
+            and eid not in route.dependencies
+            and len(set(route.dependencies)) == len(route.dependencies)
+            and all(
+                dep in self.evidence
+                and self.spans.get(dep) == (self.evidence[dep].start, self.evidence[dep].end)
+                and any(
+                    parent.dependencies == route.dependencies[:i]
+                    and self.evidence[dep].end <= parent.max_input_end <= route.max_input_end
+                    for parent in self.evidence[dep].origins
+                )
+                for i, dep in enumerate(route.dependencies)
+            )
+        )
+
     def within_scope(self, spans, cursor):
-        """Recheck the full inherited input bound before rendering an answer."""
+        """Check registered ranges and the inherited bound of this attempt."""
+        if self.scope and cursor != self.scope.cursor:
+            return False
         allowed = {
-            (item.start, item.end)
-            for item in self.evidence.values()
-            if 0 <= item.start < item.end <= item.max_input_end <= cursor
+            self.spans[eid]
+            for eid, item in self.evidence.items()
+            if self.spans.get(eid) == (item.start, item.end)
+            and item.end <= item.max_input_end <= cursor
+            and self.visible_origins(eid, cursor)
         }
         return all(span in allowed for span in spans)
 
-    def select(self, ids):
-        if (
-            len(ids) > MAX_CITATIONS
-            or len(ids) != len(set(ids))
-            or not set(ids) <= self.spans.keys()
-        ):
+    def select(self, ids, *, limit=MAX_CITATIONS):
+        if len(ids) > limit or len(ids) != len(set(ids)) or not set(ids) <= self.spans.keys():
             raise Rejected("invalid_selection")
         return [self.spans[eid] for eid in ids]

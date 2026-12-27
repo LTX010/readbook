@@ -1,5 +1,6 @@
 """Response schemas for scoped actions, evidence review and background extraction."""
 
+from copy import deepcopy
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -78,7 +79,40 @@ def action_schema(data):
     fields["source"].pop("default")
     fields["term"].pop("default")
     follow["required"] = ["tool", "source", "term"]
-    return {"anyOf": [root, follow]}
+    # For relational observations constrain a hop to an actual endpoint in
+    # the cited sentence. Do not let the decoder concatenate a goal and a name.
+    # Other passages retain arbitrary literal follow-ups, validated in resolve().
+    linked = {}
+    for step in data.get("observations", []):
+        for edge in step.get("links", []):
+            eid = edge["id"]
+            if eid not in fields["source"]["enum"]:
+                continue
+            for endpoint in (edge["subject"], edge["object"]):
+                if (
+                    endpoint
+                    and endpoint != step["term"]
+                    and len(endpoint) <= 24
+                    and not any(x.isspace() for x in endpoint)
+                    and endpoint in data["evidence"][eid]
+                ):
+                    linked.setdefault(eid, set()).add(endpoint)
+    if not linked:
+        return {"anyOf": [root, follow]}
+    branches = [root]
+    free = []
+    for eid in fields["source"]["enum"]:
+        if eid not in linked:
+            free.append(eid)
+            continue
+        hop = deepcopy(follow)
+        hop["properties"]["source"]["enum"] = [eid]
+        hop["properties"]["term"]["enum"] = sorted(linked[eid])
+        branches.append(hop)
+    if free:
+        fields["source"]["enum"] = free
+        branches.append(follow)
+    return {"anyOf": branches}
 
 
 def reflection_schema(data):
@@ -132,6 +166,13 @@ def output_schema(model, data):
         return reflection_schema(data)
     schema = model.model_json_schema()
     fields = schema["properties"]
+    if model is Links and data:
+        schema["$defs"]["Link"]["properties"]["id"]["enum"] = list(data)
+    if model is TaskPlan:
+        # Ask explicitly even when no text was selected. An empty anchor is valid.
+        fields["anchor"].pop("default", None)
+        schema["properties"] = {"anchor": fields.pop("anchor"), **fields}
+        schema["required"] = ["anchor", "intent", "goals"]
     if model is Analysis:
         fields["support"]["minItems"] = fields["support"]["maxItems"] = len(data["goals"])
         ids = fields["support"]["items"]

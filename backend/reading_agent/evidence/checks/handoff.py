@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass
 
-from ...language import DENY, VERBS, label
+from ...contracts import ReviewResult
+from ...language import DENY, UNCERTAIN, VERBS, label
+from .comparison import STAMP
 from .joins import TRANSFER, normalize_item
 
 GIVE = VERBS["GIVE"]
@@ -16,10 +18,6 @@ PLACE = re.compile(
 )
 TITLE = re.compile(
     r"^(?:档案员|测绘员|校对员|管理员|记录员|记者|裁判|船长|医生|队长)(?=[\w·]{2,4}$)"
-)
-UNCERTAIN = re.compile(
-    r"从未|未能|并没|计划|打算|假如|倘若|据传|据称|传闻|可能|想把|想将|将会|无人知晓|"
-    r"是假的|是假消息|谣言|误传|证伪|[？?]|吗(?=[。！…」”]|$)"
 )
 
 
@@ -198,3 +196,152 @@ def evidence(session, task, spans):
     if _conflict(session, person, item, transfer_end, action_start):
         return []
     return [first, session.spans[eid]]
+
+
+# V2 checks the complete observation set before inviting a selection.
+PASSIVE = re.compile(
+    rf"(?P<item>{ITEM})(?:被|由)(?P<actor>{NAME})(?:{GIVE})了?"
+    rf"(?P<recipient>{NAME})(?=[，。；！]|$)"
+)
+EARLIER = re.compile("此前|在此之前|早在|原先|先前|更早|昨天|昨日|前一天|回想|回忆|尚未接手")
+WHEN = re.compile(r"^(?:随后|后来|之后|接着|然后|当晚|当天|次日|翌日|又|再|才|便)+")
+
+
+def transfers(quote):
+    for pattern in (TRANSFER, PASSIVE):
+        for match in pattern.finditer(quote):
+            actor = WHEN.sub("", match["actor"])
+            item = normalize_item(match["item"])
+            boundary = "actor" if pattern is PASSIVE else "item"
+            verb = quote[match.end(boundary) : match.start("recipient")].removesuffix("了")
+            yield match, actor, item, verb, TITLE.sub("", match["recipient"])
+
+
+def passive_request(question):
+    match = re.fullmatch(
+        rf"({ITEM})(?:是)?(?:被|由)({NAME})({GIVE})了?(?:谁|哪位)[，,？?](.+)", question
+    )
+    if match:
+        item, actor, verb, rest = match.groups()
+        return request(f"{actor}把{item}{verb}谁，{rest}")
+    return None
+
+
+def unresolved_destination(question):
+    # A second clause changing the object must not reduce to a one-hop answer.
+    clauses = re.split("[，,？?]", question.rstrip("？?"), maxsplit=1)
+    return (
+        len(clauses) == 2
+        and re.search(rf"(?:{GIVE})了?(?:谁|哪位)$", clauses[0])
+        and PLACE.fullmatch(clauses[1])
+    )
+
+
+def _hour(stamp):
+    match = re.fullmatch(
+        r"(凌晨|清晨|上午|中午|下午|晚上)?([零〇一二两三四五六七八九十\d]+)(?:[点时]|[:：]\d\d)",
+        stamp,
+    )
+    if not match:
+        return None
+    day, hour = match.groups()
+    if hour.isdecimal():
+        value = int(hour)
+    else:
+        digits = "零一二三四五六七八九"
+        hours = [
+            *digits,
+            "十",
+            *("十" + d for d in digits[1:]),
+            "二十",
+            *("二十" + d for d in digits[1:4]),
+        ]
+        hour = hour.replace("两", "二").replace("〇", "零")
+        if hour not in hours:
+            return None
+        value = hours.index(hour)
+    return value + 12 if day in {"中午", "下午", "晚上"} and value < 12 else value
+
+
+def _chronological(first, second):
+    if EARLIER.search(second):
+        return False
+    if re.search("次日|翌日|第二天", second):
+        return True
+    before, after = STAMP.findall(first), STAMP.findall(second)
+    if not before or not after:
+        return True
+    if len(before) != 1 or len(after) != 1:
+        return False
+    a, b = _hour(before[0]), _hour(after[0])
+    return a is not None and b is not None and a < b
+
+
+def origins(session, task):
+    for eid in session.spans:
+        quote = session.quote(eid)
+        if label(quote) != "QUOTE" or DENY.search(quote) or UNCERTAIN.search(quote):
+            continue
+        for match, actor, item, verb, person in transfers(quote):
+            if task.joined:
+                if task.joined != actor + item:
+                    continue
+            elif actor != task.giver or (task.item and task.item != item):
+                continue
+            if not item or (task.verb and task.verb != verb):
+                continue
+            if person in {actor, "某人", "对方", "别人", "他人", "自己"}:
+                continue
+            if session.tools.term and session.tools.term not in (
+                actor,
+                item,
+                person,
+                match["recipient"],
+            ):
+                continue
+            yield eid, person, item, session.spans[eid][0] + match.end()
+
+
+def assess(session, task):
+    """Return a path, a blocking conflict, or a reliable lead for one search."""
+    matches = list(origins(session, task))
+    if len(matches) != 1:
+        return ReviewResult("conflict" if matches else "unverified")
+    source, person, item, boundary = matches[0]
+    name, obj = re.escape(person), re.escape(item)
+    passive = re.compile(rf"{obj}(?:被|由){name}(?={task.action})")
+    destinations = []
+    for eid, (start, _) in session.spans.items():
+        quote = session.quote(eid)
+        normalized = passive.sub(person + "把" + item, quote)
+        normalized = WHEN.sub("", normalized)
+        if match := _action_match(task, person, item, normalized):
+            if start < boundary or not _chronological(session.quote(source), quote):
+                return ReviewResult("conflict")
+            destinations.append((eid, start + match.start()))
+        elif (
+            person in quote
+            and item in quote
+            and task.action in quote
+            and (
+                EARLIER.search(quote)
+                or re.search("之前|早已|已经转交|从未|否认|未曾|没有把", quote)
+                or quote.count(task.action) > 1
+            )
+        ):
+            return ReviewResult("conflict")
+    until = destinations[0][1] if destinations else session.tools.prefix.scope.cursor
+    if len(destinations) > 1 or _conflict(session, person, item, boundary, until):
+        return ReviewResult("conflict")
+    for eid, (start, _) in session.spans.items():
+        for match, actor, goods, _, _ in transfers(session.quote(eid)):
+            if boundary <= start + match.start() < until and actor == person and goods == item:
+                return ReviewResult("conflict")
+    if not destinations:
+        return ReviewResult(
+            "missing_fact",
+            missing_facts=("recipient_action",),
+            source_ids=(source,),
+            allowed_actions=("search",),
+        )
+    return [session.spans[source], session.spans[destinations[0][0]]]

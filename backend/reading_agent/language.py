@@ -31,3 +31,19 @@ def label(text):
     if SELF_REPORT.search(text):
         return "SELF_REPORT"
     return "QUOTE"
+
+
+TRANSFER = re.compile(
+    rf"(?P<actor>[\w·]{{2,12}}?)[把将](?P<item>[\w·]{{1,12}}?)(?:{VERBS['GIVE']})"
+    r"了?(?P<recipient>[\w·]{2,8})(?=[，。；！]|$)"
+)
+
+
+def normalize_item(item):
+    return re.sub(r"^(?:这|那|一)[枚封本张把份只个件盘台支]", "", item)
+
+
+UNCERTAIN = re.compile(
+    r"从未|未能|并没|计划|打算|假如|倘若|据传|据称|传闻|可能|想把|想将|将会|无人知晓|"
+    r"是假的|是假消息|谣言|误传|证伪|[？?]|吗(?=[。！…」”]|$)"
+)

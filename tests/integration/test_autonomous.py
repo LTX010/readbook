@@ -307,8 +307,14 @@ def test_issue_43_three_sources_and_rollback(tmp_path, selection):
             answer = asyncio.run(
                 agent.run(book["id"], book["revision"], selection, case["question"])
             )
-            assert model.calls == ["understand", "act", "act", "act", "analyze", "reflect"]
+            # Both checkpoints must enter planning. The incomplete checkpoint
+            # stops at the coverage check, before any selection can hide the gap.
+            assert model.calls[:4] == ["understand", "act", "act", "act"]
+            if case["evidence"]:
+                assert model.calls[4:] == ["analyze", "reflect"]
+                assert model.selected[-1]
+            else:
+                assert not model.calls[4:] and model.selected == []
             assert answer["engine"] == "model" and not answer["fallback"]
             assert [[item["start"], item["end"]] for item in answer["items"]] == case["evidence"]
-            assert bool(model.selected[-1]) == bool(case["evidence"])
             assert answer["status"] == ("EVIDENCE" if case["evidence"] else "INSUFFICIENT")

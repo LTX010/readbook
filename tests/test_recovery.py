@@ -74,7 +74,7 @@ def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
         wait_for(
             lambda: client.get("/api/health").json(),
             {
-                "agent_version": "v2",
+                "agent_version": "legacy",
                 "model_state": "unavailable",
                 "model": False,
                 "external": False,
@@ -95,7 +95,7 @@ def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
         )
         assert (answer["engine"], answer["status"]) == ("rules", "RAW_ONLY")
         assert answer["items"][0]["text"] == TEXT
-        assert client.get(path + "/analysis?revision=1").json()["agent_version"] == "v2"
+        assert client.get(path + "/analysis?revision=1").json()["agent_version"] == "legacy"
 
 
 def test_disconnect_and_resume_without_manual_retry(tmp_path, monkeypatch):

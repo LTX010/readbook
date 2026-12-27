@@ -11,6 +11,7 @@ from ...text import sentences
 from ..contracts import Action, ToolAction
 from ..guardrails.scope import check_before_send
 from ..memory.extract import valid_relation
+from ..observations import observer
 from .prompts import ASK, EXTRACT, PLAN
 from .prompts.workflow import ACT, ANALYZE, REFLECT, UNDERSTAND
 from .schemas import Analysis, Answer, Links, Reflection, TaskPlan, output_schema
@@ -64,15 +65,32 @@ class Model:
                 "json_schema": {"name": schema.__name__, "schema": output_schema(schema, data)},
             },
         }
+        trace = (
+            observer.get()
+            if schema in (Action, Answer, TaskPlan, ToolAction, Analysis, Reflection)
+            else None
+        )
+        if trace:
+            trace.dispatch()
         try:
             response = await self.client.post("chat/completions", json=body)
         except httpx.TransportError:
             # Stop starting new requests until the monitor sees the service again.
             self.ready = False
             raise
+        if trace:
+            trace.response(
+                response.extensions.get("network_stream") is not None, response.status_code
+            )
         if response.is_server_error:
             self.ready = False
-        output = response.raise_for_status().json()["choices"][0]["message"]["content"]
+        payload = response.raise_for_status().json()
+        if trace:
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            count = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if type(count) is int and count >= 0:
+                trace.usage(count)
+        output = payload["choices"][0]["message"]["content"]
         return schema.model_validate_json(output)
 
     async def foreground(self, schema, prompt, data, tokens):

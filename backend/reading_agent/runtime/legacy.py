@@ -4,6 +4,7 @@ from ..contracts import Action, Rejected
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import Planner, Selector
 from ..llm.schemas import Answer
+from ..observations import observer
 
 
 def repeats_root_search(action, anchor, observations):
@@ -21,9 +22,14 @@ async def run_legacy(session, model: Selector | Planner, guard: ScopeGuard):
     if isinstance(model, Planner):
         while session.remaining:
             calls.append("plan")
-            raw = await model.plan(session.payload())
+            payload = session.payload()
+            if trace := observer.get():
+                trace.call("plan")
+            raw = await model.plan(payload)
             guard.recheck()
             action = Action.model_validate(raw)
+            if trace:
+                trace.validated(action.tool)
             if action.tool == "finish":
                 if action.source or action.term:
                     raise Rejected("invalid_action")
@@ -40,10 +46,15 @@ async def run_legacy(session, model: Selector | Planner, guard: ScopeGuard):
         raise Rejected("invalid_response")
     calls.append("select")
     payload, groups = session.selection_payload()
+    if trace := observer.get():
+        trace.call("choose")
     raw = await model.choose(payload)
     guard.recheck()
     result = Answer.model_validate(raw)
     ids = [item.id for item in result.items]
+    if trace:
+        trace.validated(result.status)
+        trace.selection(tuple(ids), tuple(groups.items()))
     if (result.status == "EVIDENCE") != bool(ids):
         raise Rejected("invalid_selection")
     return session.select_model(ids, groups)

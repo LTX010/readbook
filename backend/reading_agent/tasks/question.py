@@ -3,7 +3,7 @@
 import re
 
 from ..contracts import Span
-from ..evidence.checks import handoff
+from ..evidence.checks import direct, handoff
 from ..evidence.checks.relations import RELATION_VERB
 from ..evidence.checks.support import needs_explanation
 from ..language import ASK_SPEECH, FUTURE, VERBS
@@ -84,7 +84,7 @@ def followup(question):
     return None
 
 
-def question_subject(question):
+def _legacy_subject(question):
     """Use an explicit reference in the question, never a name guessed by the model."""
     question = re.sub(r"^(?:请问|还记得|前面|前文|之前|当时)[，, ]*", "", question.strip())
     # A reported opinion may be about someone else. Keep its full set of
@@ -118,10 +118,24 @@ def question_subject(question):
     return match[1]
 
 
-def direct_tools(tools, question, intent):
+def question_subject(question, *, text=None):
+    """Resolve a literal root for V2, retaining the public one-argument interface."""
+    q = direct.clean(question)
+    candidate = direct.topic(q, text)
+    if candidate and candidate in question:
+        return candidate
+    return None if direct.POSITION_START.match(q) else _legacy_subject(question)
+
+
+def direct_tools(tools, question, intent, *, v2=False):
     """Bind a literal question subject inside the same authorized snapshot."""
     task = handoff.request(question) if intent == "chain" else None
-    subject = task.subject(tools.prefix.text) if task else question_subject(question)
+    if task:
+        subject = task.subject(tools.prefix.text)
+    elif v2:
+        subject = question_subject(question, text=tools.prefix.text)
+    else:
+        subject = _legacy_subject(question)
     if subject:
         start = tools.prefix.text.rfind(subject)
         if start >= 0:

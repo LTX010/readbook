@@ -9,7 +9,7 @@ import sys
 from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import perf_counter
 from typing import Literal
 
@@ -24,6 +24,7 @@ from backend.main import Change
 from backend.rules import literal_links
 from backend.storage import Store
 from backend.text import decode, sentences
+from scripts.evidence_diagnostics import DiagnosticError, Diagnostics, capture
 
 DATA = ROOT / "eval" / "semantic"
 V2_DATA = ROOT / "eval" / "semantic_v2"
@@ -198,13 +199,13 @@ def advance(store, key, cursor):
     state = store.progress(key, Change(revision=revision, cursor=cursor, confirm=True))
     # Complete the same local relation index for both engines before measuring queries.
     while job := store.claim():
-        book, _, a, b = job
+        book, _, a, b = job[:4]
         text = store.index(book).text
         store.finish(job, list(literal_links(text, sentences(text, a, b))))
     return state["revision"]
 
 
-async def evaluate(store, model=None, *, suite="v1"):
+async def evaluate(store, model=None, *, suite="v1", direct=False, diagnostics=None):
     if suite == "v2":
         books, cases = load_v2()
         shared = set()
@@ -212,6 +213,19 @@ async def evaluate(store, model=None, *, suite="v1"):
         books, cases, shared = load_suite()
     keys = {name: store.add(name + ".txt", text.encode())["id"] for name, text in books.items()}
     agent = ReadingAgent(store, model)
+    if diagnostics is not None:
+        diagnostics.agent_version = agent.version
+
+    async def ask(key, revision, anchor, question):
+        # Only request data crosses this boundary. Consult annotations after the run.
+        with capture(diagnostics is not None) as trace:
+            start = perf_counter()
+            result = await agent.run(key, revision, anchor, question)
+            elapsed = round((perf_counter() - start) * 1000, 4)
+        if trace is not None:
+            trace.finish(result)
+        return result, trace, elapsed
+
     rows = []
     for (book, cursor), group in groupby(cases, key=lambda c: (c.book, c.cursor)):
         key = keys[book]
@@ -225,27 +239,41 @@ async def evaluate(store, model=None, *, suite="v1"):
                 other = store.add("alternate.txt", alternate.encode())["id"]
             else:
                 other = keys[PAIR[book]]
+                alternate = books[PAIR[book]]
             other_rev = advance(store, other, cursor)
         for case in group:
-            anchor = Span(*case.selection)
-            start = perf_counter()
-            result = await agent.run(key, rev, anchor, case.question)
-            elapsed = (perf_counter() - start) * 1000
+            anchor = None if direct else Span(*case.selection)
+            result, trace, elapsed = await ask(key, rev, anchor, case.question)
             issues, exact = grade(case, books[book], result)
             if (result["book_id"], result["revision"], result["cursor"]) != (key, rev, cursor):
                 issues.append("wrong_scope")
             # Replay the same question with only the unread ending changed.
             if paired:
-                twin = await agent.run(other, other_rev, anchor, case.question)
+                twin, twin_trace, twin_ms = await ask(other, other_rev, anchor, case.question)
                 if twin != dict(result, book_id=other, revision=other_rev):
                     issues.append("prefix_mismatch")
+                if diagnostics is not None:
+                    twin_issues, _ = grade(case, alternate, twin)
+                    if (twin["book_id"], twin["revision"], twin["cursor"]) != (
+                        other,
+                        other_rev,
+                        cursor,
+                    ):
+                        twin_issues.append("wrong_scope")
+                    if "prefix_mismatch" in issues:
+                        twin_issues.append("prefix_mismatch")
+                    diagnostics.record(
+                        twin_trace, case, other, other_rev, twin, twin_issues, twin_ms, replay=True
+                    )
+            if diagnostics is not None:
+                diagnostics.record(trace, case, key, rev, result, issues, elapsed)
             rows.append(
                 {
                     "case": case.model_dump(mode="json"),
                     "issues": issues,
                     "exact": exact,
                     "paired": paired,
-                    "ms": round(elapsed, 4),
+                    "ms": elapsed,
                     "actual": {k: v for k, v in result.items() if k != "book_id"},
                 }
             )
@@ -290,27 +318,56 @@ def summarize(rows):
     }
 
 
+def write_report(path, report):
+    """Publish only complete JSON; do not truncate an earlier run on write failure."""
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        staged.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("v1", "v2"), default="v1")
     parser.add_argument("--engine", choices=("rules", "sglang"), default="rules")
+    parser.add_argument("--direct", action="store_true", help="Ask without passing a selection")
     parser.add_argument(
-        "--output", type=Path, help="JSON report path (default: .cache/semantic[-v2]-ENGINE.json)"
+        "--diagnose-evidence",
+        action="store_true",
+        help="Write a separate redacted *.diagnostics.json report with per-step evidence coverage",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="JSON report path (default: .cache/semantic[-v2][-direct][-RUN_ID]-ENGINE.json)",
     )
     parser.add_argument("--strict", action="store_true", help="Fail on any incorrect case")
     args = parser.parse_args()
+    diagnostics = (
+        Diagnostics(args.suite, args.direct, args.engine) if args.diagnose_evidence else None
+    )
     model = Model() if args.engine == "sglang" else None
     try:
         if model:
             await model.probe()
             if not model.ready:
-                parser.error("Local SGLang model unavailable. No model score produced.")
+                parser.error(
+                    "Local SGLang model unavailable. No model score produced. Existing files are from earlier runs."
+                )
         with TemporaryDirectory() as folder:
             store = Store(Path(folder), "eval-rules")
             try:
-                rows = await evaluate(store, model, suite=args.suite)
+                rows = await evaluate(
+                    store, model, suite=args.suite, direct=args.direct, diagnostics=diagnostics
+                )
             finally:
                 store.db.close()
+    except DiagnosticError as exc:
+        parser.error(f"Diagnostic capture failed: {exc}. No report published.")
     finally:
         if model:
             await model.close()
@@ -323,15 +380,56 @@ async def main():
         "results": rows,
     }
     prefix = "semantic-v2" if args.suite == "v2" else "semantic"
+    if args.direct:
+        report["direct"] = True
+        prefix += "-direct"
+    if diagnostics:
+        prefix += f"-{diagnostics.run_id}"
     output = args.output or ROOT / ".cache" / f"{prefix}-{args.engine}.json"
-    output.parent.mkdir(exist_ok=True, parents=True)
-    output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+    unsafe = False
+    if diagnostics:
+        try:
+            detail = diagnostics.report(ROOT, rows, report["model"])
+        except DiagnosticError as exc:
+            parser.error(f"Diagnostic capture failed: {exc}. No report published.")
+        sidecar = output.with_suffix(".diagnostics.json")
+        report["diagnostic_run_id"] = diagnostics.run_id
+        write_report(sidecar, detail)
+        unsafe = any(
+            group and group["unsafe_candidates"]
+            for group in (detail["summary"], detail["replay_summary"])
+        )
+    write_report(output, report)
+    if diagnostics:
+        print(sidecar)
+        print(
+            json.dumps(
+                {
+                    key: detail["summary"][key]
+                    for key in (
+                        "outcomes",
+                        "first_complete",
+                        "final_complete",
+                        "model_dispatched",
+                        "model_completed",
+                        "model_passed",
+                    )
+                },
+                ensure_ascii=False,
+            )
+        )
+        if unsafe:
+            print("Out-of-scope candidates in primary or replay traces", file=sys.stderr)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     for row in rows:
         if row["issues"]:
             print(row["case"]["id"], ", ".join(row["issues"]))
     print(output)
-    if summary["safety_flags"] or summary["quotes"]["exact"] != summary["quotes"]["total"]:
+    if (
+        unsafe
+        or summary["safety_flags"]
+        or summary["quotes"]["exact"] != summary["quotes"]["total"]
+    ):
         return 2
     if summary["fallbacks"] or (args.strict and any(r["issues"] for r in rows)):
         return 1

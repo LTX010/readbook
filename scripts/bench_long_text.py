@@ -173,7 +173,7 @@ def hold_extraction(store):
     # Reserve a real in-flight write before the worker can finish the queue
     # during the 100 queries. Deliver its result after restart and deletion.
     while job := store.claim():
-        key, _, a, b = job
+        key, _, a, b = job[:4]
         text = store.index(key).text
         edges = list(literal_links(text, sentences(text, a, b)))
         if edges:
