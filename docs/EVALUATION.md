@@ -2,7 +2,7 @@
 
 ## 结构重构对照
 
-基线为 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f)。在相同正文、进度和规则关系索引上测试有选区与直接提问。每个入口单独跑一遍。逐题比较 `ReadingAgent.run` 的完整返回值，只忽略每次导入随机生成的 `book_id`。模型提示和动作、选证的 JSON Schema 也与基线相同。
+基线为 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f)。在相同正文、进度和规则关系索引上测试有选区与直接提问。每个入口单独跑一遍。逐题比较 `ReadingAgent.run` 的完整返回值，只忽略每次导入随机生成的 `book_id`。旧版规划、选证和后台抽取提示以及 `Action` 和 `Answer` 的 JSON Schema 均与基线相同。
 
 | 规则题集 | 有选区 | 直接提问 | 每个入口的未读后文替换 | 与主线返回一致 |
 | --- | --- | --- | --- | --- |
@@ -53,25 +53,36 @@ for suite in ("v1", "v2"):
 
 `eval_semantic.py` 在前台问答前用规则预建关系索引。`--engine sglang` 测量前台模型路径。`eval_doupo.py` 需要与[长篇标注](../eval/doupo/README.md)一致的本地书籍版本，正文不入库。`bench.py` 测量 500 万字后端导入与检索，完整浏览器长文测试另见 [README](../README.md#长文性能测试)。
 
-## 真实服务与双入口回归
+## 可控模型与双入口回归
 
-本机先启动兼容 `/v1/models` 和 `/v1/chat/completions` 的 SGLang。以下为 PowerShell 示例。
+[全流程评测](../scripts/eval_agent.py)在临时 SQLite 库中上传公开样例，更新进度，等待真实后台队列完成，检查旧版本返回 409，再分别向 `/ask` 直接提问和划选提问。它核对每条引文的书籍、版本、码点、行号和 `/source` 回查结果。只把问题、可选选区和进度版本交给应用。
+
+- [车站故事](../eval/generalization/station.json)覆盖早期读点、完整读点、改写、错误物品和回退。规则路径通过 10/10。[模拟 HTTP 服务](../tests/integration/test_agent_provider.py)在两个模型协议下各通过 10/10，含 V2 反思补查。
+- [可控模型](../tests/integration/test_autonomous.py)在 `seed-05` 的读点 268 取得赠种、帮助、职务三段原文，在读点 214 即使选中前两段也被拒答。两个入口都验证了这两个读点。另用四种工具分别核对交接物品，检查冲突、重复、越界、进度变化和缺失目标。
+- [排队测试](../tests/integration/test_queued_scope.py)在模型等待中回退或删书。[后台测试](../tests/integration/test_reader_storage.py)验证只发送当前块、还原全书坐标和终止过期批次。以上测试与真实模型质量分开计算。
+
+## 本机 SGLang 实测
+
+本机先启动兼容 `/v1/models` 和 `/v1/chat/completions` 的 SGLang。以下 PowerShell 命令分别验证新版和回滚协议。脚本只使用本机模型，服务不可用、抽取未执行或未通过验收时返回非零退出码。
 
 ```powershell
 $env:SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
 $env:MODEL_NAME = "Qwen2.5-1.5B-Instruct"
-uv run --frozen python scripts/eval_agent.py --engine sglang
+uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version v2 --suite seed
+uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version v2 --suite station
+uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version legacy --suite seed
+uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version legacy --suite station
 ```
 
-[全流程评测](../scripts/eval_agent.py)使用临时 SQLite 库，通过应用接口上传[原创车站故事](../eval/generalization/station.txt)，等候真实后台任务，再进行直接提问和划选提问。读点覆盖第一章、跨章、问题改写、错误物品和回退。脚本校验旧版本请求失效、实际引擎、引文区间、语气、原文回查及调用记录。输出只含样例编号、区间、动作、耗时、计数和状态等元数据。
+2026-12-27 在上述模型上测量。温度 0，前台总时限 12 秒。`workflow` 和 `extract` 提示版本均为 v1。V2 理解、单步动作、分析、反思和后台抽取的输出上限分别为 240、96、192、192、512 tokens。旧版 `plan` 和 `choose` 提示版本均为 v1，上限分别为 96 和 192 tokens。
 
-- 规则模式不创建模型客户端。5 组共 10 个请求通过，两个入口的引文一致。
-- [模拟 HTTP 测试](../tests/integration/test_agent_provider.py)验证适配器、规划、选证与后台任务集成。它不计入实机成绩。
-- 实机基线使用本机 `Qwen2.5-1.5B-Instruct`，温度 0，规划、选证、抽取提示均为 v1，输出上限分别为 96、192、512 tokens。主线与结构重构各跑一次，去掉延迟后逐项一致。每轮有 3 次后台抽取、20 次规划、2 次选证通过响应格式校验。计数不包括探活，也不代表证据正确。
+| 问答协议和故事 | 直接提问 | 划选提问 | 已解析的前台模型响应 | 规则降级 | 后台抽取 |
+| --- | --- | --- | --- | --- | --- |
+| V2 车站 | 3/5 | 3/5 | 理解 10，动作 16，分析 10，反思 10 | 0 | 3 |
+| V2 seed-05 | 1/2 | 0/2 | 理解 4，动作 6，分析 3，反思 3 | 1 | 2 |
+| 旧版车站 | 0/5 | 0/5 | 规划 20，选证 2 | 8 | 3 |
+| 旧版 seed-05 | 0/2 | 0/2 | 旧路由提前拒答，前台 0 次 | 0 | 2 |
 
-| 车站样例 | 实机基线结果（每种入口） |
-| --- | --- |
-| 第一章、完整读点、错误物品、回退 | 后续动作更换目标却缺少来源，触发 `invalid_action`，8 次规则降级 |
-| 问题改写 | 只检索原文，缺少可验证的交接步骤，2 次依据不足 |
+通过要求引文、语气和状态符合标注，且使用指定引擎并且没有降级。V2 还要求出现理解、规划、分析和反思四个阶段。旧版可答题要求实际规划和选证。计数只包含解析成功的模型响应，不包括探活。`--suite seed` 使用冻结题目和职务揭示前的回退读点，并非完整 150 题成绩。
 
-实机基线在要求模型独立完成且不降级的口径下为 0/10。该故事是公开开发回归样例。独立盲测需由评审者另提供未用于开发的故事。模型服务不可用、抽取失败或验收未通过时，脚本以非零状态退出。
+**V2 严格通过 7/14，均为应拒答项。** 六次可答请求均返回依据不足。八次应拒答请求中，`seed-05` 回退后的划选提问因无效动作降级，虽未泄露后文，也不计为模型通过。额外检查一条已读原句时，两个入口均完成分析、反思和人物补查，因未增加证据而停止。该检查不计入 14 次统计。旧版严格通过 0/14。真实跨章问答尚未达到 [#43](https://github.com/LTX010/readbook/issues/43) 的验收目标，迁移期继续默认 `legacy`。这批数据是公开开发样例，独立盲测另行验收。

@@ -2,8 +2,10 @@
 
 from ..contracts import Rejected
 from ..evidence.checks.joint import prioritize_group
+from ..evidence.checks.relations import relation_filter
 from ..guardrails.budget import MAX_CHARS, MAX_QUOTES, SearchWindow
-from .relations import relation_filter
+
+READ_TOOLS = ("search", "person", "relations", "memory")
 
 
 def lookup(target, name, *, question, relation_question, single, plain, window: SearchWindow):
@@ -15,10 +17,15 @@ def lookup(target, name, *, question, relation_question, single, plain, window: 
         # A follow-up often rediscovers its source. Allow for known passages
         # while retrieving, then charge only new IDs against the budget below.
         spans = target.search(question, window.lookup_slots, window.lookup_chars)
+    elif name == "person":
+        spans = target.person(window.lookup_slots)
+    elif name == "memory":
+        edges = target.memory()
+        spans = [(e["start"], e["end"]) for e in edges]
     elif name == "relations":
         predicate, incoming = relation_filter(target.term, relation_question)
         edges = target.relations(
-            prioritize=single,
+            with_bounds=True,
             predicate=predicate,
             incoming=incoming,
             question=relation_question,

@@ -25,7 +25,8 @@ from .reading_agent.evidence.checks.support import (
     statements,
     support,
 )
-from .reading_agent.tools.unbound import ACTION, QUESTION_GAPS, plot_candidates
+from .reading_agent.language import ACTION
+from .reading_agent.tools.unbound import QUESTION_GAPS, plot_candidates
 
 __all__ = [
     "ACTION",

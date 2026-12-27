@@ -6,10 +6,9 @@ from ..contracts import Action
 from ..evidence.checks import handoff
 from ..evidence.checks.comparison import CLOCK, TIME, comparison, time_sources
 from ..evidence.checks.joins import secondary_clue
+from ..evidence.checks.relations import partners
 from ..evidence.verify import chain_evidence
 from ..guardrails.budget import MAX_CITATIONS
-from ..tasks.question import followup, needs_third_lookup
-from ..tools.relations import partners
 
 
 def trace_handoff(session, task):
@@ -65,7 +64,7 @@ def lookup_comparison(session):
 def trace_relations(session):
     if session.handoff:
         return trace_handoff(session, session.handoff)
-    left, tool, right = followup(session.question)
+    left, tool, right = session.followup
     first = session.execute(Action(tool="relations"), relation_question=left)
     tried = {session.tools.term}
     for partner, source in partners(first):
@@ -77,7 +76,7 @@ def trace_relations(session):
         step = session.execute(
             Action(tool=tool, source=source, term=partner), relation_question=right
         )
-        if tool == "search" and needs_third_lookup(right):
+        if tool == "search" and session.requires_third:
             for eid in step["ids"]:
                 clue = secondary_clue(right, partner, session.quote(eid))
                 if session.remaining and clue and clue not in tried:

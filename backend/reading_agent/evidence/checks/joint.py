@@ -3,7 +3,7 @@
 import re
 
 from ....text import HEADING
-from .labels import DENY, label
+from ...language import DENY, label
 
 NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块|万|亿|两|钱|金|银|币)")

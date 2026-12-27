@@ -8,10 +8,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from ...text import sentences
-from ..contracts import Action
+from ..contracts import Action, ToolAction
+from ..guardrails.scope import check_before_send
 from ..memory.extract import valid_relation
 from .prompts import ASK, EXTRACT, PLAN
-from .schemas import Answer, Links
+from .prompts.workflow import ACT, ANALYZE, REFLECT, UNDERSTAND
+from .schemas import Analysis, Answer, Links, Reflection, TaskPlan, output_schema
 
 
 class Model:
@@ -59,7 +61,7 @@ class Model:
             ],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
+                "json_schema": {"name": schema.__name__, "schema": output_schema(schema, data)},
             },
         }
         try:
@@ -77,6 +79,7 @@ class Model:
         self.front += 1
         try:
             async with asyncio.timeout(12), self.slots:
+                check_before_send()
                 return await self.request(schema, prompt, data, tokens)
         finally:
             self.front -= 1
@@ -86,6 +89,18 @@ class Model:
 
     async def choose(self, data):
         return await self.foreground(Answer, ASK, data, 192)
+
+    async def understand(self, data):
+        return await self.foreground(TaskPlan, UNDERSTAND, data, 240)
+
+    async def act(self, data):
+        return await self.foreground(ToolAction, ACT, data, 96)
+
+    async def analyze(self, data):
+        return await self.foreground(Analysis, ANALYZE, data, 192)
+
+    async def reflect(self, data):
+        return await self.foreground(Reflection, REFLECT, data, 192)
 
 
 def quotes(text, spans):
@@ -101,6 +116,7 @@ async def extract(model, text, start, end):
         batch = spans[pos : pos + 32]
         data = quotes(text, batch)
         lookup = dict(zip(data, batch))
+        check_before_send()
         result = await model.request(Links, EXTRACT, data, 512)
         for edge in result.items:
             if edge.id not in data:

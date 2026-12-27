@@ -3,8 +3,8 @@
 import re
 from dataclasses import dataclass
 
+from ...language import DENY, VERBS, label
 from .joins import TRANSFER, normalize_item
-from .labels import DENY, VERBS, label
 
 GIVE = VERBS["GIVE"]
 NAME = r"[\w·]{2,6}?"

@@ -115,6 +115,39 @@ def two_books(tmp_path):
     return tmp_path
 
 
+def test_v2_replan_and_preview(two_books):
+    class Model:
+        ready = True
+        front = 0
+
+        async def probe(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def extract(self, text, a, b):
+            return []
+
+        async def understand(self, data):
+            return {"intent": "relations", "goals": ["交接"], "anchor": "林安"}
+
+        async def act(self, data):
+            return {"tool": "person" if data["observations"] else "memory"}
+
+        async def analyze(self, data):
+            return {"support": [[i for i, text in data["evidence"].items() if "交给" in text]]}
+
+        async def reflect(self, data):
+            if not data["support"][0]:
+                return {"status": "REPLAN", "missing_goal": 1}
+            item = {"id": data["support"][0][0], "kind": "QUOTE"}
+            return {"status": "EVIDENCE", "items": [item]}
+
+    app = create_app(two_books, model=Model(), samples=False, agent_version="v2")
+    run_reader(two_books, "autonomousToolTrace", app=app)
+
+
 def test_legacy_response_without_steps(two_books):
     run_reader(two_books, "legacyToolTrace")
 
@@ -136,6 +169,7 @@ def test_card_answer_and_relation_sources(two_books):
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",
+        "answerScope",
     ],
 )
 def test_assistant_delayed_responses(two_books, scenario):

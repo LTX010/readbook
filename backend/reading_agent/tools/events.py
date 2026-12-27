@@ -1,10 +1,27 @@
-"""Read explicit handoff events from already visible passages.
+"""Read only facts supported by the current prefix and processing pipeline."""
 
-This is an internal lookup used by the relationship tool. It does not grant
-the planner an additional action or access to the jobs queue.
-"""
-
+from ...text import Prefix
+from ..contracts import FactLookup, Rejected
 from ..memory.extract import literal_links
+
+
+def remembered_events(prefix: Prefix, term: str, lookup: FactLookup):
+    """Query persisted facts without running search, extraction or writes."""
+    result = []
+    for sub, pred, obj, a, b, bound in lookup(prefix.scope, term):
+        if not 0 <= a < b <= bound <= prefix.scope.cursor or term not in (sub, obj):
+            raise Rejected("invalid_action")
+        result.append(
+            {
+                "subject": sub,
+                "predicate": pred,
+                "object": obj,
+                "start": a,
+                "end": b,
+                "max_input_end": bound,
+            }
+        )
+    return result
 
 
 def transfer_events(prefix, actor, item, incoming):

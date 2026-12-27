@@ -4,9 +4,9 @@ import re
 
 from ..contracts import Span
 from ..evidence.checks import handoff
-from ..evidence.checks.labels import ASK_SPEECH, FUTURE, VERBS
+from ..evidence.checks.relations import RELATION_VERB
 from ..evidence.checks.support import needs_explanation
-from ..tools.relations import RELATION_VERB
+from ..language import ASK_SPEECH, FUTURE, VERBS
 
 FIRST = re.compile("首次|第一次|初次|初登|最早")
 PREVIOUS = re.compile("上次|上一次|最近|上一回|前一次|上回")
@@ -15,8 +15,12 @@ FOLLOW = re.compile("对方|此人|这个人|那个人|的人|收信人|收到�
 COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后|之前|然后|[，,；;]|[？?].+")
 
 
+def asks_for_future(question):
+    return bool(FUTURE.search(question) or re.search("会不会|后文|揭晓|接下来|未来|结尾", question))
+
+
 def route(question):
-    if FUTURE.search(question) or re.search("会不会|后文|揭晓|接下来|未来|结尾", question):
+    if asks_for_future(question):
         return "abstain"
     if handoff.request(question) or followup(question):
         return "chain"

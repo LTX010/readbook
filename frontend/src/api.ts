@@ -27,7 +27,28 @@ export type Quote = Span & {
   right: string;
   line: number;
 };
-type ReadingScope = { book_id: string; revision: number; cursor: number };
+export type ReadingScope = {
+  book_id: string;
+  revision: number;
+  cursor: number;
+};
+
+export function matchesBook(scope: ReadingScope, book: Book, spans: Span[]) {
+  return (
+    scope.book_id === book.id &&
+    scope.revision === book.revision &&
+    scope.cursor === book.cursor &&
+    spans.every(
+      ({ start, end }) =>
+        Number.isInteger(start) &&
+        Number.isInteger(end) &&
+        start >= 0 &&
+        start < end &&
+        end <= book.cursor,
+    )
+  );
+}
+
 export type Mentions = ReadingScope & {
   term: string;
   first: Quote;
@@ -41,7 +62,7 @@ export type Answer = ReadingScope & {
   engine: "rules" | "model";
   tools: string[];
   steps?: {
-    tool: "search" | "relations" | "first" | "previous";
+    tool: "search" | "person" | "relations" | "memory" | "first" | "previous";
     source: string;
     ids: string[];
   }[];
@@ -53,7 +74,8 @@ export type Relation = Span & {
   predicate: string;
   object: string;
 };
-export type Analysis = {
+export type Analysis = Pick<ReadingScope, "book_id" | "revision"> & {
+  agent_version?: "legacy" | "v2";
   model: boolean;
   external: boolean;
   model_state: "disabled" | "connecting" | "ready" | "unavailable";

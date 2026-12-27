@@ -1,9 +1,15 @@
 """Reopen the existing reader schema and check the repository boundary."""
 
+import asyncio
 from contextlib import closing
 
+import pytest
+
 from backend.api.schemas import Change
+from backend.jobs import extract_job
+from backend.reading_agent.llm.sglang import Model
 from backend.storage import Store
+from backend.text import Problem
 
 
 def test_reopen_recover_and_roll_back_fact_dependencies(tmp_path):
@@ -34,3 +40,58 @@ def test_reopen_recover_and_roll_back_fact_dependencies(tmp_path):
         assert changed.facts.lookup(changed.visible(key, 3).scope, "周柠") == []
         changed.delete(key)
         assert changed.db.execute("SELECT count(*) FROM facts").fetchone()[0] == 0
+
+
+def test_background_gets_only_the_claimed_block_and_returns_book_positions(tmp_path):
+    first = "甲" * 1799 + "\n"
+    last = "周柠把车票交给江岚。"
+    store = Store(tmp_path, "scoped")
+    with closing(store.db):
+        key = store.add("test.txt", (first + last + "不可见。").encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(first + last), confirm=True))
+        job = store.claim()
+        assert job[2:] == (len(first), len(first + last))
+
+        class Block:
+            async def extract(self, text, a, b):
+                assert (text, a, b) == (last, 0, len(last))
+                return [("周柠", "GIVE", "江岚", a, b)]
+
+        expected = [("周柠", "GIVE", "江岚", len(first), len(first + last))]
+        assert asyncio.run(extract_job(store, job, Block())) == expected
+        assert asyncio.run(extract_job(store, job, None)) == expected
+
+
+@pytest.mark.parametrize("change", ["rollback", "delete"])
+def test_stale_background_analysis_stops_before_next_batch(tmp_path, monkeypatch, change):
+    monkeypatch.delenv("SGLANG_BASE_URL", raising=False)
+    text = "周柠把车票交给江岚。\n" * 40
+    store = Store(tmp_path, "multi-batch")
+    calls = []
+    with closing(store.db):
+        key = store.add("long.txt", (text + "禁止发送。").encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(text), confirm=True))
+        job = store.claim()
+
+        async def request(schema, prompt, data, tokens):
+            calls.append(len(data))
+            assert all("禁止发送" not in quote for quote in data.values())
+            if change == "rollback":
+                store.progress(key, Change(revision=1, cursor=0, confirm=True))
+            else:
+                store.delete(key)
+            return schema(items=[])
+
+        async def run():
+            model = Model()
+            model.request = request
+            try:
+                await extract_job(store, job, model)
+            finally:
+                await model.close()
+
+        with pytest.raises(Problem) as error:
+            asyncio.run(run())
+        assert error.value.code == ("SCOPE_CHANGED" if change == "rollback" else "BOOK_NOT_FOUND")
+        assert calls == [32]
+        assert not store.db.execute("SELECT 1 FROM facts").fetchone()

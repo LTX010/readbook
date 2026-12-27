@@ -2,9 +2,9 @@
 
 import re
 
+from ...language import DENY, VERBS, label
 from ...memory.resolve import ALIAS, alias_evidence, owns_alias
 from .comparison import TIME
-from .labels import DENY, VERBS, label
 
 NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 DATE = re.compile(rf"{NUM}月{NUM}[日号]|\d{{1,2}}[-/.]\d{{1,2}}")

@@ -7,6 +7,7 @@ from backend.portrait import PortraitSource
 from backend.reading_agent.contracts import Action, Rejected, ReviewResult, Span
 from backend.reading_agent.evidence.pool import EvidencePool
 from backend.reading_agent.guardrails.actions import resolve
+from backend.reading_agent.guardrails.scope import ScopeGuard
 from backend.reading_agent.memory.resolve import alias_evidence
 from backend.reading_agent.runtime.reflection import review_selection
 from backend.reading_agent.telemetry import public_steps
@@ -66,3 +67,14 @@ def test_portrait_excerpts_obey_scope_and_max_input_end():
     for end, limit in [(5, 4), (7, 7)]:
         with pytest.raises(Problem):
             PortraitSource(scope, (0, 2), ((2, end),), limit).excerpts(text.prefix(scope))
+
+
+@pytest.mark.parametrize("changed", [{"id": "other"}, {"revision": 2}, {"cursor": 9}])
+def test_guard_revalidates_book_revision_and_cursor(changed):
+    state = {"id": "book", "revision": 1, "cursor": 10}
+    guard = ScopeGuard(Snapshot("book", 1, 10), lambda key, revision: state)
+    guard.recheck()
+    state.update(changed)
+    with pytest.raises(Problem) as exc:
+        guard.recheck()
+    assert exc.value.code == "SCOPE_CHANGED"

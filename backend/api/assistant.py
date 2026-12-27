@@ -57,6 +57,7 @@ async def analysis(request: Request, key: str, revision: int):
     return dict(
         **store.analysis(key, revision),
         **model_status(request.app.state.model),
+        agent_version=request.app.state.agent.version,
         revision=revision,
         book_id=key,
     )

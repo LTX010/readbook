@@ -28,6 +28,8 @@ import {
 import {
   api,
   ApiError,
+  matchesBook,
+  ReadingScope,
   Book,
   ShelfBook,
   Page,
@@ -389,7 +391,7 @@ function App() {
     if (!book) return;
     const id = ++dialog.current;
     try {
-      const data = await api<Quote & Position>(
+      const data = await api<Quote & Position & ReadingScope>(
         "/" +
           book.id +
           "/source?revision=" +
@@ -399,7 +401,12 @@ function App() {
           "&end=" +
           span.end,
       );
-      if (id === dialog.current) {
+      if (
+        id === dialog.current &&
+        matchesBook(data, book, [data]) &&
+        data.start === span.start &&
+        data.end === span.end
+      ) {
         setSource(data);
         setModal("source");
       }

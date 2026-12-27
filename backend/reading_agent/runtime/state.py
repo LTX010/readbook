@@ -1,23 +1,28 @@
 """Mutable state is owned by one model or fallback attempt."""
 
-from ..contracts import Action, Observation, QuestionTools, Rejected
+from ..contracts import Observation, QuestionTools, ReadAction, Rejected, ToolAction
 from ..evidence.checks import handoff
 from ..evidence.checks.comparison import comparison
 from ..evidence.checks.joint import evidence_groups
 from ..evidence.pool import EvidencePool
 from ..guardrails.actions import authorize, resolve
 from ..guardrails.budget import MAX_CHARS, MAX_QUOTES, MAX_STEPS, search_window
+from ..llm.schemas import TaskPlan
 from ..tasks.question import followup, needs_third_lookup, route
 from ..telemetry import public_steps
 from ..tools.registry import lookup
-from .reflection import repeats_root_search, review_selection
+from .reflection import review_selection
 
 
 class Session(EvidencePool):
     def __init__(self, tools: QuestionTools, question: str):
         self.tools = tools
+        self.plan: TaskPlan | None = None
+        self.replans = 0
         self.question = question
         self.handoff = handoff.request(question)
+        self.followup = followup(question)
+        self.requires_third = bool(self.followup and needs_third_lookup(self.followup[2]))
         super().__init__()
         self.observations: list[Observation] = []
         self.seen = set()
@@ -59,9 +64,6 @@ class Session(EvidencePool):
         review = review_selection(set(expanded), groups)
         return spans if review.code == "complete" else []
 
-    def repeats_root_search(self, action):
-        return repeats_root_search(action, self.tools.term, self.observations)
-
     def selection_payload(self):
         payload = self.payload()
         groups = {
@@ -79,7 +81,7 @@ class Session(EvidencePool):
     def resolve(self, action):
         return resolve(self.tools, self.spans, action)
 
-    def execute(self, action: Action, *, single=False, relation_question=""):
+    def execute(self, action: ReadAction, *, single=False, relation_question=""):
         if not self.remaining:
             raise Rejected("budget")
         target = self.resolve(action)
@@ -87,7 +89,8 @@ class Session(EvidencePool):
         authorize(action, target, self.seen)
 
         plain = (
-            not single
+            self.plan is None
+            and not single
             and not self.observations
             and name == "search"
             and route(self.question) == "search"
@@ -100,10 +103,12 @@ class Session(EvidencePool):
             steps=len(self.observations),
             single=single,
             plain=plain,
-            reserve_third=needs_third_lookup(self.question),
+            reserve_third=(
+                len(self.plan.goals) > 2 if self.plan else needs_third_lookup(self.question)
+            ),
         )
-        if name == "relations" and not relation_question:
-            plan = followup(self.question)
+        if name == "relations" and not relation_question and not isinstance(action, ToolAction):
+            plan = self.followup
             if plan:
                 relation_question = plan[2] if action.source else plan[0]
             elif route(self.question) == "relations":
@@ -118,7 +123,13 @@ class Session(EvidencePool):
             window=window,
         )
         ids = self.register_evidence(
-            spans, cursor=target.prefix.scope.cursor, count=window.slots, budget=window.chars
+            spans,
+            cursor=target.prefix.scope.cursor,
+            count=window.slots,
+            budget=window.chars,
+            action=action,
+            edges=edges,
+            text=target.prefix.text,
         )
         step: Observation = {
             "tool": name,
@@ -126,7 +137,11 @@ class Session(EvidencePool):
             "source": action.source,
             "ids": list(ids.values()),
         }
-        if name == "relations":
+        if isinstance(action, ToolAction):
+            step["outcome"] = "hit" if ids else "miss"
+            if name == "memory" and not ids and not target.memory_ready():
+                step["outcome"] = "not_ready"
+        if name in {"relations", "memory"}:
             step["links"] = [
                 {**{k: edge[k] for k in ("subject", "predicate", "object")}, "id": ids[span]}
                 for edge in edges

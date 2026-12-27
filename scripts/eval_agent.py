@@ -15,12 +15,25 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.inference import Action, Answer, Links, Model
 from backend.main import create_app
-from backend.reading_agent.llm.prompts import VERSIONS
+from backend.reading_agent.contracts import Action, ToolAction
+from backend.reading_agent.llm.prompts import VERSIONS, workflow
+from backend.reading_agent.llm.schemas import Analysis, Answer, Links, Reflection, TaskPlan
+from backend.reading_agent.llm.sglang import Model
 from backend.text import decode
 
 DATA = ROOT / "eval" / "generalization"
+
+
+STAGES = {
+    TaskPlan: "understand",
+    ToolAction: "plan",
+    Analysis: "analyze",
+    Reflection: "reflect",
+    Action: "plan",
+    Answer: "choose",
+    Links: "extract",
+}
 
 
 class CountedModel(Model):
@@ -32,8 +45,7 @@ class CountedModel(Model):
 
     async def request(self, schema, prompt, data, tokens):
         result = await super().request(schema, prompt, data, tokens)
-        name = {Action: "plan", Answer: "choose", Links: "extract"}[schema]
-        self.counts[name] += 1
+        self.counts[STAGES[schema]] += 1
         return result
 
 
@@ -50,7 +62,7 @@ def wait_ready(client, url, check, timeout):
         time.sleep(0.1)
 
 
-def check_answer(client, path, book, case, entry, body, model):
+def check_answer(client, path, book, case, entry, body, model, version):
     request = {"revision": book["revision"], "question": case["question"]}
     if entry == "selected":
         start, end = case["selection"]
@@ -92,12 +104,12 @@ def check_answer(client, path, book, case, entry, body, model):
     if not model:
         passed = passed and result["engine"] == "rules"
     else:
-        passed = bool(
-            passed
-            and result["engine"] == "model"
-            and counts.get("plan")
-            and (not expected or counts.get("choose"))
-        )
+        required = {"plan"}
+        if version == "v2":
+            required.update(("understand", "analyze", "reflect"))
+        elif expected:
+            required.add("choose")
+        passed = passed and result["engine"] == "model" and required <= counts.keys()
     return {
         "entry": entry,
         "passed": passed,
@@ -107,18 +119,35 @@ def check_answer(client, path, book, case, entry, body, model):
         "fallback": result["fallback"],
         "calls": counts,
         "steps": result["steps"],
+        "stages": result["tools"],
         "ms": elapsed_ms,
     }
 
 
-def evaluate(client, model=None):
-    story = (DATA / "station.txt").read_bytes()
+def load_story(suite):
+    if suite == "station":
+        cases = json.loads((DATA / "station.json").read_text(encoding="utf8"))
+        return (DATA / "station.txt").read_bytes(), cases
+    if suite != "seed":
+        raise ValueError("Unknown suite")
+    frozen = ROOT / "eval" / "semantic_v2"
+    rows = (frozen / "cases.jsonl").read_text(encoding="utf8").splitlines()
+    case = next(row for row in map(json.loads, rows) if row["id"] == "seed-05")
+    spans = [[q["start"], q["end"]] for q in case["evidence"]]
+    # Only the question, selection and progress are sent to the app.
+    full = {**case, "evidence": spans}
+    rollback = {**case, "id": "seed-05-rollback", "cursor": spans[-2][1], "evidence": []}
+    return (frozen / "seed.txt").read_bytes(), [full, rollback]
+
+
+def evaluate(client, model=None, *, suite="station"):
+    story, cases = load_story(suite)
     body = decode(story)
-    cases = json.loads((DATA / "station.json").read_text(encoding="utf8"))
+    version = client.get("/api/health").raise_for_status().json()["agent_version"]
     if model:
         wait_ready(client, "/api/health", lambda s: s["model"] and not s["external"], 15)
     book = (
-        client.post("/api/books", files={"file": ("station.txt", story)}).raise_for_status().json()
+        client.post("/api/books", files={"file": (suite + ".txt", story)}).raise_for_status().json()
     )
     path = "/api/books/" + book["id"]
     pairs = []
@@ -145,7 +174,7 @@ def evaluate(client, model=None):
             60,
         )
         direct, selected = [
-            check_answer(client, path, book, case, mode, body, model)
+            check_answer(client, path, book, case, mode, body, model, version)
             for mode in ("direct", "selected")
         ]
         pairs.append(
@@ -160,28 +189,39 @@ def evaluate(client, model=None):
     passed = all(x["direct"]["passed"] and x["selected"]["passed"] for x in pairs)
     if model and not model.counts["extract"]:
         passed = False
+    versions = (
+        {"workflow": workflow.VERSION, "extract": VERSIONS["extract"]}
+        if version == "v2"
+        else VERSIONS
+    )
     return {
+        "suite": suite,
+        "agent_version": version,
         "passed": passed,
         "pairs": pairs,
         "model_calls": dict(model.counts) if model else {},
         "model": model.name if model else None,
-        "prompt_versions": VERSIONS if model else {},
+        "prompt_versions": versions if model else {},
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=["rules", "sglang"], default="rules")
+    parser.add_argument("--suite", choices=["station", "seed"], default="station")
+    parser.add_argument("--agent-version", choices=["legacy", "v2"])
     args = parser.parse_args()
     # An inherited external-provider configuration must not activate for this benchmark.
     model = CountedModel() if args.engine == "sglang" else None
     with (
         patch.dict(os.environ, {"ENABLE_INFERENCE": "0"}),
         TemporaryDirectory() as folder,
-        TestClient(create_app(Path(folder), model=model, samples=False)) as client,
+        TestClient(
+            create_app(Path(folder), model=model, samples=False, agent_version=args.agent_version)
+        ) as client,
     ):
         try:
-            report = evaluate(client, model)
+            report = evaluate(client, model, suite=args.suite)
         except RuntimeError as exc:
             report = {"passed": False, "error": str(exc)}
         report["requested_engine"] = args.engine

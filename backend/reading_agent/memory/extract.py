@@ -2,7 +2,7 @@
 
 import re
 
-from ..evidence.checks.labels import DENY, GUESS, REPORTED, VERBS
+from ..language import DENY, GUESS, REPORTED, VERBS
 
 
 def valid_relation(text, sub, pred, obj):

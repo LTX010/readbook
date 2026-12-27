@@ -312,6 +312,62 @@ export const rollbackThenSwitch = () =>
 export const switchBooks = () =>
   delayedResults({ rollback: false, switchBook: true });
 
+export async function answerScope() {
+  await card(first);
+  await click("问前文");
+  for (const change of [
+    (r) => (r.book_id = "another-book"),
+    (r) => r.revision++,
+    (r) => r.cursor++,
+    (r) => (r.items[0].end = r.cursor + 1),
+  ]) {
+    const response = holdNext("ask");
+    await click(question);
+    await wait(() => response.body, "Hold scoped response");
+    change(response.body);
+    await response.deliver();
+    await wait(() => !q(".question input").readOnly, "Request finished");
+    assert(!q(".excerpt"));
+  }
+  const valid = holdNext("ask");
+  await click(question);
+  await wait(() => valid.body, "Hold current answer");
+  await valid.deliver();
+  await wait(
+    () => q(".excerpt")?.textContent.includes(first),
+    "Valid answer after stale responses",
+  );
+  const source = await holdPreview();
+  source.body.revision++;
+  await source.deliver();
+  assert(!q("dialog"));
+  const correct = await holdPreview();
+  await correct.deliver();
+  await wait(() => q("dialog mark")?.textContent === first, "Current source");
+}
+
+export async function autonomousToolTrace() {
+  fill(".find input", "林安把纸舟交给谁？");
+  await click("提问");
+  await wait(
+    () => q(".excerpt")?.textContent.includes(transfer),
+    "Verified quote",
+  );
+  const trace = q(".toolTrace").textContent;
+  assert.match(trace, /模型复核与补查.*2 次查找/);
+  assert.match(
+    trace,
+    /理解问题与拆解任务.*分析证据.*复核证据.*重新规划.*核对出处/,
+  );
+  assert.match(trace, /查询长期记忆.*0 条原文.*查询人物/);
+  assert.match(q(".assistant").textContent, /本机模型已就绪.*V2/);
+  q(".excerpt").click();
+  await wait(
+    () => q("dialog mark")?.textContent === transfer,
+    "Verified source",
+  );
+}
+
 export async function legacyToolTrace() {
   const answer = holdNext("ask");
   fill(".find input", "纸舟交给了谁？");

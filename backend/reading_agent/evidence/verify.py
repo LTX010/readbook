@@ -2,21 +2,28 @@
 
 import re
 
-from ..evidence.checks import handoff
-from ..evidence.checks.joins import secondary_clue, supports_action, transfer_item
-from ..evidence.checks.labels import DENY, SPEECH_MARKERS, VERBS, label
-from ..evidence.checks.support import needs_explanation, select_evidence, statements
+from ..language import ACTION, DENY, SPEECH_MARKERS, VERBS, label
 from ..memory.extract import literal_links
-from ..tasks.question import followup, needs_third_lookup
-from ..tools.relations import matches_transfer, partners, relation_filter, transferred
-from ..tools.unbound import ACTION
+from .checks import handoff
+from .checks.joins import secondary_clue, supports_action, transfer_item
+from .checks.relations import matches_transfer, partners, relation_filter, transferred
+from .checks.support import needs_explanation, select_evidence, statements
+
+
+def matches_relation(term, question, sub, pred, obj, quote):
+    predicate, incoming = relation_filter(term, question)
+    return (
+        term in (sub, obj)
+        and (not predicate or pred == predicate)
+        and (incoming is None or (sub != term) == incoming)
+        and (pred != "GIVE" or matches_transfer(question, quote, sub, obj))
+    )
 
 
 def relation_evidence(session, spans):
     """A model may select a search quote instead of using the relations tool."""
     question = session.question
     term = session.tools.term
-    predicate, incoming = relation_filter(term, question)
     text = session.tools.prefix.text
     links = [
         (edge["subject"], edge["predicate"], edge["object"], session.spans[edge["id"]])
@@ -30,9 +37,7 @@ def relation_evidence(session, spans):
     valid = {
         span
         for sub, pred, obj, span in links
-        if (not predicate or pred == predicate)
-        and (incoming is None or (sub != term) == incoming)
-        and (pred != "GIVE" or matches_transfer(question, text[slice(*span)], sub, obj))
+        if matches_relation(term, question, sub, pred, obj, text[slice(*span)])
     }
     return [span for span in spans if span in valid]
 
@@ -55,27 +60,62 @@ def _third_span(session, allowed, right, person, eid):
     return None
 
 
+def verified_partners(session, step, question):
+    """A model can choose any reader tool. Verify the relation against its source."""
+    if session.plan is None:
+        if step["tool"] == "relations":
+            yield from partners(step)
+        return
+    term = step["term"]
+    links = step.get("links", [])
+    if "links" not in step:
+        by_span = {session.spans[eid]: eid for eid in step["ids"]}
+        links = [
+            {"subject": sub, "predicate": pred, "object": obj, "id": by_span[a, b]}
+            for sub, pred, obj, a, b in literal_links(session.tools.prefix.text, by_span, term)
+        ]
+    checked = [
+        edge
+        for edge in links
+        if matches_relation(
+            term,
+            question,
+            edge["subject"],
+            edge["predicate"],
+            edge["object"],
+            session.quote(edge["id"]),
+        )
+    ]
+    yield from partners({"term": term, "links": checked})
+
+
 def chain_evidence(session, spans):
     """Accept only selected paths whose follow-ups cite the preceding evidence ID."""
     if session.handoff:
         return handoff.evidence(session, session.handoff, spans)
-    left, tool, right = followup(session.question)
+    left, tool, right = session.followup
     sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
     allowed = set(spans)
     roots = {
         (partner, source)
         for step in session.observations
-        if step["tool"] == "relations" and not step["source"]
-        for partner, source in partners(step)
+        if not step["source"]
+        for partner, source in verified_partners(session, step, left)
         if session.spans[source] in allowed
     }
     for step in session.observations:
         person, source = step["term"], step["source"]
-        if step["tool"] != tool or (person, source) not in roots:
+        if (person, source) not in roots:
             continue
         start = session.spans[source]
         if tool == "relations":
-            targets = [(other, eid) for other, eid in partners(step) if other != session.tools.term]
+            targets = [
+                (other, eid)
+                for other, eid in verified_partners(session, step, right)
+                if other != session.tools.term
+            ]
+        elif step["tool"] != tool:
+            continue
         else:
             targets = [(None, eid) for eid in step["ids"]]
         for other, eid in targets:
@@ -95,7 +135,7 @@ def chain_evidence(session, spans):
                 ):
                     continue
             if tool == "search":
-                if needs_third_lookup(right):
+                if session.requires_third:
                     last = _third_span(session, allowed, right, person, eid)
                     if last and start != end and start != last:
                         return [start, end, last]

@@ -2,8 +2,8 @@
 
 import re
 
-from ..evidence.checks.labels import VERBS
 from ..evidence.checks.support import statements, support
+from ..language import ACTION
 
 # Keep short objects such as “信” when they are separated from an action.
 QUESTION_GAPS = re.compile(
@@ -11,7 +11,6 @@ QUESTION_GAPS = re.compile(
     r"发生了什么|怎么回事|在哪里|在哪儿|在哪|什么|为何|为什么|多少|多久|怎么|怎样|"
     r"[上下里](?=[画写刻印放挂藏摆贴])|谁|哪位|哪里|哪儿|那[封把个件场次张本天]|这[封把个件场次张本天]|[的是了把吗呢啊]"
 )
-ACTION = re.compile(rf"({VERBS['GIVE']}|{VERBS['HELP']}|捡起|捡到|留下|打开|带走|放在)")
 
 
 def plot_candidates(prefix, question, limit, budget):

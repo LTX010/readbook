@@ -212,11 +212,5 @@ class Store:
             )
 
     def relations(self, scope, term, positions, *, predicate=None, incoming=None):
-        key = scope.book_id
-        with self.db:
-            self.db.executemany(
-                """UPDATE jobs SET priority=1 WHERE book_id=? AND start<=?
-                 AND end>? AND pipeline=? AND state='queued'""",
-                [(key, p, p, self.pipeline) for p in positions],
-            )
+        """Legacy read interface. Locations no longer change queue ordering."""
         return self.facts.lookup(scope, term, predicate=predicate, incoming=incoming)

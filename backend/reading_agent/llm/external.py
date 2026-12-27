@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from ..contracts import Action
+from ..guardrails.scope import check_before_send
 from .prompts import ASK, PLAN
 from .schemas import Answer
 
@@ -89,6 +90,7 @@ class ExternalModel:
             "response_format": {"type": "json_object"},
         }
         async with self.slots:
+            check_before_send()
             response = await self.client.post("chat/completions", json=body)
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]

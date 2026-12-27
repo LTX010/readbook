@@ -2,7 +2,7 @@
 
 import re
 
-from ..evidence.checks.labels import DENY, label
+from ..language import DENY, label
 
 ALIAS = re.compile(r"(?:笔名|化名|别名|网名|署名|名字)(?:叫做|叫|是|为)([\w·]{2,8})")
 

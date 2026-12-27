@@ -1,6 +1,6 @@
 """Legacy names for label rules and literal relation extraction."""
 
-from .reading_agent.evidence.checks.labels import (
+from .reading_agent.language import (
     ASK_SPEECH,
     DENY,
     FUTURE,

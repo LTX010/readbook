@@ -10,7 +10,17 @@ import {
   MessageCircleQuestion,
   LoaderCircle,
 } from "lucide-react";
-import { api, Answer, Mentions, Span, Relation, Page } from "./api";
+import {
+  api,
+  Answer,
+  Book,
+  matchesBook,
+  Mentions,
+  Span,
+  ReadingScope,
+  Relation,
+  Page,
+} from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
 import { AnswerView } from "./assistant/AnswerView";
 import { ProfileCard } from "./assistant/ProfileCard";
@@ -42,6 +52,12 @@ function isQuestion(value: string) {
       value,
     )
   );
+}
+
+function validMentions(data: Mentions, book: Book) {
+  const spans = [data.first, ...data.hits];
+  if (data.previous) spans.push(data.previous);
+  return matchesBook(data, book, spans);
 }
 
 export function Assistant({
@@ -106,7 +122,7 @@ export function Assistant({
     setLoading(true);
     call<Mentions>("mentions")
       .then((data) => {
-        if (request.current === id) {
+        if (request.current === id && validMentions(data, book)) {
           setMatches(data);
           if (search.current === searchId) setInput(data.term);
         }
@@ -125,9 +141,9 @@ export function Assistant({
   useEffect(() => {
     if (!selected || tab !== 2) return;
     let current = true;
-    call<{ items: Relation[] }>("relations")
+    call<ReadingScope & { items: Relation[] }>("relations")
       .then((r) => {
-        if (current) setRelations(r.items);
+        if (current && matchesBook(r, book, r.items)) setRelations(r.items);
       })
       .catch((e) => {
         if (current) fail(e);
@@ -158,7 +174,8 @@ export function Assistant({
           question: term,
           selection: null,
         });
-        if (search.current !== id) return;
+        if (search.current !== id || !matchesBook(result, book, result.items))
+          return;
         setLookupAnswer(result);
         if (result.fallback) void status.refresh();
         return;
@@ -186,7 +203,7 @@ export function Assistant({
     setAnswer(undefined);
     try {
       const result = await call<Answer>("ask", { question });
-      if (request.current === id) {
+      if (request.current === id && matchesBook(result, book, result.items)) {
         setAnswer(result);
         if (result.fallback) void status.refresh();
       }
@@ -202,7 +219,7 @@ export function Assistant({
     setLoading(true);
     try {
       const r = await call<Mentions>("mentions", { before: matches.before });
-      if (request.current === id)
+      if (request.current === id && validMentions(r, book))
         setMatches({ ...r, hits: matches.hits.concat(r.hits) });
     } catch (e) {
       if (request.current === id) fail(e);

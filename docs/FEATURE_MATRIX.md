@@ -8,13 +8,15 @@
 | --- | --- | --- |
 | 书架、正文、已读进度、预览和切书 | `backend/api/reader.py`、`frontend/src/main.tsx` | `test_auto_read.py`、`test_ui.py` |
 | 两种提问入口、旧导入路径及响应字段 | `agent.py`、`api/assistant.py`、`reading_agent/contracts.py` | `test_agent.py`、`test_direct_agent.py`、`regression/test_station.py` |
-| 本地策略、模型规划、独立降级和工具权限 | `runtime/`、`guardrails/`、`tools/`、`llm/` | `test_planning.py`、`test_agent_protocol.py`、`test_external.py`、`integration/test_agent_provider.py` |
+| V2 理解、拆解、四种只读工具、逐项分析和反思补查 | `runtime/`、`tools/`、`llm/` | `integration/test_autonomous.py`、`integration/test_agent_provider.py` |
+| 旧规划协议、离线策略、降级和双版本切换 | `runtime/legacy.py`、`local.py`、`fallback.py`、`backend/agent.py` | `test_planning.py`、`test_agent_protocol.py`、`test_external.py` |
+| 已读范围、来源权限和依赖方向 | `guardrails/`、`contracts.py` | `agent/test_architecture.py`、`agent/test_boundaries.py`、`integration/test_queued_scope.py` |
 | 已读 BM25、显式交接、联合选证和原句核验 | `bm25.py`、`evidence/` | `test_bm25.py`、`test_handoff.py`、`test_evidence.py`、`test_reasoning.py` |
-| 字面关系、别名核对、队列恢复和版本隔离 | `memory/`、`storage.py`、`jobs.py`、`migrations/v1.py` | `test_recovery.py`、`integration/test_reader_storage.py` |
+| 持久化事实、别名核对、后台分批抽取和进度回退 | `memory/`、`storage.py`、`jobs.py`、`migrations/v1.py` | `test_recovery.py`、`integration/test_reader_storage.py` |
 | 人物提及、关系、原文、查找记录和旧响应兼容 | `tasks/profile.py`、`frontend/src/assistant/` | `frontend/tests/assistant.mjs`、`frontend/tests/recovery.mjs` |
 | 立绘输入范围与独立提供方协议 | `backend/portrait.py` | `agent/test_boundaries.py` 仅验证授权范围，不生成图片 |
 
-测试路径相对于 `tests/`，前端路径从仓库根目录起算。各层职责见[阅读助手架构](AGENT_ARCHITECTURE.md)。
+测试路径相对于 `tests/`，前端路径从仓库根目录起算。各层职责见[阅读助手架构](AGENT_ARCHITECTURE.md)。V2 已有可控模型的跨章回归，真实模型尚未通过可答题验收。结果见[评测记录](EVALUATION.md)。
 
 ## 历史功能来源
 
@@ -28,8 +30,8 @@
 | #33 联合核验 · [#34](https://github.com/LTX010/readbook/pull/34) | LTX010 · [c01956f](https://github.com/LTX010/readbook/commit/c01956f6aa0f940c2911562791f320f0101b8247) | 补充核验待迁移至 C | `test_grounding.py` 的必要证据缺失场景 |
 | #35 无选区补查 · [#36](https://github.com/LTX010/readbook/pull/36) | LTX010 · [d336348](https://github.com/LTX010/readbook/commit/d336348a538f9b3e0ae86fb4f33df2c0342a738a) | 完整评测与检索策略待迁移至 A、B | `test_direct_recall.py` 的主体定位和每步来源 |
 | #37 多引文归属 · [#38](https://github.com/LTX010/readbook/pull/38) | LTX010 · [5ccc411](https://github.com/LTX010/readbook/commit/5ccc411aeba8e13ef8cbc389f05f79dd6eb7c2aa) | 上下文与引文区分待迁移至 C | `test_joint_reasoning.py`、`test_reported_claims.py` |
-| #39 自主复核 · [#41](https://github.com/LTX010/readbook/pull/41) | luicarus · [8769324](https://github.com/LTX010/readbook/commit/8769324861c946b2b180b3a961f4ecfb8e252f46) | 修正策略待迁移至 C | `test_reflection.py` 分开统计缺证和漏选 |
-| #40 长期记忆 · [#42](https://github.com/LTX010/readbook/pull/42) | luicarus · [599a6da](https://github.com/LTX010/readbook/commit/599a6dad894fcf0b57310e52c59d917448702ef0) | 事件索引和旧库补建待迁移至 D | `test_memory.py`、`eval_memory.py` 检查重启、回退、重读和同名 |
+| #39 自主复核 · [#41](https://github.com/LTX010/readbook/pull/41) | luicarus · [8769324](https://github.com/LTX010/readbook/commit/8769324861c946b2b180b3a961f4ecfb8e252f46) | 已有一次缺证补查，原候选重选待 C 验收 | `test_reflection.py` 分开统计缺证和漏选 |
+| #40 长期记忆 · [#42](https://github.com/LTX010/readbook/pull/42) | luicarus · [599a6da](https://github.com/LTX010/readbook/commit/599a6dad894fcf0b57310e52c59d917448702ef0) | 已有持久化事实查询，完整事件索引与旧库补建待 D 验收 | `test_memory.py`、`eval_memory.py` 检查重启、回退、重读和同名 |
 
 ## 分阶段验收
 

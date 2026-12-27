@@ -1,4 +1,4 @@
-"""Conservative text rules shared by direct lookups and background jobs."""
+"""Lexical patterns shared by the indexer, tools and evidence checks."""
 
 import re
 
@@ -19,6 +19,8 @@ VERBS = {
     "WITH": "与|跟|和",
     "SELF_ID": "自称",
 }
+
+ACTION = re.compile(rf"({VERBS['GIVE']}|{VERBS['HELP']}|捡起|捡到|留下|打开|带走|放在)")
 
 
 def label(text):

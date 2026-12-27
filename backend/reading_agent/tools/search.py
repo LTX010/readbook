@@ -1,10 +1,12 @@
 """Search, relationship and position lookups for a single reading snapshot."""
 
 from ...text import Prefix
-from ..contracts import Span
-from ..evidence.checks.labels import ASK_SPEECH, SPEECH_MARKERS
+from ..contracts import FactLookup, Span
 from ..evidence.citations import citations
 from ..guardrails.budget import MAX_CHARS, MAX_QUOTES
+from ..language import ASK_SPEECH, SPEECH_MARKERS
+from .events import remembered_events
+from .person import person_passages
 from .relations import lookup_relations
 from .unbound import plot_candidates
 
@@ -12,15 +14,20 @@ from .unbound import plot_candidates
 class ReadingTools:
     """No open-file, SQL, arbitrary URL or progress-changing tool is exposed."""
 
-    def __init__(self, prefix: Prefix, selection, get_links, calls=None):
+    def __init__(
+        self, prefix: Prefix, selection, get_links: FactLookup | None, calls=None, *, covered=None
+    ):
         self.prefix = prefix
         self.sel = selection
         self.term = prefix.selection(selection) if selection is not None else ""
         self.get_links = get_links
+        self.covered = covered
         self.calls = ["check_scope"] if calls is None else calls
 
     def focus(self, selection: Span):
-        return ReadingTools(self.prefix, selection, self.get_links, self.calls)
+        return ReadingTools(
+            self.prefix, selection, self.get_links, self.calls, covered=self.covered
+        )
 
     def mentions(self, before=None):
         self.calls.append("mentions")
@@ -33,9 +40,22 @@ class ReadingTools:
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
 
-    def relations(self, *, prioritize=True, predicate=None, incoming=None, question=""):
+    def person(self, limit=MAX_QUOTES):
+        self.calls.append("person")
+        return person_passages(self.prefix, self.sel, limit)
+
+    def memory_ready(self):
+        return bool(self.covered and self.covered(self.prefix.scope))
+
+    def memory(self):
+        self.calls.append("memory")
+        if self.get_links is None:
+            return []
+        return remembered_events(self.prefix, self.term, self.get_links)
+
+    def relations(self, *, predicate=None, incoming=None, question="", with_bounds=False):
         return lookup_relations(
-            self, prioritize=prioritize, predicate=predicate, incoming=incoming, question=question
+            self, predicate=predicate, incoming=incoming, question=question, with_bounds=with_bounds
         )
 
     def context(self, start, end, *, complete=False):

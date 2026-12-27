@@ -36,6 +36,7 @@ export function useAnalysis(
           { signal: controller.signal },
         );
         if (pending.current !== controller) return;
+        if (key !== "/" + data.book_id || revision !== data.revision) return;
         setAnalysis(data);
         setOffline(false);
       } catch (e) {
@@ -94,7 +95,10 @@ export function AnalysisStatus({
   return (
     <div className="mode" role="status" data-state={state}>
       <div className="modeRow">
-        <strong>{analysis.external ? "外部模型" : modes[state]}</strong>
+        <strong>
+          {analysis.external ? "外部模型" : modes[state]}
+          {analysis.agent_version === "v2" && " · V2"}
+        </strong>
         <span>
           {progress}
           {total > 0 && ` · ${done}/${total}`}

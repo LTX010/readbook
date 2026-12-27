@@ -40,22 +40,38 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 
 查看[模块依赖和问答流程](docs/AGENT_ARCHITECTURE.md)、[能力与迁移进度](docs/FEATURE_MATRIX.md)和[评测复现说明](docs/EVALUATION.md)。
 
-- [运行器](backend/reading_agent/runtime/orchestrator.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。无选区时可以直接问“程青把木牌交给谁，对方又转交给谁？”。助手会在已读原文中定位程青，沿收件人查找第二次交接。启用模型后，三个提问入口都支持多轮工具规划和选证。
+按 [#43](https://github.com/LTX010/readbook/issues/43) 的设计，直接提问和划选提问先检查书籍、进度版本和已读范围。启用 V2 后，本机 SGLang 拆解任务，自主选择原文检索、人物查询、关系查询或长期记忆。模型分析和复核证据后，缺证且有可靠线索时最多重新规划一次。服务端验证选择、原文和进度，再返回可回查的引文。
+
+### 启动新版问答
+
+在仓库根目录使用 PowerShell，先确保本机 SGLang 已启动。若服务仅提供一个模型，省略 `MODEL_NAME` 会使用探活返回的首个模型。
+
+```powershell
+$env:ENABLE_INFERENCE = "1"
+$env:AGENT_VERSION = "v2"
+$env:SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
+.\scripts\start.ps1
+```
+
+访问 [本机健康检查](http://127.0.0.1:8765/api/health) 确认 `model_state` 为 `ready` 且 `agent_version` 为 `v2`。迁移期间默认使用 `legacy` 旧协议。要回滚，在启动前设置 `$env:AGENT_VERSION = "legacy"`。默认 `ENABLE_INFERENCE=0`，不连接模型服务。外部模型只在显式启用的[开发模式](docs/EXTERNAL_LLM.md)中使用。
+
+### 运行边界
+
+- [运行器](backend/reading_agent/runtime/orchestrator.py) 在本机问答中为模型排队、规划、分析、反思和补查共用 12 秒。请求期间进度变化会终止问答。明确拒答、冲突或校验不完整时显示依据不足。
 - [证据筛选](backend/reading_agent/evidence/checks/support.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
 - [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
 - [时间对照](backend/reading_agent/evidence/checks/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
-- [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
+- [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每个模型会话合计最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。
 - [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/reading_agent/memory/extract.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
 - [后台任务](backend/jobs.py) 按已读块处理，回退后按原文范围和使用过的最远输入位置过滤。[存储](backend/storage.py) 负责进度版本、队列恢复与删除联动。
 - [接口](backend/main.py) 提供 `/api/books` 和 `/api/health`。默认问答返回 `engine=rules`，找到原文为 `RAW_ONLY`，无法取证为 `INSUFFICIENT`。不把匹配到的句子当作模型判断。没有自动剧情摘要或自由对话。
-- [推理模块](backend/reading_agent/llm/sglang.py) 提供逐步决策、证据选择与后台关系抽取接口。将 `ENABLE_INFERENCE=1`、`SGLANG_BASE_URL=http://127.0.0.1:30000/v1`、`MODEL_NAME` 设置为对应本机服务的配置后重启应用。启动脚本仅启动阅读器。模型规划与选择共用 12 秒，失败后丢弃该轮候选，重新走本地查找。[评测说明](docs/EVALUATION.md)分别记录模拟 HTTP 协议测试和本机 SGLang 实测结果。
 
-问答响应的 `steps` 记录查找类型、上一步的证据编号和本步命中编号。`source` 为空表示从问题或初始选区查起。`tools` 保留底层调用记录，包括规划、选择、回退和核验。`fallback` 非空时表示模型路径中断，`steps` 对应重新执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
+问答响应的 `steps` 记录查找类型、来源编号和本步命中编号。`source` 为空表示从问题或初始选区查起。`tools` 记录规划、分析、复核、选择、回退和校验等阶段。`fallback` 非空表示模型路径中断，`steps` 对应独立执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
 
 ### 模型不可用时
 
-助手底部显示当前检索模式和已完成的片段数。未启用模型时，前台检索和后台整理都使用本地规则。启用后如果正在连接或模型暂不可用，仍可阅读、自动记录进度、检索和回查原文。后台暂缓领取模型任务，连接恢复后自动继续。单次问答超时或模型结果未通过校验时，回答上方会提示本次已改用本地规则。
+助手底部显示当前检索模式和已完成的片段数。未启用模型时，前台检索和后台整理都使用本地规则。启用后如果正在连接或模型暂不可用，仍可阅读、自动记录进度、检索和回查原文。后台暂缓领取模型任务，连接恢复后自动继续。单次问答超时、模型服务错误或模型响应违反协议时，回答上方会提示本次已改用本地规则。
 
 后台任务连续两次处理失败后等待手动重试。点击「重试」只处理当前已读范围内的失败片段。模型暂不可用时可先点「重新排队」，恢复后继续处理。若显示「暂时无法获取分析状态」，请检查阅读器服务是否仍在运行，页面会自动重试状态查询。
 
@@ -96,7 +112,9 @@ uv run --frozen python scripts/eval_semantic.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
 ```
 
-默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
+本机模型验收可用 `uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version v2 --suite seed` 复现 #43 的跨章与回退场景，换成 `--suite station` 可运行新故事。脚本会独立报告模型和规则降级，当前实测限制见[评测记录](docs/EVALUATION.md)。
+
+`eval_semantic.py` 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
 [《斗破苍穹》长篇独立评测](eval/doupo/README.md)使用本地小说文件，包含 50 组证据出现前后的配对问题和 32 次跨章回查。[BM25 复评](eval/doupo/bm25.md)分别统计候选是否找齐、最终引文是否命中以及误答和错误拒答。
 

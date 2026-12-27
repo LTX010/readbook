@@ -3,10 +3,10 @@
 import re
 
 from ....text import HEADING
+from ...language import VERBS, label
 from .comparison import compare_times, comparison
 from .joins import joined_evidence
 from .joint import linked_answer
-from .labels import VERBS, label
 
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万壹贰叁]"
 NUMBER = DIGIT + "+"

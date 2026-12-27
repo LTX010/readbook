@@ -1,8 +1,8 @@
 """Materialize quotations and labels exclusively from the authorized prefix."""
 
 from ...text import Prefix, Problem
-from ..evidence.checks.labels import label
 from ..guardrails.budget import MAX_CITATIONS
+from ..language import label
 
 
 def citations(prefix: Prefix, spans):

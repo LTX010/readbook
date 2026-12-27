@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 MAX_STEPS = 4
+MAX_REPLANS = 1
 MAX_QUOTES = 8
 MAX_CHARS = 2200
 

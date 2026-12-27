@@ -9,12 +9,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .agent import ReadingAgent
+from .agent import ReadingAgent, configured_version
 from .api import assistant, reader
 from .api.schemas import Ask, Change, Find, Lookup, Range, Selected, Version
-from .inference import Model, monitor
+from .inference import monitor
 from .jobs import worker
 from .reading_agent.llm.external import ExternalModel, load_external_model
+from .reading_agent.llm.sglang import Model
 from .storage import Store
 from .text import MAX_BYTES, Problem
 
@@ -23,9 +24,10 @@ ROOT = Path(__file__).resolve().parent.parent
 __all__ = ["Ask", "Change", "Find", "Lookup", "Range", "Selected", "Version", "app", "create_app"]
 
 
-def create_app(directory=None, model=None, samples=None):
+def create_app(directory=None, model=None, samples=None, *, agent_version=None):
     @asynccontextmanager
     async def lifespan(app):
+        version = configured_version(agent_version)
         llm = model
         if llm is None:
             mode = os.getenv("ENABLE_INFERENCE", "0")
@@ -43,7 +45,7 @@ def create_app(directory=None, model=None, samples=None):
         )
         app.state.store = store
         app.state.model = llm
-        app.state.agent = ReadingAgent(store, llm)
+        app.state.agent = ReadingAgent(store, llm, version=version)
         tasks = [asyncio.create_task(worker(store, background))]
         if background:
             tasks.append(asyncio.create_task(monitor(background)))
@@ -86,7 +88,12 @@ def create_app(directory=None, model=None, samples=None):
     @api.get("/api/health")
     async def health():
         api.state.store.db.execute("SELECT 1")
-        return {**assistant.model_status(api.state.model), "database": True, "app": True}
+        return {
+            **assistant.model_status(api.state.model),
+            "agent_version": api.state.agent.version,
+            "database": True,
+            "app": True,
+        }
 
     api.include_router(reader.router)
     api.include_router(assistant.router)
