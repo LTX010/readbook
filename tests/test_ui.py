@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
 
 
 def run_reader(tmp_path, scenario, *, app=None):

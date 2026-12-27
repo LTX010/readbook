@@ -18,8 +18,8 @@ PAPER = "信是谁写的？"
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
-    # Default mode must not even construct a model client.
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
+    # Explicit offline mode must not construct a model client.
     monkeypatch.setattr("backend.main.Model", lambda: pytest.fail("unexpected model call"))
     with TestClient(create_app(tmp_path, samples=False)) as c:
         yield c

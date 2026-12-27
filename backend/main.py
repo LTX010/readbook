@@ -30,7 +30,7 @@ def create_app(directory=None, model=None, samples=None, *, agent_version=None):
         version = configured_version(agent_version)
         llm = model
         if llm is None:
-            mode = os.getenv("ENABLE_INFERENCE", "0")
+            mode = os.getenv("ENABLE_INFERENCE", "1")
             if mode == "1":
                 llm = Model()
             elif mode == "external":

@@ -251,7 +251,7 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 
 ### 5.2 逐步规划与工具执行
 
-[架构图与运行契约](AGENT_ARCHITECTURE.md)说明 V2 流程、四种只读工具、预算和回滚。`ENABLE_INFERENCE` 选择推理方式，`AGENT_VERSION` 选择编排协议。迁移期默认使用 `legacy`。模型和规则均受相同的已读范围、来源权限和最终引文校验约束。
+[架构图与运行契约](AGENT_ARCHITECTURE.md)说明 V2 流程、四种只读工具、预算和回滚。`ENABLE_INFERENCE` 选择推理方式，`AGENT_VERSION` 选择编排协议。默认值分别为 `1` 和 `v2`。本机 SGLang 不可用时，问答回退到本地规则。模型和规则均受相同的已读范围、来源权限和最终引文校验约束。
 
 V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问的锚点做字面校验。每次只请求一个 `ToolAction`，把实际观察交给下一步。有选区时保留原有位置。没有锚点时仅开放 `search`。后续动作如果要换词，必须同时提供证据编号和该句中的原词。下例是在前一步已经取得 `E1` 后，模型沿其中的新人物继续取证。
 
@@ -408,7 +408,7 @@ sequenceDiagram
 ### 7.1 本地与离线部署
 
 - 赛场按一张开发用 W7900D 规划，推理进程独占模型设备。前端资源提前构建，锁定依赖，准备镜像内可用的本地权重路径和离线依赖。不得依赖 CDN、遥测、在线 API 或启动时临时下载。[赛事规则](https://zero-to-sglang.datawhale.cc/ch/hackathon/rules.html)
-- 计划提供 `scripts/start.sh`。检查本地路径和端口，启动或连接指定的本机 SGLang，等待模型列表与一次 Schema 探针通过，初始化数据库并由 FastAPI 提供静态页面。若模型未就绪，健康状态标示降级，保留阅读功能，评审演练必须修复后完整复测。
+- `scripts/start.sh` 与 `scripts/start.ps1` 启动阅读器。后端默认连接 `http://127.0.0.1:30000/v1`，探测本机 SGLang 的模型列表。健康状态标示服务是否就绪。设置 `ENABLE_INFERENCE=0` 可关闭推理客户端，设置 `AGENT_VERSION=legacy` 可切回旧协议。
 - 建议配置项为 `MODEL_PATH`、`MODEL_NAME`、`SGLANG_BASE_URL`、`DATA_DIR`、`APP_PORT`。模型服务绑定回环地址。针对赛方统一镜像的启动参数、解释器版本和环境变量示例在 D1 实测后写入运行说明，不在本文假定已安装的版本。
 - 正常日志记录匿名请求 ID、任务类型、候选数量、耗时、token 统计、失败类别和丢弃旧响应计数。禁用正文、问题、完整模型请求与回答的应用日志，检查推理服务日志配置。调试取证只使用原创测试样例。
 - 基准记录模型、量化方式、设备、并发数、预热、输入和输出 token、排队及完成时间、错误率和显存峰值。用户时间以 UI 可见的校验后结果为准。[SGLang 基准方法](https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling)

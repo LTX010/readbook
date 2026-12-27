@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend.external import ExternalModel, load_external_model
 from backend.main import create_app
+from backend.reading_agent.llm.sglang import Model
 
 BASE = "https://gateway.example.test/team/v1/"
 KEY = "fixture-only-credential"
@@ -151,9 +152,15 @@ def test_private_file_and_explicit_opt_in(tmp_path, monkeypatch):
     config = tmp_path / "llm.local.toml"
     config.write_text(f'base_url="{BASE}"\napi_key="{KEY}"\nmodel="{NAME}"\n', encoding="utf-8-sig")
     monkeypatch.setattr("backend.main.ROOT", tmp_path)
+    monkeypatch.delenv("SGLANG_BASE_URL", raising=False)
+
+    async def probe(self):
+        self.ready = False
+
+    monkeypatch.setattr(Model, "probe", probe)
     with TestClient(create_app(tmp_path, samples=False)) as c:
         assert not c.get("/api/health").json()["external"]
-        assert c.app.state.agent.model is None
+        assert isinstance(c.app.state.agent.model, Model)
     monkeypatch.setenv("ENABLE_INFERENCE", "external")
     with TestClient(create_app(tmp_path, samples=False)) as c:
         model = c.app.state.agent.model

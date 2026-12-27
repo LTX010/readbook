@@ -50,7 +50,7 @@ def adapter(monkeypatch, respond):
 
 
 def test_disabled_is_not_an_outage(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
     with TestClient(create_app(tmp_path, samples=False)) as c:
         path = mark(c)
         assert c.get("/api/health").json()["model_state"] == "disabled"
@@ -58,6 +58,44 @@ def test_disabled_is_not_an_outage(tmp_path, monkeypatch):
             lambda: c.get(path + "/analysis?revision=1").json(),
             {"model": False, "model_state": "disabled", "done": 1},
         )
+
+
+def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
+    for key in ("ENABLE_INFERENCE", "AGENT_VERSION", "SGLANG_BASE_URL", "MODEL_NAME"):
+        monkeypatch.delenv(key, raising=False)
+
+    async def offline(self, request):
+        assert request.method == "GET"
+        assert str(request.url) == "http://127.0.0.1:30000/v1/models"
+        raise httpx.ConnectError("offline", request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", offline)
+    with TestClient(create_app(tmp_path, samples=False)) as client:
+        wait_for(
+            lambda: client.get("/api/health").json(),
+            {
+                "agent_version": "v2",
+                "model_state": "unavailable",
+                "model": False,
+                "external": False,
+            },
+        )
+        path = mark(client)
+        answer = (
+            client.post(
+                path + "/ask",
+                json={
+                    "revision": 1,
+                    "question": "和谁有关系？",
+                    "selection": {"start": 0, "end": 2},
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert (answer["engine"], answer["status"]) == ("rules", "RAW_ONLY")
+        assert answer["items"][0]["text"] == TEXT
+        assert client.get(path + "/analysis?revision=1").json()["agent_version"] == "v2"
 
 
 def test_disconnect_and_resume_without_manual_retry(tmp_path, monkeypatch):

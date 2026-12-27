@@ -14,7 +14,7 @@ __all__ = ["LOG", "ReadingAgent", "ReadingTools", "Span"]
 
 
 def configured_version(version=None):
-    value = os.getenv("AGENT_VERSION", "legacy") if version is None else version
+    value = os.getenv("AGENT_VERSION", "v2") if version is None else version
     if value not in ("legacy", "v2"):
         raise ValueError("AGENT_VERSION must be legacy or v2")
     return value

@@ -66,7 +66,7 @@ def ask(book, model, question=QUESTION):
 
 
 def test_offline_branching_and_rollback(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
     text = PREFIX + "\n陆桥把信交给张三。" + HIDDEN
     with TestClient(create_app(tmp_path, samples=False)) as client:
         key = client.post("/api/books", files={"file": ("b.txt", text.encode())}).json()["id"]
@@ -96,7 +96,7 @@ def test_offline_branching_and_rollback(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("who", ["苏禾", "林青"])
-def test_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
+def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
     """Use the real SGLang adapter and choose different actions on the second turn."""
     monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
     prefix = f"{who}回到雾港。\n陆桥把信交给{who}。"
@@ -143,7 +143,7 @@ def test_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
         )
         model.ready = True
         try:
-            return await ReadingAgent(store, model).run(
+            return await ReadingAgent(store, model, version="legacy").run(
                 key, 1, Span(POS, POS + 2), "收信人之前在哪里出现过？"
             )
         finally:

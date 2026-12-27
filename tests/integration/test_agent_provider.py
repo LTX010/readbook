@@ -9,9 +9,13 @@ from backend.main import create_app
 from scripts.eval_agent import CountedModel, evaluate
 
 
-def test_model_pairs_with_scripted_provider(tmp_path, monkeypatch):
+def test_explicit_legacy_uses_original_model_protocol(tmp_path, monkeypatch):
     async def send(self, request, **kwargs):
-        assert request.url.host == "127.0.0.1"
+        assert (request.url.scheme, request.url.host, request.url.port) == (
+            "http",
+            "127.0.0.1",
+            30000,
+        )
         if request.url.path == "/v1/models":
             return httpx.Response(200, request=request, json={"data": [{"id": "fixture"}]})
         assert request.url.path == "/v1/chat/completions"
@@ -42,7 +46,7 @@ def test_model_pairs_with_scripted_provider(tmp_path, monkeypatch):
     monkeypatch.setenv("MODEL_NAME", "fixture")
     monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
-    monkeypatch.delenv("AGENT_VERSION", raising=False)
+    monkeypatch.setenv("AGENT_VERSION", "legacy")
     model = CountedModel()
     with TestClient(create_app(tmp_path, model=model, samples=False)) as client:
         report = evaluate(client, model)
@@ -55,9 +59,13 @@ def test_model_pairs_with_scripted_provider(tmp_path, monkeypatch):
         assert second["source"] in first["ids"]
 
 
-def test_sglang_v2_uses_scoped_schemas_and_replans(tmp_path, monkeypatch):
+def test_default_sglang_uses_v2_scoped_schemas_and_replans(tmp_path, monkeypatch):
     async def send(self, request, **kwargs):
-        assert request.url.host == "127.0.0.1"
+        assert (request.url.scheme, request.url.host, request.url.port) == (
+            "http",
+            "127.0.0.1",
+            30000,
+        )
         if request.url.path == "/v1/models":
             return httpx.Response(200, request=request, json={"data": [{"id": "fixture"}]})
         body = json.loads(request.content)
@@ -113,15 +121,14 @@ def test_sglang_v2_uses_scoped_schemas_and_replans(tmp_path, monkeypatch):
         response = {"choices": [{"message": {"content": json.dumps(result)}}]}
         return httpx.Response(200, request=request, json=response)
 
-    monkeypatch.setenv("MODEL_NAME", "fixture")
-    monkeypatch.setenv("ENABLE_INFERENCE", "1")
-    monkeypatch.setenv("AGENT_VERSION", "v2")
-    monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
+    for key in ("ENABLE_INFERENCE", "AGENT_VERSION", "SGLANG_BASE_URL", "MODEL_NAME"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     monkeypatch.setattr("backend.main.Model", CountedModel)
     with TestClient(create_app(tmp_path, samples=False)) as client:
         report = evaluate(client, client.app.state.model)
     assert report["passed"], report
+    assert report["model"] == "fixture"
     assert report["agent_version"] == "v2"
     assert report["prompt_versions"].keys() == {"workflow", "extract"}
     assert report["model_calls"].keys() == {"understand", "plan", "analyze", "reflect", "extract"}

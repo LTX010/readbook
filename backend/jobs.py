@@ -1,4 +1,4 @@
-"""Durable queue consumers. Default operation requires no inference runtime."""
+"""Durable queue consumers for local inference and offline rule extraction."""
 
 import asyncio
 import logging

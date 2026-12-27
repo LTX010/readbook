@@ -21,7 +21,7 @@ def test_chapter_duration_in_code_points(length, seconds):
 
 
 def test_auto_progress_cannot_skip_or_rewind(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
     text = (
         "第一章 开始\n夏岚在海边。🌊\n第二章 漫长\n"
         + "岸" * 4100
@@ -59,7 +59,7 @@ def test_auto_progress_cannot_skip_or_rewind(tmp_path, monkeypatch):
 
 
 def test_large_chapter_windows_and_shelf_restart(tmp_path, monkeypatch):
-    monkeypatch.delenv("ENABLE_INFERENCE", raising=False)
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
     intro = "第一章 出航\n清晨。\n"
     chapter = "第二章 返航\n" + "船🌊" * 28000 + "\n"
     text = intro + chapter + "第三章 岸上\n钟声。"

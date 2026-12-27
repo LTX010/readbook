@@ -1,6 +1,6 @@
 # 阅读助手架构
 
-[总提议 #43](https://github.com/LTX010/readbook/issues/43) 把语义判断交给模型，把可见范围、工具权限、证据和停止条件交给服务端。下图对应 `AGENT_VERSION=v2`、`ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。两种提问入口共用它。
+[总提议 #43](https://github.com/LTX010/readbook/issues/43) 把语义判断交给模型，把可见范围、工具权限、证据和停止条件交给服务端。下图对应默认配置 `AGENT_VERSION=v2`、`ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。两种提问入口共用它。
 
 ```mermaid
 flowchart TD
@@ -64,11 +64,11 @@ flowchart TD
 
 | 配置 | 实际路径 |
 | --- | --- |
-| `ENABLE_INFERENCE=0`（默认） | 不创建模型客户端。前台和后台均使用本地规则 |
-| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=v2` | 本机 SGLang 使用上图流程 |
-| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=legacy`（迁移期默认） | 同一个 SGLang 适配器使用 `runtime/legacy.py` 的旧规划与选证协议 |
+| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=v2`（默认） | 自动连接本机 SGLang，模型就绪后使用上图流程 |
+| `ENABLE_INFERENCE=0` | 不创建模型客户端。前台和后台均使用本地规则 |
+| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=legacy` | 同一个 SGLang 适配器使用 `runtime/legacy.py` 的旧规划与选证协议 |
 | `ENABLE_INFERENCE=external` | 仅显式配置的[开发模式](EXTERNAL_LLM.md)。使用兼容协议，后台使用本地规则 |
 
-模型未就绪时直接使用规则。超时、服务错误、伪造编号或协议错误时，服务端先复查版本，再丢弃模型会话，最多创建一次独立的受限规则会话。`fallback` 标明原因。模型明确拒答、证据冲突或最终核验未通过时不会转为规则重答。
+本机模型未就绪时，问答直接使用规则，后台暂停领取模型任务。探活恢复后，后续问答和后台任务自动使用模型。超时、服务错误、伪造编号或协议错误时，服务端先复查版本，再丢弃模型会话，最多创建一次独立的受限规则会话。`fallback` 标明原因。模型明确拒答、证据冲突或最终核验未通过时不会转为规则重答。
 
 切换 `AGENT_VERSION` 后重启服务，通过 `/api/health` 的 `agent_version` 确认生效路径。数据库沿用原有表，`migrations/v1.py` 记录 `user_version=1`。回滚编排器无需修改数据库。旧的 `planning.py`、`rules.py`、`evidence.py`、`joint.py`、`handoff.py`、`comparison.py`、`joins.py`、`external.py` 保留导入兼容性，`inference.py` 另保留探活调度。业务实现集中在 `backend/reading_agent/`。依赖方向由[架构测试](../tests/agent/test_architecture.py)约束。
