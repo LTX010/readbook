@@ -6,11 +6,13 @@ prefix, never from a planner's free-form text.
 
 import asyncio
 import logging
+import os
 
 import httpx
 
 from .comparison import comparison, lookup_comparison
 from .evidence import needs_explanation, plot_candidates, select_evidence
+from .evidence_review import initial_lookup, review
 from .inference import Action, Answer
 from .planning import (
     Rejected,
@@ -137,6 +139,7 @@ class ReadingTools:
 class ReadingAgent:
     def __init__(self, store, model=None):
         self.store = store
+        self.reflection = os.getenv("ENABLE_EVIDENCE_REFLECTION") != "0"
         self.model = model
 
     def tools(self, key, revision, selection):
@@ -156,7 +159,7 @@ class ReadingAgent:
             try:
                 # Queue wait, all decisions and final selection share one deadline.
                 async with asyncio.timeout(REQUEST_SECONDS):
-                    spans = await self.run_model(session)
+                    spans = await self.run_model(session, intent)
                 engine = "model"
             except Rejected as exc:
                 fallback = str(exc)
@@ -199,9 +202,24 @@ class ReadingAgent:
             tools=tools.calls,
             steps=session.trace(),
             fallback=fallback,
+            **({"reflection": session.reflection} if session.reflection else {}),
         )
 
-    async def run_model(self, session):
+    def check_pool(self, session, intent, *, local=False):
+        """None leaves other question types on their original verification path."""
+        if not self.reflection or not (
+            (intent == "chain" and session.handoff)
+            or (intent == "search" and comparison(session.question))
+        ):
+            return None
+        if local:
+            initial_lookup(session)
+        ids = review(session)
+        scope = session.tools.prefix.scope
+        self.store.meta(scope.book_id, scope.revision)
+        return ids
+
+    async def run_model(self, session, intent):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
         if hasattr(self.model, "plan"):
@@ -222,17 +240,49 @@ class ReadingAgent:
             session.execute(Action(tool="search"), single=True)
         if not session.spans:
             return []
-        calls.append("select")
-        payload, groups = session.selection_payload()
+        proof = self.check_pool(session, intent)
+        if proof == []:
+            return []
+        payload, groups = session.selection_payload(proof)
+        spans, ids = await self._select_once(session, payload, groups, proof)
+        if not proof or spans:
+            return spans
+        if not ids:
+            session.record("stop", "abstained")
+            return []
+        # select_model already checked all IDs, duplicates and group expansions.
+        # Only a valid partial choice may be reconsidered. A pre-selection
+        # search already spent this request's one repair.
+        missing = [eid for eid in proof if eid not in ids]
+        if (
+            session.reflection
+            or not set(ids).issubset(proof)
+            or getattr(self.model, "allow_reselection", False) is not True
+        ):
+            session.record("stop", "incomplete_selection", missing)
+            return []
+        session.record("reselect", "incomplete_selection", missing)
+        retry = {**payload, "review": {"reason": "incomplete_selection", "ids": missing}}
+        spans, ids = await self._select_once(session, retry, groups, proof)
+        if not spans:
+            session.record("stop", "incomplete_selection" if ids else "abstained")
+        return spans
+
+    async def _select_once(self, session, payload, groups, proof):
+        scope = session.tools.prefix.scope
+        session.tools.calls.append("select")
         raw = await self.model.choose(payload)
         self.store.meta(scope.book_id, scope.revision)
         result = Answer.model_validate(raw)
         ids = [item.id for item in result.items]
         if (result.status == "EVIDENCE") != bool(ids):
             raise Rejected("invalid_selection")
-        return session.select_model(ids, groups)
+        return session.select_model(ids, groups, required=proof), ids
 
     def run_local(self, session, intent):
+        proof = self.check_pool(session, intent, local=True)
+        if proof is not None:
+            return session.select(proof)
         if intent == "abstain":
             return []
         if intent == "chain":

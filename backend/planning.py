@@ -376,6 +376,7 @@ class Session:
         self.question = question
         self.handoff = handoff.request(question)
         self.spans = {}
+        self.reflection = []
         self.observations = []
         self.seen = set()
         self.chars = 0
@@ -419,8 +420,10 @@ class Session:
             and any(s["tool"] == "search" and not s["source"] for s in self.observations)
         )
 
-    def selection_payload(self):
+    def selection_payload(self, proof=None):
         payload = self.payload()
+        if proof:
+            payload["joint_candidates"] = [list(proof)]
         groups = {
             f"G{i}": tuple(ids) for i, ids in enumerate(payload.pop("joint_candidates"), start=1)
         }
@@ -430,12 +433,21 @@ class Session:
             payload["selectable_ids"] = list(groups) + [i for i in self.spans if i not in members]
         return payload, groups
 
-    def select_model(self, ids, groups):
+    def record(self, action, reason, ids=()):
+        """Keep diagnostics independent of book text and raw model responses."""
+        self.reflection.append({"action": action, "reason": reason, "ids": list(ids)})
+
+    def searched(self, term):
+        return ("search", term, None) in self.seen
+
+    def select_model(self, ids, groups, *, required=None):
         # Only an explicit group ID authorizes expansion. Apply the normal
         # limit and duplicate checks to the underlying quotations as well.
         expanded = [eid for item in ids for eid in groups.get(item, (item,))]
         spans = self.select(expanded)
         selected = set(expanded)
+        if required and not selected.issuperset(required):
+            return []
         for group in groups.values():
             if selected.intersection(group) and not selected.issuperset(group):
                 return []

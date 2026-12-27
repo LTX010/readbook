@@ -167,15 +167,13 @@ def _conflict(session, person, item, transfer_end, action_start):
     return False
 
 
-def evidence(session, task, spans):
-    """A source authorizes a lookup, never an automatic extra citation."""
+def assess(session, task):
+    """Check the whole pool. Only a missing action can authorize a follow-up."""
     origin = _origin(session, task)
     if not origin:
-        return []
+        return [], "unverified_transfer", None
     source, person, item, transfer_end = origin
     first = session.spans[source]
-    if first not in spans:
-        return []
     targets = {
         eid
         for step in session.observations
@@ -191,17 +189,26 @@ def evidence(session, task, spans):
     for eid, (start, _) in session.spans.items():
         if start >= first[1] and (match := _action_match(task, person, item, session.quote(eid))):
             ends.append((eid, start + match.start()))
-    if len(ends) != 1:
-        return []
-    eid, action_start = ends[0]
-    if eid not in targets or session.spans[eid] not in spans:
-        return []
-    if _conflict(session, person, item, transfer_end, action_start):
-        return []
-    return [first, session.spans[eid]]
+    if len(ends) > 1:
+        return [], "conflicting_destinations", None
+    until = ends[0][1] if ends else session.tools.prefix.scope.cursor
+    if _conflict(session, person, item, transfer_end, until):
+        return [], "ambiguous_custody", None
+    if not ends:
+        return [], "missing_recipient_action", Action(tool="search", source=source, term=person)
+    eid, _ = ends[0]
+    if eid not in targets:
+        return [], "unverified_source", None
+    return [first, session.spans[eid]], "complete", None
 
 
-def trace(session, task):
+def evidence(session, task, spans):
+    """A source authorizes a lookup, never an automatic extra citation."""
+    path, _, _ = assess(session, task)
+    return path if all(span in spans for span in path) else []
+
+
+def begin(session, task):
     if task.verb and task.item and task.giver == session.tools.term:
         # Query the relation index with the first clause only. The recipient
         # must still be identifiable in the returned, literal passage.
@@ -209,6 +216,14 @@ def trace(session, task):
         session.execute(Action(tool="relations"), relation_question=first_clause)
     else:
         session.execute(Action(tool="search"))
+
+
+def trace(session, task):
+    begin(session, task)
+    return trace_recipient(session, task)
+
+
+def trace_recipient(session, task):
     origin = _origin(session, task)
     if not origin or not session.remaining:
         return []

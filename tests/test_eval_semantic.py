@@ -6,12 +6,32 @@ from collections import Counter
 
 import pytest
 
+from scripts.eval_reflection import compare, run_v2
 from scripts.eval_semantic import V2_DATA, grade, load_suite, load_v2, main
 
 
 @pytest.fixture(scope="module")
 def suite():
     return load_suite()
+
+
+def test_reflection_comparison_uses_the_same_questions_and_reports_only_metrics():
+    before, off_code = run_v2("rules", False)
+    after, on_code = run_v2("rules", True)
+    assert off_code == on_code == 0
+    result = compare(before, after)
+    assert result["off"]["search"]["triggered"] == 0
+    assert result["on"]["search"]["triggered"] > 0
+    assert result["on"]["reselect"]["triggered"] == 0
+    assert result["on"]["prefix_checks"] == {"passed": 150, "total": 150}
+    assert result["on"]["false_answers"] == result["on"]["out_of_bounds"] == 0
+    assert result["on"]["passed"] - result["off"]["passed"] == len(result["new_passes"]) - len(
+        result["regressions"]
+    )
+    assert after["results"][0]["case"]["question"] not in str(result)
+    after["results"][0]["case"]["cursor"] += 1
+    with pytest.raises(ValueError, match="reading scopes"):
+        compare(before, after)
 
 
 def test_suite(suite):

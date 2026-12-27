@@ -101,6 +101,7 @@ class Model:
             raise ValueError("SGLANG_BASE_URL must point to loopback")
         self.client = httpx.AsyncClient(base_url=base + "/", trust_env=False, timeout=12)
         self.name = os.getenv("MODEL_NAME", "")
+        self.allow_reselection = os.getenv("ENABLE_LOCAL_RESELECTION") == "1"
         # None until the first probe completes. Both None and False use local lookup.
         self.ready: bool | None = None
         self.front = 0
@@ -160,7 +161,10 @@ class Model:
         return await self.foreground(Action, PLAN, data, 96)
 
     async def choose(self, data):
-        return await self.foreground(Answer, ASK, data, 192)
+        prompt = ASK
+        if "review" in data:
+            prompt += "\n上次选证遗漏了必要引文。review.ids 是待复核的关联编号。重新核对整组原句，仍不足时拒答。"
+        return await self.foreground(Answer, prompt, data, 192)
 
 
 def quotes(text, spans):

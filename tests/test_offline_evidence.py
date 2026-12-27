@@ -117,17 +117,20 @@ def test_multiple_statements_keep_dialogue_and_remove_duplicates(ask):
     assert [i["text"] for i in result["items"]] == [first, second]
 
 
-def test_time_comparison_follows_a_cited_object(ask):
+@pytest.mark.parametrize("distance,lookups", [(200, 1), (400, 2)])
+def test_time_comparison_follows_a_cited_object(ask, distance, lookups):
     reading = "登山队长的怀表停在了06:12。"
     report = "方圆说：“听说怀表停在山顶升旗的那一刻。”"
     record = "值班簿记载山顶升旗在六点二十。"
     question = "方圆关于怀表停走时间的说法和值班簿记载的升旗时间一致吗？"
-    text = reading + "\n" + "雪落在山路上。\n" * 200 + report + "\n" + record
+    text = reading + "\n" + "雪落在山路上。\n" * distance + report + "\n" + record
     result = ask(text, "方圆", question)
     assert [i["text"] for i in result["items"]] == [reading, report, record]
     assert [i["kind"] for i in result["items"]] == ["QUOTE", "REPORTED", "QUOTE"]
-    first, second = result["steps"]
-    assert second["tool"] == "search" and second["source"] in first["ids"]
+    assert len(result["steps"]) == lookups
+    if lookups == 2:
+        first, second = result["steps"]
+        assert second["tool"] == "search" and second["source"] in first["ids"]
     # Moving the cutoff into the last quote removes the comparison.
     assert ask(text, "方圆", question, cursor=len(text) - 2)["status"] == "INSUFFICIENT"
 

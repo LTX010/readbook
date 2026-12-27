@@ -41,6 +41,7 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 - [运行器](backend/agent.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。无选区时可以直接问“程青把木牌交给谁，对方又转交给谁？”。助手会在已读原文中定位程青，沿收件人查找第二次交接。启用模型后，三个提问入口都支持多轮工具规划和选证。
 - [证据筛选](backend/evidence.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
 - [多段取证](backend/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
+- [证据复核](backend/evidence_review.py) 在交接追问和时间对照中检查候选是否齐全。若缺少后续行动或时间来源，沿已读引文中的原词补查一次。候选已齐时，只有显式设置 `ENABLE_LOCAL_RESELECTION=1` 的本机 SGLang 能在漏选后重选一次。补查与重选合计最多一轮，外部模型不追加选证。启动时设置 `ENABLE_EVIDENCE_REFLECTION=0` 可关闭这项机制。
 - [时间对照](backend/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
 - [多步查找](backend/planning.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。
@@ -49,7 +50,7 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 - [接口](backend/main.py) 提供 `/api/books` 和 `/api/health`。默认问答返回 `engine=rules`，找到原文为 `RAW_ONLY`，无法取证为 `INSUFFICIENT`。不把匹配到的句子当作模型判断。没有自动剧情摘要或自由对话。
 - [推理模块](backend/inference.py) 提供逐步决策、证据选择与后台关系抽取接口。将 `ENABLE_INFERENCE=1`、`SGLANG_BASE_URL=http://127.0.0.1:30000/v1`、`MODEL_NAME` 设置为对应本机服务的配置后重启应用。启动脚本仅启动阅读器。模型规划与选择共用 12 秒，失败后丢弃该轮候选，重新走本地查找。当前通过模拟 HTTP 响应验证了调用协议，真实模型表现待测。
 
-问答响应的 `steps` 记录查找类型、上一步的证据编号和本步命中编号。`source` 为空表示从问题或初始选区查起。`tools` 保留底层调用记录，包括规划、选择、回退和核验。`fallback` 非空时表示模型路径中断，`steps` 对应重新执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
+响应中可选的 `reflection` 记录补查、重选或停止的动作、原因码和证据编号。问答响应的 `steps` 记录查找类型、上一步的证据编号和本步命中编号。`source` 为空表示从问题或初始选区查起。`tools` 保留底层调用记录，包括规划、选择、回退和核验。`fallback` 非空时表示模型路径中断，`steps` 对应重新执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
 
 ### 模型不可用时
 
@@ -90,8 +91,11 @@ uv run --frozen python -m pytest -q
 uv run --frozen ruff check backend tests scripts
 uv run --frozen python scripts/bench.py
 uv run --frozen python scripts/eval_semantic.py
+uv run --frozen python scripts/eval_reflection.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
 ```
+
+[补查与重选对照](scripts/eval_reflection.py) 在两个独立进程里关闭和开启复核，运行同一套 V2，输出触发次数、通过数、新通过及退化题号、调用次数和耗时。触发后通过的题可能在关闭时也能答对，净变化请看 `new_passes` 和 `regressions`。默认使用离线规则。要评测重选，先配置本机 SGLang，设置 `ENABLE_LOCAL_RESELECTION=1` 并加 `--engine sglang`。
 
 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 
