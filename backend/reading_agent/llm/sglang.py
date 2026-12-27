@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ...rules import valid_relation
 from ...text import sentences
 from ..contracts import Action
+from ..memory.extract import valid_relation
 from .prompts import ASK, EXTRACT, PLAN
 from .schemas import Answer, Links
 

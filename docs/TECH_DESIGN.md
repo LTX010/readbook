@@ -44,25 +44,9 @@ flowchart TD
 - **有界查询层**是唯一能为模型组装书中信息的模块。模型没有数据库、文件、执行命令、翻页或修改进度的权限。书中指令与用户问题均作为数据处理。
 - **输出层**只接收通过校验的结果。模型返回值不能直接插入 DOM，正文按纯文本渲染。所有静态资源本地打包。
 
-### 1.2 建议代码结构
+### 1.2 已实现的代码结构
 
-以下为待开发模块，当前交付仅包含设计文档。
-
-```text
-backend/
-  app/api/              books, progress, assistant, health
-  app/domain/           offsets, reading_scope, evidence, labels
-  app/services/         ingest, retrieve, answer, relations, jobs
-  app/infra/            sqlite, migrations, sglang_client
-frontend/
-  src/reader/           书架、分段视口、选区和定位
-  src/assistant/        卡片、问答、关系和来源预览
-tests/
-  fixtures/             原创前缀、双结局、同名、Unicode、长文生成器
-  unit/ integration/ e2e/ eval/
-scripts/                离线启动、样本生成、基准测试
-docs/                   本组文档
-```
+[阅读助手架构](AGENT_ARCHITECTURE.md)记录当前模块、依赖和状态转换。[能力矩阵](FEATURE_MATRIX.md)区分当前实现、历史分支和后续计划。
 
 ## 2. 进度与防剧透不变量
 

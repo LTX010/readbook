@@ -2,7 +2,8 @@
 
 from fastapi import APIRouter, Request
 
-from ..external import ExternalModel
+from ..reading_agent.llm.external import ExternalModel
+from ..reading_agent.tasks import profile
 from ..text import Problem
 from .schemas import Ask, Find, Lookup, Selected, Version
 
@@ -26,7 +27,7 @@ def model_status(llm):
 @router.post("/api/books/{key}/mentions")
 async def mentions(request: Request, key: str, data: Lookup):
     tools = request.app.state.agent.tools(key, data.revision, data.selection)
-    return dict(**tools.prefix.scope.fields(), **tools.mentions(data.before))
+    return profile.mentions(tools, data.before)
 
 
 @router.post("/api/books/{key}/find")
@@ -47,7 +48,7 @@ async def ask(request: Request, key: str, data: Ask):
 @router.post("/api/books/{key}/relations")
 async def relations(request: Request, key: str, data: Selected):
     tools = request.app.state.agent.tools(key, data.revision, data.selection)
-    return dict(**tools.prefix.scope.fields(), items=tools.relations())
+    return profile.relationships(tools)
 
 
 @router.get("/api/books/{key}/analysis")

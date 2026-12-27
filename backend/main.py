@@ -12,9 +12,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .agent import ReadingAgent
 from .api import assistant, reader
 from .api.schemas import Ask, Change, Find, Lookup, Range, Selected, Version
-from .external import ExternalModel, load_external_model
 from .inference import Model, monitor
 from .jobs import worker
+from .reading_agent.llm.external import ExternalModel, load_external_model
 from .storage import Store
 from .text import MAX_BYTES, Problem
 

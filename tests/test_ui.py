@@ -115,6 +115,10 @@ def two_books(tmp_path):
     return tmp_path
 
 
+def test_legacy_response_without_steps(two_books):
+    run_reader(two_books, "legacyToolTrace")
+
+
 def test_card_answer_and_relation_sources(two_books):
     run_reader(two_books, "sources")
 

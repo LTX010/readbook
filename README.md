@@ -38,16 +38,18 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 
 ## Agent 运行方式
 
-- [运行器](backend/agent.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。无选区时可以直接问“程青把木牌交给谁，对方又转交给谁？”。助手会在已读原文中定位程青，沿收件人查找第二次交接。启用模型后，三个提问入口都支持多轮工具规划和选证。
-- [证据筛选](backend/evidence.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
-- [多段取证](backend/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
-- [时间对照](backend/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
-- [多步查找](backend/planning.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
+查看[模块依赖和问答流程](docs/AGENT_ARCHITECTURE.md)、[能力与迁移进度](docs/FEATURE_MATRIX.md)和[评测复现说明](docs/EVALUATION.md)。
+
+- [运行器](backend/reading_agent/runtime/orchestrator.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。无选区时可以直接问“程青把木牌交给谁，对方又转交给谁？”。助手会在已读原文中定位程青，沿收件人查找第二次交接。启用模型后，三个提问入口都支持多轮工具规划和选证。
+- [证据筛选](backend/reading_agent/evidence/checks/support.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
+- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
+- [时间对照](backend/reading_agent/evidence/checks/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
+- [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每次规划最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。
-- [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/rules.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
+- [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/reading_agent/memory/extract.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
 - [后台任务](backend/jobs.py) 按已读块处理，回退后按原文范围和使用过的最远输入位置过滤。[存储](backend/storage.py) 负责进度版本、队列恢复与删除联动。
 - [接口](backend/main.py) 提供 `/api/books` 和 `/api/health`。默认问答返回 `engine=rules`，找到原文为 `RAW_ONLY`，无法取证为 `INSUFFICIENT`。不把匹配到的句子当作模型判断。没有自动剧情摘要或自由对话。
-- [推理模块](backend/inference.py) 提供逐步决策、证据选择与后台关系抽取接口。将 `ENABLE_INFERENCE=1`、`SGLANG_BASE_URL=http://127.0.0.1:30000/v1`、`MODEL_NAME` 设置为对应本机服务的配置后重启应用。启动脚本仅启动阅读器。模型规划与选择共用 12 秒，失败后丢弃该轮候选，重新走本地查找。当前通过模拟 HTTP 响应验证了调用协议，真实模型表现待测。
+- [推理模块](backend/reading_agent/llm/sglang.py) 提供逐步决策、证据选择与后台关系抽取接口。将 `ENABLE_INFERENCE=1`、`SGLANG_BASE_URL=http://127.0.0.1:30000/v1`、`MODEL_NAME` 设置为对应本机服务的配置后重启应用。启动脚本仅启动阅读器。模型规划与选择共用 12 秒，失败后丢弃该轮候选，重新走本地查找。[评测说明](docs/EVALUATION.md)分别记录模拟 HTTP 协议测试和本机 SGLang 实测结果。
 
 问答响应的 `steps` 记录查找类型、上一步的证据编号和本步命中编号。`source` 为空表示从问题或初始选区查起。`tools` 保留底层调用记录，包括规划、选择、回退和核验。`fallback` 非空时表示模型路径中断，`steps` 对应重新执行的本地查找。详细约束见[技术设计](docs/TECH_DESIGN.md#52-逐步规划与工具执行)。
 
@@ -89,6 +91,7 @@ with TemporaryDirectory() as folder:
 uv run --frozen python -m pytest -q
 uv run --frozen ruff check backend tests scripts
 uv run --frozen python scripts/bench.py
+uv run --frozen python scripts/eval_agent.py --engine rules
 uv run --frozen python scripts/eval_semantic.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
 ```

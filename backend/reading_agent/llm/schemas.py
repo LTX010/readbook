@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from ..contracts import Strict
+from ..guardrails.budget import MAX_CITATIONS
 
 
 class Choice(Strict):
@@ -14,7 +15,7 @@ class Choice(Strict):
 
 class Answer(Strict):
     status: Literal["EVIDENCE", "INSUFFICIENT"]
-    items: list[Choice] = Field(max_length=3)
+    items: list[Choice] = Field(max_length=MAX_CITATIONS)
 
 
 class Link(Strict):

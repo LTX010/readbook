@@ -13,8 +13,8 @@ import {
 import { api, Answer, Mentions, Span, Relation, Page } from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
 import { AnswerView } from "./assistant/AnswerView";
-import { MentionsView } from "./assistant/MentionsView";
-import { RelationsView } from "./assistant/RelationsView";
+import { ProfileCard } from "./assistant/ProfileCard";
+
 type Props = {
   page: Page;
   anchor: Span | null;
@@ -432,25 +432,16 @@ export function Assistant({
             )}
           </div>
         ) : (
-          <>
-            <h3 className="term">{matches.term}</h3>
-            {tab === 0 && (
-              <MentionsView
-                matches={matches}
-                anchor={anchor}
-                preview={preview}
-                more={more}
-                loading={loading}
-              />
-            )}
-            {tab === 2 && (
-              <RelationsView
-                relations={relations}
-                preview={preview}
-                notice={relationNotice(status)}
-              />
-            )}
-          </>
+          <ProfileCard
+            matches={matches}
+            anchor={anchor}
+            preview={preview}
+            more={more}
+            loading={loading}
+            showRelations={tab === 2}
+            relations={relations}
+            notice={relationNotice(status)}
+          />
         )}
       </div>
       <AnalysisStatus {...status} />

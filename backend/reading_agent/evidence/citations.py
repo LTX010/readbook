@@ -1,11 +1,12 @@
 """Materialize quotations and labels exclusively from the authorized prefix."""
 
-from ...rules import label
 from ...text import Prefix, Problem
+from ..evidence.checks.labels import label
+from ..guardrails.budget import MAX_CITATIONS
 
 
 def citations(prefix: Prefix, spans):
-    if len(spans) > 3 or any(not 0 <= a < b <= prefix.scope.cursor for a, b in spans):
+    if len(spans) > MAX_CITATIONS or any(not 0 <= a < b <= prefix.scope.cursor for a, b in spans):
         raise Problem()
     return [
         {

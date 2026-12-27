@@ -2,12 +2,14 @@
 
 import re
 
-from ... import handoff
-from ...evidence import ACTION, needs_explanation, select_evidence, statements
-from ...joins import secondary_clue, supports_action, transfer_item
-from ...rules import DENY, SPEECH_MARKERS, VERBS, label, literal_links
+from ..evidence.checks import handoff
+from ..evidence.checks.joins import secondary_clue, supports_action, transfer_item
+from ..evidence.checks.labels import DENY, SPEECH_MARKERS, VERBS, label
+from ..evidence.checks.support import needs_explanation, select_evidence, statements
+from ..memory.extract import literal_links
 from ..tasks.question import followup, needs_third_lookup
 from ..tools.relations import matches_transfer, partners, relation_filter, transferred
+from ..tools.unbound import ACTION
 
 
 def relation_evidence(session, spans):

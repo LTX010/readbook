@@ -1,11 +1,21 @@
 """Allocate a bounded search window while reserving capacity for follow-ups."""
 
+from dataclasses import dataclass
+
 MAX_STEPS = 4
 MAX_QUOTES = 8
 MAX_CHARS = 2200
 
 MAX_CITATIONS = 3
 REQUEST_SECONDS = 12
+
+
+@dataclass(frozen=True)
+class SearchWindow:
+    slots: int
+    chars: int
+    lookup_slots: int
+    lookup_chars: int
 
 
 def search_window(*, size, chars, steps, single, plain, reserve_third):
@@ -18,4 +28,4 @@ def search_window(*, size, chars, steps, single, plain, reserve_third):
             count, budget = count * 3 // 4, budget * 3 // 4
         else:
             count, budget = count // 2, budget // 2
-    return count, budget
+    return SearchWindow(count, budget, count + size, budget + chars)

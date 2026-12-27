@@ -5,13 +5,14 @@ import logging
 
 import httpx
 
-from .rules import literal_links
+from .reading_agent.llm.provider import Extractor
+from .reading_agent.memory.extract import literal_links
 from .text import sentences
 
 log = logging.getLogger(__name__)
 
 
-async def worker(store, model=None):
+async def worker(store, model: Extractor | None = None):
     while True:
         if (model and (not model.ready or model.front)) or not (job := store.claim()):
             await asyncio.sleep(0.5)

@@ -1,56 +1,49 @@
 """Enforce one deadline, a clean fallback and a final scope check."""
 
 import asyncio
-import logging
 
-import httpx
-
-from ...text import Problem
-from ..contracts import Rejected
+from ..contracts import QuestionRequest, QuestionTools
 from ..evidence.verify import verify_selection
+from ..guardrails.scope import ScopeGuard
+from ..llm.provider import Selector
 from ..tasks.question import direct_tools, needs_planning, route
+from .fallback import MODEL_FAILURES, failure_code, restart_local
 from .local import run_local
 from .planner import run_model
 from .state import Session
 
-LOG = logging.getLogger(__name__)
 
-
-async def run_question(agent, key, revision, selection, question, *, timeout):
-    if not question.strip() or len(question) > 200:
-        raise Problem()
-    tools = agent.tools(key, revision, selection)
+async def run_question(
+    request: QuestionRequest,
+    tools: QuestionTools,
+    guard: ScopeGuard,
+    model: Selector | None,
+    *,
+    timeout: float,
+):
+    selection, question = request.selection, request.question
     intent = route(question)
     if selection is None and intent != "abstain":
         tools, intent = direct_tools(tools, question, intent)
     session = Session(tools, question)
     engine = "rules"
     fallback = None
-    if agent.model and agent.model.ready and needs_planning(intent, question):
+    if model and model.ready and needs_planning(intent, question):
         try:
             # Queue wait, all decisions and final selection share one deadline.
             async with asyncio.timeout(timeout):
-                spans = await run_model(session, agent.model, agent.store.meta)
+                spans = await run_model(session, model, guard)
             engine = "model"
-        except Rejected as exc:
-            fallback = str(exc)
-        except (TimeoutError, httpx.TimeoutException):
-            fallback = "timeout"
-        except httpx.HTTPError:
-            fallback = "unavailable"
-        except (ValueError, KeyError, IndexError, TypeError):
-            fallback = "invalid_response"
+        except MODEL_FAILURES as exc:
+            fallback = failure_code(exc)
     if fallback:
-        agent.store.meta(key, revision)
-        LOG.warning("Agent switched to local tools (%s)", fallback)
-        tools.calls.append("fallback")
-        # Never let a rejected plan influence the offline evidence pool.
-        session = Session(tools, question)
+        guard.recheck()
+        session = restart_local(tools, question, fallback)
     if engine == "rules":
         spans = run_local(session, intent)
     spans = verify_selection(session, spans, engine=engine, intent=intent, direct=selection is None)
     items = tools.verify(spans)
-    agent.store.meta(key, revision)
+    guard.recheck()
     status = "INSUFFICIENT" if not items else ("EVIDENCE" if engine == "model" else "RAW_ONLY")
     return dict(
         **tools.prefix.scope.fields(),

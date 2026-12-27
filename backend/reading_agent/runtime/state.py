@@ -1,18 +1,20 @@
 """Mutable state is owned by one model or fallback attempt."""
 
-from ... import handoff
-from ...comparison import comparison
-from ...joint import evidence_groups
-from ..contracts import Action, Observation, Rejected
+from ..contracts import Action, Observation, QuestionTools, Rejected
+from ..evidence.checks import handoff
+from ..evidence.checks.comparison import comparison
+from ..evidence.checks.joint import evidence_groups
 from ..evidence.pool import EvidencePool
-from ..guardrails.actions import resolve
+from ..guardrails.actions import authorize, resolve
 from ..guardrails.budget import MAX_CHARS, MAX_QUOTES, MAX_STEPS, search_window
 from ..tasks.question import followup, needs_third_lookup, route
+from ..telemetry import public_steps
 from ..tools.registry import lookup
+from .reflection import repeats_root_search, review_selection
 
 
 class Session(EvidencePool):
-    def __init__(self, tools, question):
+    def __init__(self, tools: QuestionTools, question: str):
         self.tools = tools
         self.question = question
         self.handoff = handoff.request(question)
@@ -49,15 +51,16 @@ class Session(EvidencePool):
             "joint_candidates": groups,
         }
 
+    def select_model(self, ids, groups):
+        # Only an explicit group ID authorizes expansion. Apply the normal
+        # limit and duplicate checks to the underlying quotations as well.
+        expanded = [eid for item in ids for eid in groups.get(item, (item,))]
+        spans = self.select(expanded)
+        review = review_selection(set(expanded), groups)
+        return spans if review.code == "complete" else []
+
     def repeats_root_search(self, action):
-        # Reissuing the same root search yields no new evidence. The planner
-        # may stop and choose from the existing results without running it twice.
-        return (
-            action.tool == "search"
-            and not action.source
-            and action.term in ("", self.tools.term)
-            and any(s["tool"] == "search" and not s["source"] for s in self.observations)
-        )
+        return repeats_root_search(action, self.tools.term, self.observations)
 
     def selection_payload(self):
         payload = self.payload()
@@ -71,8 +74,7 @@ class Session(EvidencePool):
         return payload, groups
 
     def trace(self):
-        # Public trace omits arguments, raw model output and unselected quotes.
-        return [{k: step[k] for k in ("tool", "source", "ids")} for step in self.observations]
+        return public_steps(self.observations)
 
     def resolve(self, action):
         return resolve(self.tools, self.spans, action)
@@ -82,12 +84,7 @@ class Session(EvidencePool):
             raise Rejected("budget")
         target = self.resolve(action)
         name = action.tool
-        if target.sel is None and name != "search":
-            raise Rejected("invalid_action")
-        key = (name, target.term, target.sel.start if name == "previous" else None)
-        if key in self.seen:
-            raise Rejected("duplicate")
-        self.seen.add(key)
+        authorize(action, target, self.seen)
 
         plain = (
             not single
@@ -97,7 +94,7 @@ class Session(EvidencePool):
             and not comparison(self.question)
         )
 
-        count, budget = search_window(
+        window = search_window(
             size=len(self.spans),
             chars=self.chars,
             steps=len(self.observations),
@@ -118,13 +115,10 @@ class Session(EvidencePool):
             relation_question=relation_question,
             single=single,
             plain=plain,
-            count=count,
-            budget=budget,
-            size=len(self.spans),
-            chars=self.chars,
+            window=window,
         )
         ids = self.register_evidence(
-            spans, cursor=target.prefix.scope.cursor, count=count, budget=budget
+            spans, cursor=target.prefix.scope.cursor, count=window.slots, budget=window.chars
         )
         step: Observation = {
             "tool": name,

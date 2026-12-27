@@ -1,17 +1,18 @@
 """Bounded model planning and explicit selection of registered evidence."""
 
 from ..contracts import Action, Rejected
+from ..guardrails.scope import ScopeGuard
+from ..llm.provider import Selector
 from ..llm.schemas import Answer
 
 
-async def run_model(session, model, check_scope):
-    scope = session.tools.prefix.scope
+async def run_model(session, model: Selector, guard: ScopeGuard):
     calls = session.tools.calls
     if hasattr(model, "plan"):
         while session.remaining:
             calls.append("plan")
             raw = await model.plan(session.payload())
-            check_scope(scope.book_id, scope.revision)
+            guard.recheck()
             action = Action.model_validate(raw)
             if action.tool == "finish":
                 if action.source or action.term:
@@ -28,7 +29,7 @@ async def run_model(session, model, check_scope):
     calls.append("select")
     payload, groups = session.selection_payload()
     raw = await model.choose(payload)
-    check_scope(scope.book_id, scope.revision)
+    guard.recheck()
     result = Answer.model_validate(raw)
     ids = [item.id for item in result.items]
     if (result.status == "EVIDENCE") != bool(ids):

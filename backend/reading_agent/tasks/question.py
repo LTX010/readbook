@@ -2,10 +2,10 @@
 
 import re
 
-from ... import handoff
-from ...evidence import needs_explanation
-from ...rules import ASK_SPEECH, FUTURE, VERBS
 from ..contracts import Span
+from ..evidence.checks import handoff
+from ..evidence.checks.labels import ASK_SPEECH, FUTURE, VERBS
+from ..evidence.checks.support import needs_explanation
 from ..tools.relations import RELATION_VERB
 
 FIRST = re.compile("首次|第一次|初次|初登|最早")

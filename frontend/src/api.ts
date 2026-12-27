@@ -27,17 +27,20 @@ export type Quote = Span & {
   right: string;
   line: number;
 };
-export type Mentions = {
+type ReadingScope = { book_id: string; revision: number; cursor: number };
+export type Mentions = ReadingScope & {
   term: string;
   first: Quote;
   previous: Quote | null;
   hits: Quote[];
   before: number | null;
 };
-export type Answer = {
+export type Answer = ReadingScope & {
+  intent: string;
+  status: "RAW_ONLY" | "EVIDENCE" | "INSUFFICIENT";
   engine: "rules" | "model";
   tools: string[];
-  steps: {
+  steps?: {
     tool: "search" | "relations" | "first" | "previous";
     source: string;
     ids: string[];
@@ -77,7 +80,7 @@ const messages: Record<string, string> = {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    code: string,
+    public readonly code: string,
   ) {
     super(messages[code] || "操作未完成，请重新尝试");
   }

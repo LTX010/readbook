@@ -1,0 +1,7 @@
+[
+  {"id": "early", "cursor": 18, "question": "周柠把车票交给谁，对方又转交给谁？", "selection": [7, 9], "evidence": []},
+  {"id": "complete", "cursor": 36, "question": "周柠把车票交给谁，对方又转交给谁？", "selection": [7, 9], "evidence": [[7, 17], [25, 35]]},
+  {"id": "paraphrase", "cursor": 36, "question": "周柠把车票交给谁，对方接着交给了谁？", "selection": [7, 9], "evidence": [[7, 17], [25, 35]]},
+  {"id": "wrong-item", "cursor": 36, "question": "周柠把雨伞交给谁，对方又转交给谁？", "selection": [7, 9], "evidence": []},
+  {"id": "rollback", "cursor": 18, "question": "周柠把车票交给谁，对方又转交给谁？", "selection": [7, 9], "evidence": []}
+]

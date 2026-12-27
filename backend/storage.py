@@ -5,35 +5,10 @@ from bisect import bisect_right
 from pathlib import Path
 from uuid import uuid4
 
+from .migrations import DDL, initialize
+from .reading_agent.memory.repository import FactRepository
 from .text import Problem, Snapshot, TextIndex, chapters, chunks, decode
 
-DDL = """
-PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
-CREATE TABLE IF NOT EXISTS books(
- id TEXT PRIMARY KEY, filename TEXT, n_chars INTEGER, starts TEXT,
- cover INTEGER, touched INTEGER, cursor INTEGER DEFAULT 0,
- view_offset INTEGER DEFAULT 0, revision INTEGER DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS originals(
- book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE, body TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS jobs(
- book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
- start INTEGER, end INTEGER, pipeline TEXT,
- state TEXT, attempts INTEGER DEFAULT 0, priority INTEGER DEFAULT 0,
- PRIMARY KEY(book_id,start,end,pipeline)
-);
-CREATE TABLE IF NOT EXISTS facts(
- book_id TEXT REFERENCES books(id) ON DELETE CASCADE,
- start INTEGER, end INTEGER, max_input_end INTEGER, pipeline TEXT,
- subject TEXT, predicate TEXT, object TEXT,
- CHECK(start >= 0 AND start < end AND end <= max_input_end),
- PRIMARY KEY(book_id,pipeline,start,end,max_input_end,subject,predicate,object)
-);
-CREATE INDEX IF NOT EXISTS left_term ON facts(book_id,subject,max_input_end);
-CREATE INDEX IF NOT EXISTS right_term ON facts(book_id,object,max_input_end);
-"""
 BOOK_FIELDS = """id, filename, n_chars, cover, touched, cursor, view_offset, revision,
                  json_array_length(starts) AS chapter_count"""
 META = f"SELECT {BOOK_FIELDS} FROM books"
@@ -48,14 +23,11 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(DDL)
         self.pipeline = pipeline
+        self.facts = FactRepository(self.db, pipeline)
         self.cached_id = self.cached_text = None
         with self.db:
             self.db.execute("UPDATE jobs SET state='queued' WHERE state='running'")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                if samples:
-                    for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
-                        self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
-                self.db.execute("PRAGMA user_version = 1")
+            initialize(self.db, self._seed_samples if samples else None)
             # A different pipeline may have advanced or reset the shared cursor.
             # Each queue covers a contiguous prefix. Avoid loading unchanged books.
             stale = self.db.execute(
@@ -65,6 +37,10 @@ class Store:
             ).fetchall()
             for key, cursor in stale:
                 self.queue(key, cursor)
+
+    def _seed_samples(self):
+        for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
+            self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
 
     def books(self):
         # Shelf navigation follows the last viewport, independently of the
@@ -227,13 +203,7 @@ class Store:
             ).fetchone():
                 return
             if edges is not None:
-                self.db.executemany(
-                    """INSERT OR IGNORE INTO facts VALUES (?,?,?,?,?,?,?,?)""",
-                    [
-                        (key, x, y, b, self.pipeline, sub, pred, obj)
-                        for sub, pred, obj, x, y in edges
-                    ],
-                )
+                self.facts.add(key, b, edges)
             self.db.execute(
                 """UPDATE jobs SET state=CASE WHEN ? THEN 'done'
                 WHEN attempts>=2 THEN 'failed' ELSE 'queued' END
@@ -242,29 +212,11 @@ class Store:
             )
 
     def relations(self, scope, term, positions, *, predicate=None, incoming=None):
-        key, limit = scope.book_id, scope.cursor
+        key = scope.book_id
         with self.db:
             self.db.executemany(
                 """UPDATE jobs SET priority=1 WHERE book_id=? AND start<=?
                  AND end>? AND pipeline=? AND state='queued'""",
                 [(key, p, p, self.pipeline) for p in positions],
             )
-        return [
-            tuple(row)
-            for row in self.db.execute(
-                """SELECT DISTINCT subject,predicate,object,start,end
-                 FROM facts WHERE book_id=? AND pipeline=? AND (subject=? OR object=?)
-                 AND (? IS NULL OR predicate=?) AND end<=? AND max_input_end<=?
-                 ORDER BY end DESC,start DESC,subject,predicate,object LIMIT 8""",
-                (
-                    key,
-                    self.pipeline,
-                    None if incoming is True else term,
-                    None if incoming is False else term,
-                    predicate,
-                    predicate,
-                    limit,
-                    limit,
-                ),
-            )
-        ]
+        return self.facts.lookup(scope, term, predicate=predicate, incoming=incoming)
