@@ -5,6 +5,7 @@ from bisect import bisect_right
 from pathlib import Path
 from uuid import uuid4
 
+from .memory import Event, extract_events
 from .text import Problem, Snapshot, TextIndex, chapters, chunks, decode
 
 DDL = """
@@ -33,10 +34,30 @@ CREATE TABLE IF NOT EXISTS facts(
 );
 CREATE INDEX IF NOT EXISTS left_term ON facts(book_id,subject,max_input_end);
 CREATE INDEX IF NOT EXISTS right_term ON facts(book_id,object,max_input_end);
+CREATE TABLE IF NOT EXISTS events(
+ book_id TEXT NOT NULL, pipeline TEXT NOT NULL, block_start INTEGER NOT NULL,
+ start INTEGER NOT NULL, end INTEGER NOT NULL, max_input_end INTEGER NOT NULL,
+ subject TEXT NOT NULL, verb TEXT NOT NULL, object TEXT NOT NULL, item TEXT NOT NULL,
+ CHECK(block_start <= start AND start < end AND end <= max_input_end),
+ PRIMARY KEY(book_id,pipeline,start,end),
+ FOREIGN KEY(book_id,block_start,max_input_end,pipeline)
+   REFERENCES jobs(book_id,start,end,pipeline) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS event_block ON events(book_id,block_start,max_input_end,pipeline);
+CREATE INDEX IF NOT EXISTS event_subject ON events(book_id,pipeline,subject);
+CREATE INDEX IF NOT EXISTS event_object ON events(book_id,pipeline,object);
+CREATE INDEX IF NOT EXISTS event_item ON events(book_id,pipeline,item);
 """
 BOOK_FIELDS = """id, filename, n_chars, cover, touched, cursor, view_offset, revision,
                  json_array_length(starts) AS chapter_count"""
 META = f"SELECT {BOOK_FIELDS} FROM books"
+# A single OR scans every event for the book in SQLite. Each arm below can
+# seek its own term index. Empty subjects flag possible identity conflicts.
+EVENTS_BY_TERM = " UNION ALL ".join(
+    f"""SELECT start,end,max_input_end,subject,verb,object,item FROM events
+        WHERE book_id=?1 AND pipeline=?2 AND max_input_end<=?3 AND {condition}"""
+    for condition in ("subject IN (?4, '')", "object=?4", "item=?4")
+)
 
 
 class Store:
@@ -51,11 +72,20 @@ class Store:
         self.cached_id = self.cached_text = None
         with self.db:
             self.db.execute("UPDATE jobs SET state='queued' WHERE state='running'")
-            if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                if samples:
-                    for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
-                        self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
-                self.db.execute("PRAGMA user_version = 1")
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0 and samples:
+                for path in sorted((Path(__file__).parent.parent / "samples").glob("*.txt")):
+                    self._add(path.name[2:], decode(path.read_bytes()), int(path.name[0]), 0)
+            if version < 2:
+                # Existing relation jobs keep their results. Only the new, local index is missing.
+                self.db.execute(
+                    "ALTER TABLE jobs ADD COLUMN events_ready INTEGER NOT NULL DEFAULT 0"
+                )
+                self.db.execute(
+                    """CREATE INDEX pending_events ON jobs(pipeline,book_id,end)
+                       WHERE events_ready=0"""
+                )
+                self.db.execute("PRAGMA user_version = 2")
             # A different pipeline may have advanced or reset the shared cursor.
             # Each queue covers a contiguous prefix. Avoid loading unchanged books.
             stale = self.db.execute(
@@ -222,10 +252,16 @@ class Store:
     def finish(self, job, edges):
         key, rev, a, b = job
         with self.db:
-            if not self.db.execute(
-                "SELECT 1 FROM books WHERE id=? AND revision=? AND cursor>=?", (key, rev, b)
-            ).fetchone():
+            current = self.db.execute(
+                """SELECT events_ready FROM jobs j JOIN books b ON b.id=j.book_id
+                   WHERE book_id=? AND revision=? AND cursor>=? AND j.start=? AND j.end=?
+                   AND pipeline=? AND state='running'""",
+                (key, rev, b, a, b, self.pipeline),
+            ).fetchone()
+            if not current:
                 return
+            if not current["events_ready"]:
+                self._index_events(key, a, b)
             if edges is not None:
                 self.db.executemany(
                     """INSERT OR IGNORE INTO facts VALUES (?,?,?,?,?,?,?,?)""",
@@ -240,6 +276,54 @@ class Store:
                 WHERE book_id=? AND start=? AND end=? AND pipeline=?""",
                 (edges is not None, key, a, b, self.pipeline),
             )
+
+    def _index_events(self, key, start, end):
+        # The index and its coverage flag commit together, including blocks with no events.
+        text = self.index(key).text
+        self.db.executemany(
+            """INSERT INTO events(book_id,pipeline,block_start,start,end,max_input_end,
+                                  subject,verb,object,item) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            ((key, self.pipeline, start, *e) for e in extract_events(text, start, end)),
+        )
+        self.db.execute(
+            """UPDATE jobs SET events_ready=1 WHERE book_id=? AND pipeline=? AND start=? AND end=?""",
+            (key, self.pipeline, start, end),
+        )
+
+    def backfill_events(self):
+        """Index one legacy or model-blocked job locally, without replaying model extraction."""
+        with self.db:
+            block = self.db.execute(
+                """SELECT book_id,start,end FROM jobs JOIN books ON id=book_id
+                   WHERE pipeline=? AND events_ready=0 AND end<=cursor
+                   ORDER BY touched DESC,end DESC LIMIT 1""",
+                (self.pipeline,),
+            ).fetchone()
+            if not block:
+                return False
+            self._index_events(*block)
+            return True
+
+    def events(self, prefix, term):
+        """Merge indexed events with matching pending blocks from the same read snapshot."""
+        scope = prefix.scope
+        self.meta(scope.book_id, scope.revision)
+        args = (scope.book_id, self.pipeline, scope.cursor)
+        for row in self.db.execute(EVENTS_BY_TERM, (*args, term)):
+            yield Event(*row)
+        for start, end in self.db.execute(
+            """SELECT start,end FROM jobs WHERE book_id=? AND pipeline=? AND end<=?
+               AND events_ready=0""",
+            args,
+        ):
+            if prefix.text.find(term, start, end) >= 0:
+                for event in extract_events(prefix.text, start, end):
+                    if event.verb == "ambiguous" or term in (
+                        event.subject,
+                        event.object,
+                        event.item,
+                    ):
+                        yield event
 
     def relations(self, scope, term, positions, *, predicate=None, incoming=None):
         key, limit = scope.book_id, scope.cursor

@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 async def worker(store, model=None):
     while True:
         if (model and (not model.ready or model.front)) or not (job := store.claim()):
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.005 if store.backfill_events() else 0.5)
             continue
         key, _revision, a, b = job
         text = store.index(key).text

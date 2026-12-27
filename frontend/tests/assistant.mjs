@@ -326,6 +326,28 @@ export async function lateLookupAnswer() {
   assert.doesNotMatch(q(".results").textContent, /苏禾/);
 }
 
+export async function eventMemory() {
+  fill(".find input", "纸舟最近一次交给了谁？");
+  await click("提问");
+  await wait(
+    () => q(".excerpt")?.textContent.includes(transfer),
+    "Latest handoff",
+  );
+  assert.match(q(".toolTrace").textContent, /回查已读事件/);
+  q(".excerpt").click();
+  await wait(() => q("dialog mark")?.textContent === transfer, "Event source");
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close event source");
+  await rollbackToSelection();
+  fill(".find input", "纸舟最近一次交给了谁？");
+  await click("提问");
+  await wait(
+    () => q(".results")?.textContent.includes("未找到足够依据"),
+    "Hidden handoff",
+  );
+  assert.doesNotMatch(q(".results").textContent, /苏禾/);
+}
+
 export async function externalQuestions() {
   await wait(
     () => q(".mode").textContent.includes("外部模型"),

@@ -9,6 +9,7 @@ import logging
 
 import httpx
 
+from . import memory
 from .comparison import comparison, lookup_comparison
 from .evidence import needs_explanation, plot_candidates, select_evidence
 from .inference import Action, Answer
@@ -135,9 +136,10 @@ class ReadingTools:
 
 
 class ReadingAgent:
-    def __init__(self, store, model=None):
+    def __init__(self, store, model=None, *, use_memory=True):
         self.store = store
         self.model = model
+        self.use_memory = use_memory
 
     def tools(self, key, revision, selection):
         return ReadingTools(self.store.visible(key, revision), selection, self.store.relations)
@@ -147,12 +149,18 @@ class ReadingAgent:
             raise Problem()
         tools = self.tools(key, revision, selection)
         intent = route(question)
-        if selection is None and intent != "abstain":
+        events = None
+        if self.use_memory and intent != "abstain":
+            events = memory.recall(self.store, tools.prefix, question, tools.term)
+        if events is not None:
+            intent = "memory"
+        elif selection is None and intent != "abstain":
             tools, intent = direct_tools(tools, question, intent)
-        session = Session(tools, question)
+        session = Session(tools, question, memory=events)
         engine = "rules"
         fallback = None
-        if self.model and self.model.ready and needs_planning(intent, question):
+        can_infer = bool(session.spans) if session.from_memory else needs_planning(intent, question)
+        if self.model and self.model.ready and can_infer:
             try:
                 # Queue wait, all decisions and final selection share one deadline.
                 async with asyncio.timeout(REQUEST_SECONDS):
@@ -171,10 +179,10 @@ class ReadingAgent:
             LOG.warning("Agent switched to local tools (%s)", fallback)
             tools.calls.append("fallback")
             # Never let a rejected plan influence the offline evidence pool.
-            session = Session(tools, question)
+            session = Session(tools, question, memory=events)
         if engine == "rules":
             spans = self.run_local(session, intent)
-        if spans and tools.sel is None:
+        if spans and tools.sel is None and events is None:
             spans = unbound_evidence(session, spans)
         if spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
@@ -204,6 +212,9 @@ class ReadingAgent:
     async def run_model(self, session):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
+        if session.from_memory:
+            # A scoped lookup already produced a bounded candidate group. Only select it.
+            return await self.choose(session)
         if hasattr(self.model, "plan"):
             while session.remaining:
                 calls.append("plan")
@@ -220,9 +231,13 @@ class ReadingAgent:
         else:
             # Selection-only adapters use one bounded search.
             session.execute(Action(tool="search"), single=True)
+        return await self.choose(session)
+
+    async def choose(self, session):
         if not session.spans:
             return []
-        calls.append("select")
+        scope = session.tools.prefix.scope
+        session.tools.calls.append("select")
         payload, groups = session.selection_payload()
         raw = await self.model.choose(payload)
         self.store.meta(scope.book_id, scope.revision)
@@ -235,6 +250,8 @@ class ReadingAgent:
     def run_local(self, session, intent):
         if intent == "abstain":
             return []
+        if intent == "memory":
+            return session.select(list(session.spans))
         if intent == "chain":
             return trace_relations(session)
         if intent == "search" and comparison(session.question):

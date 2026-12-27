@@ -38,7 +38,7 @@ export type Answer = {
   engine: "rules" | "model";
   tools: string[];
   steps: {
-    tool: "search" | "relations" | "first" | "previous";
+    tool: "search" | "relations" | "first" | "previous" | "memory";
     source: string;
     ids: string[];
   }[];

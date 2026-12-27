@@ -371,7 +371,7 @@ def unbound_evidence(session, spans):
 
 
 class Session:
-    def __init__(self, tools, question):
+    def __init__(self, tools, question, *, memory=None):
         self.tools = tools
         self.question = question
         self.handoff = handoff.request(question)
@@ -379,6 +379,13 @@ class Session:
         self.observations = []
         self.seen = set()
         self.chars = 0
+        self.from_memory = memory is not None
+        if memory is not None:
+            tools.calls.append("memory")
+            # A remembered event and its identity proof are indivisible.
+            if len(memory) > 3 or sum(b - a for a, b in memory) > MAX_CHARS:
+                memory = []
+            self._record("memory", tools, "", memory, [], MAX_QUOTES, MAX_CHARS)
 
     @property
     def remaining(self):
@@ -392,7 +399,10 @@ class Session:
 
     def payload(self):
         groups = []
-        if self.handoff and self.spans:
+        if self.from_memory:
+            if len(self.spans) > 1:
+                groups = [list(self.spans)]
+        elif self.handoff and self.spans:
             path = handoff.evidence(self, self.handoff, self.spans.values())
             if path:
                 by_span = {span: eid for eid, span in self.spans.items()}
@@ -528,6 +538,9 @@ class Session:
         else:
             raise Rejected("invalid_action")
 
+        return self._record(name, target, action.source, spans, edges, count, budget)
+
+    def _record(self, name, target, source, spans, edges, count, budget):
         ids = {}
         known = {span: eid for eid, span in self.spans.items()}
         for a, b in spans:
@@ -547,7 +560,7 @@ class Session:
         step = {
             "tool": name,
             "term": target.term,
-            "source": action.source,
+            "source": source,
             "ids": list(ids.values()),
         }
         if name == "relations":

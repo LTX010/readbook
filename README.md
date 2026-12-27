@@ -39,6 +39,7 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 ## Agent 运行方式
 
 - [运行器](backend/agent.py) 每次读取服务端的书籍、进度版本与已读前缀。命中未来问题规则时停止，简单的位置查询直接查找。无选区时可以直接问“程青把木牌交给谁，对方又转交给谁？”。助手会在已读原文中定位程青，沿收件人查找第二次交接。启用模型后，三个提问入口都支持多轮工具规划和选证。
+- [已读事件记忆](backend/memory.py) 在本机按书记录物品交接、明确的化名及人物行动，重启后可继续使用。试问“银钥匙最近一次交给了谁？”或划选“银钥匙”问“先后交给了谁？”。用真名回查化名下的行动时，助手一并引用身份揭示句。回退到揭示之前，这条关联立即失效。助手不保存问答历史。
 - [证据筛选](backend/evidence.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
 - [多段取证](backend/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
 - [时间对照](backend/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
@@ -91,9 +92,12 @@ uv run --frozen ruff check backend tests scripts
 uv run --frozen python scripts/bench.py
 uv run --frozen python scripts/eval_semantic.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
+uv run --frozen python scripts/eval_memory.py
 ```
 
 默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
+
+[事件记忆对照](scripts/eval_memory.py) 在临时数据库用三篇原创短文、19 个提问读点分别开关记忆查询。两组共用已完成的索引。比较可答题中完整命中全部标注区间的题数、返回额外区间的题数、应拒却答的题数和越界引文数。耗时统计每个读点预热后 5 次本地查询的 P95，不计建索引时间。
 
 [《斗破苍穹》长篇独立评测](eval/doupo/README.md)使用本地小说文件，包含 50 组证据出现前后的配对问题和 32 次跨章回查。[BM25 复评](eval/doupo/bm25.md)分别统计候选是否找齐、最终引文是否命中以及误答和错误拒答。
 

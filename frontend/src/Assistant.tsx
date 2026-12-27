@@ -48,6 +48,7 @@ const operations: Record<string, string> = {
   mentions: "定位提及",
   source: "取原文",
   relations: "查询关系",
+  memory: "回查已读事件",
   search: "检索片段",
   verify: "核对出处",
   select: "选择证据",

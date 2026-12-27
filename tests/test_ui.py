@@ -119,6 +119,10 @@ def test_card_answer_and_relation_sources(two_books):
     run_reader(two_books, "sources")
 
 
+def test_memory_source_and_rollback(two_books):
+    run_reader(two_books, "eventMemory")
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
