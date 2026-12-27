@@ -9,6 +9,7 @@ from .evidence import ACTION, needs_explanation, statements
 from .inference import Action
 from .joins import normalize_item, secondary_clue, supports_action, transfer_item
 from .joint import evidence_groups, prioritize_group
+from .observations import observer
 from .rules import ASK_SPEECH, DENY, FUTURE, SPEECH_MARKERS, VERBS, label, literal_links
 
 MAX_STEPS = 4
@@ -532,6 +533,8 @@ class Session:
         known = {span: eid for eid, span in self.spans.items()}
         for a, b in spans:
             if not 0 <= a < b <= target.prefix.scope.cursor:
+                if trace := observer.get():
+                    trace.invalid_candidate((a, b))
                 raise Rejected("invalid_action")
             if (a, b) not in known:
                 if not count or b - a > budget:
@@ -557,6 +560,9 @@ class Session:
                 if (span := (edge["start"], edge["end"])) in ids
             ]
         self.observations.append(step)
+        if trace := observer.get():
+            hits = tuple((eid, self.spans[eid]) for eid in step["ids"])
+            trace.step(name, step["source"], hits, self.remaining)
         return step
 
     def select(self, ids):

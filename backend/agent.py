@@ -12,6 +12,7 @@ import httpx
 from .comparison import comparison, lookup_comparison
 from .evidence import needs_explanation, plot_candidates, select_evidence
 from .inference import Action, Answer
+from .observations import observer
 from .planning import (
     Rejected,
     Session,
@@ -146,13 +147,19 @@ class ReadingAgent:
         if not question.strip() or len(question) > 200:
             raise Problem()
         tools = self.tools(key, revision, selection)
-        intent = route(question)
+        trace = observer.get()
+        initial = intent = route(question)
         if selection is None and intent != "abstain":
             tools, intent = direct_tools(tools, question, intent)
         session = Session(tools, question)
         engine = "rules"
         fallback = None
-        if self.model and self.model.ready and needs_planning(intent, question):
+        ready = self.model.ready if self.model else None
+        if trace:
+            trace.route(initial, intent, ready)
+        if ready and needs_planning(intent, question):
+            if trace:
+                trace.begin("model")
             try:
                 # Queue wait, all decisions and final selection share one deadline.
                 async with asyncio.timeout(REQUEST_SECONDS):
@@ -173,21 +180,35 @@ class ReadingAgent:
             # Never let a rejected plan influence the offline evidence pool.
             session = Session(tools, question)
         if engine == "rules":
+            if trace:
+                trace.begin("rules")
             spans = self.run_local(session, intent)
+        if trace:
+            trace.stage("initial", tuple(spans))
         if spans and tools.sel is None:
             spans = unbound_evidence(session, spans)
+            if trace:
+                trace.stage("unbound_evidence", tuple(spans))
         if spans and (
             intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
         ):
             spans = select_evidence(
                 session, spans, model=engine == "model", direct=selection is None
             )
+            if trace:
+                trace.stage("select_evidence", tuple(spans))
         if spans and engine == "model":
             if intent == "chain":
                 spans = chain_evidence(session, spans)
+                if trace:
+                    trace.stage("chain_evidence", tuple(spans))
             elif intent == "relations":
                 spans = relation_evidence(session, spans)
+                if trace:
+                    trace.stage("relation_evidence", tuple(spans))
         items = tools.verify(spans)
+        if trace:
+            trace.stage("verify", tuple((item["start"], item["end"]) for item in items))
         self.store.meta(key, revision)
         status = "INSUFFICIENT" if not items else ("EVIDENCE" if engine == "model" else "RAW_ONLY")
         return dict(
@@ -204,12 +225,18 @@ class ReadingAgent:
     async def run_model(self, session):
         scope = session.tools.prefix.scope
         calls = session.tools.calls
+        trace = observer.get()
         if hasattr(self.model, "plan"):
             while session.remaining:
                 calls.append("plan")
-                raw = await self.model.plan(session.payload())
+                payload = session.payload()
+                if trace:
+                    trace.call("plan")
+                raw = await self.model.plan(payload)
                 self.store.meta(scope.book_id, scope.revision)
                 action = Action.model_validate(raw)
+                if trace:
+                    trace.validated(action.tool)
                 if action.tool == "finish":
                     if action.source or action.term:
                         raise Rejected("invalid_action")
@@ -224,12 +251,17 @@ class ReadingAgent:
             return []
         calls.append("select")
         payload, groups = session.selection_payload()
+        if trace:
+            trace.call("choose")
         raw = await self.model.choose(payload)
         self.store.meta(scope.book_id, scope.revision)
         result = Answer.model_validate(raw)
         ids = [item.id for item in result.items]
         if (result.status == "EVIDENCE") != bool(ids):
             raise Rejected("invalid_selection")
+        if trace:
+            trace.validated(result.status)
+            trace.selection(tuple(ids), tuple(groups.items()))
         return session.select_model(ids, groups)
 
     def run_local(self, session, intent):

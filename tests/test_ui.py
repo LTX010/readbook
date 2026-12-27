@@ -119,6 +119,18 @@ def test_card_answer_and_relation_sources(two_books):
     run_reader(two_books, "sources")
 
 
+def test_question_fields_with_selection(tmp_path):
+    read = "第一章 🌊\n岸边🌙𠮷安等船。\n许安把笔借给江兰。"
+    text = read + "\n第二章 灯下\n江兰把笔交给林越。"
+    store = Store(tmp_path, "v1-rules")
+    try:
+        key = store.add("灯下.txt", text.replace("\n", "\r\n").encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(read), confirm=True))
+    finally:
+        store.db.close()
+    run_reader(tmp_path, "questionFieldsWithSelection")
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -129,6 +141,7 @@ def test_card_answer_and_relation_sources(two_books):
         "cachedResults",
         "latePreview",
         "lateLookupAnswer",
+        "lateSelectedAnswer",
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",

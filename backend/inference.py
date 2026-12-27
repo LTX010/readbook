@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .observations import observer
 from .rules import valid_relation
 from .text import sentences
 
@@ -137,15 +138,29 @@ class Model:
                 "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
             },
         }
+        # Count a foreground dispatch only after the semaphore was acquired.
+        trace = observer.get() if schema in (Action, Answer) else None
+        if trace:
+            trace.dispatch()
         try:
             response = await self.client.post("chat/completions", json=body)
         except httpx.TransportError:
             # Stop starting new requests until the monitor sees the service again.
             self.ready = False
             raise
+        if trace:
+            trace.response(
+                response.extensions.get("network_stream") is not None, response.status_code
+            )
         if response.is_server_error:
             self.ready = False
-        output = response.raise_for_status().json()["choices"][0]["message"]["content"]
+        payload = response.raise_for_status().json()
+        if trace:
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if type(tokens) is int and tokens >= 0:
+                trace.usage(tokens)
+        output = payload["choices"][0]["message"]["content"]
         return schema.model_validate_json(output)
 
     async def foreground(self, schema, prompt, data, tokens):
