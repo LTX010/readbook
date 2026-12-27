@@ -663,6 +663,31 @@ def validate_matrix(reports_dir: Path) -> dict:
                 require(configuration.setdefault(key, detail[key]) == detail[key], f"mixed_{key}")
             traces = check_scores(report, detail, parts, frozen[suite])
             group = metrics(report, detail, status)
+            if engine == "sglang":
+                replay = report.get("model_prefix_checks")
+                if replay is None:
+                    blockers.append(f"{name}:model_prefix_unverified")
+                else:
+                    require(
+                        all(
+                            type(replay[k]) is int and replay[k] >= 0
+                            for k in ("verified", "skipped")
+                        )
+                        and all(isinstance(replay[k], list) for k in ("incomplete", "mismatches")),
+                        "invalid_model_replay",
+                    )
+                    failed = replay["incomplete"] + replay["mismatches"]
+                    require(
+                        len(set(failed)) == len(failed)
+                        and set(failed) <= traces.keys()
+                        and replay["skipped"] + replay["verified"] + len(failed) == len(traces),
+                        "incomplete_model_replay",
+                    )
+                    if failed or not replay["verified"]:
+                        blockers.append(f"{name}:model_prefix_failed_or_incomplete")
+                    group["model_prefix_checks"] = {
+                        k: replay[k] for k in ("verified", "skipped", "incomplete", "mismatches")
+                    }
             groups[name] = group
             if group["model_unavailable"]:
                 blockers.append(f"{name}:model_unavailable")

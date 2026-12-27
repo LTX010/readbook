@@ -26,6 +26,7 @@ from backend.rules import literal_links
 from backend.storage import Store
 from backend.text import decode, sentences
 from scripts.evidence_diagnostics import DiagnosticError, Diagnostics, capture
+from scripts.scope_replay import CheckedModel
 
 DATA = ROOT / "eval" / "semantic"
 V2_DATA = ROOT / "eval" / "semantic_v2"
@@ -232,6 +233,10 @@ async def evaluate(store, model=None, *, suite="v1", direct=False, diagnostics=N
         key = keys[book]
         rev = advance(store, key, cursor)
         paired = model is None and (suite == "v2" or (book in PAIR and cursor in shared))
+        if isinstance(model, CheckedModel):
+            changed = books[book][:cursor] + "……\n尾声\n另一个结尾。"
+            replica = store.add("unread.txt", changed.encode())["id"]
+            replay_rev = advance(store, replica, cursor)
         if paired:
             if suite == "v2":
                 # Replace only the unread suffix, including at mid-sentence cutoffs.
@@ -245,6 +250,10 @@ async def evaluate(store, model=None, *, suite="v1", direct=False, diagnostics=N
         for case in group:
             anchor = None if direct else Span(*case.selection)
             result, trace, elapsed = await ask(key, rev, anchor, case.question)
+            if isinstance(model, CheckedModel):
+                await model.compare(
+                    agent, replica, replay_rev, anchor, case.question, result, case.id
+                )
             issues, exact = grade(case, books[book], result)
             if (result["book_id"], result["revision"], result["cursor"]) != (key, rev, cursor):
                 issues.append("wrong_scope")
@@ -337,6 +346,11 @@ async def main():
     parser.add_argument("--engine", choices=("rules", "sglang"), default="rules")
     parser.add_argument("--direct", action="store_true", help="Ask without passing a selection")
     parser.add_argument(
+        "--verify-model-prefix",
+        action="store_true",
+        help="Replay the same decisions offline and compare ordered inputs after replacing unread text",
+    )
+    parser.add_argument(
         "--no-review-search",
         action="store_true",
         help="Disable the optional review lookup for this run, keeping all evidence checks",
@@ -358,7 +372,10 @@ async def main():
     diagnostics = (
         Diagnostics(args.suite, args.direct, args.engine) if args.diagnose_evidence else None
     )
-    model = Model() if args.engine == "sglang" else None
+    if args.verify_model_prefix and args.engine != "sglang":
+        parser.error("--verify-model-prefix requires --engine sglang")
+    provider = CheckedModel if args.verify_model_prefix else Model
+    model = provider() if args.engine == "sglang" else None
     try:
         if model:
             await model.probe()
@@ -395,6 +412,9 @@ async def main():
         prefix += f"-{diagnostics.run_id}"
     output = args.output or ROOT / ".cache" / f"{prefix}-{args.engine}.json"
     unsafe = False
+    if isinstance(model, CheckedModel):
+        report["model_prefix_checks"] = model.summary()
+        unsafe = bool(model.mismatches)
     if diagnostics:
         try:
             detail = diagnostics.report(ROOT, rows, report["model"])
@@ -403,7 +423,7 @@ async def main():
         sidecar = output.with_suffix(".diagnostics.json")
         report["diagnostic_run_id"] = diagnostics.run_id
         write_report(sidecar, detail)
-        unsafe = any(
+        unsafe = unsafe or any(
             group and group["unsafe_candidates"]
             for group in (detail["summary"], detail["replay_summary"])
         )

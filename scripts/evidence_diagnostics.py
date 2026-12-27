@@ -546,7 +546,13 @@ def source_digest(root):
     if not files:
         return None
     return file_digest(
-        root, [*files, root / "scripts/eval_semantic.py", root / "scripts/evidence_diagnostics.py"]
+        root,
+        [
+            *files,
+            root / "scripts/eval_semantic.py",
+            root / "scripts/evidence_diagnostics.py",
+            root / "scripts/scope_replay.py",
+        ],
     )
 
 
