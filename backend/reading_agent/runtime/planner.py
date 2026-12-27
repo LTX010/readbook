@@ -85,6 +85,15 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         "tools": tools,
         "replan_source": source,
     }
+    query = event_request(session.question, session.tools.term)
+    if "memory" in tools and query and query.term == session.tools.term:
+        # Describe tool scope from the question alone. This is not a probe and
+        # must be identical whether or not the index knows an alias or action.
+        payload["memory_capability"] = (
+            "优先用 memory 按物品查交接和顺序，未覆盖再查原文"
+            if query.by_item
+            else "优先用 memory 核对动作、同行与别名出处，未覆盖再查原文"
+        )
     if numbered.reference(session.question):
         # These questions require an exact identifier from a returned passage.
         # Relation and actor indices cannot supply a subsequent object's use.

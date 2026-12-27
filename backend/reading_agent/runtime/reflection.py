@@ -108,6 +108,7 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
     payload, groups = session.selection_payload()
     can_replan = bool(
         not groups
+        and not session.corrections_closed
         and session.remaining
         and session.replans < MAX_REPLANS
         and search_enabled()
@@ -152,6 +153,7 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
             return None, spans
         eligible = (
             review.code == "incomplete_selection"
+            and not session.corrections_closed
             and session.replans < MAX_REPLANS
             and all(chosen.union(review.missing_ids).intersection(ids) for ids in analysis.support)
         )

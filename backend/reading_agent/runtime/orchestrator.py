@@ -47,6 +47,7 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
             review = review_candidates(session)
             session.record_review("plan", review, reason="duplicate")
             if review.code == "ready":
+                session.corrections_closed = True
                 break
             return []
         if session.observations[-1].get("outcome") == "conflict":
@@ -123,10 +124,10 @@ def local_request(tools, request, autonomous):
     initial = intent = route(request.question)
     if autonomous and not asks_for_future(request.question):
         event = event_request(request.question, tools.term)
-        if event and memory_enabled():
-            if request.selection is None:
+        if event and (event.by_item or memory_enabled()):
+            if request.selection is None or (event.by_item and tools.term in event.term):
                 tools = bind_anchor(tools, event.term)
-            if tools.term and tools.term == event.term:
+            if event.by_item or (tools.term and tools.term == event.term):
                 return tools, "search", initial
         anchor = review_anchor(request.question)
         if anchor:

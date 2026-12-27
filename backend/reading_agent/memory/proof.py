@@ -23,7 +23,11 @@ def enabled():
 def resolve(tools, question, *, indexed):
     """Incomplete coverage cannot establish the last event in a book."""
     query = request(question, tools.term)
-    if query is None or query.term != tools.term or not query.term:
+    if query is None or not query.term:
+        return Proof("not_applicable")
+    # The reader may highlight only part of an item name. When checking an
+    # answer, keep the full object and direction specified in the question.
+    if query.term != tools.term and (indexed or not query.by_item):
         return Proof("not_applicable")
     prefix = tools.prefix
     if indexed:
@@ -49,7 +53,7 @@ def review(session):
     """Apply the same veto when the model used search alone. Never add unselected quotes."""
     if CURRENT.fullmatch(session.question.strip().rstrip("？?")):
         return []
-    if not session.v2 or not session.tools.term:
+    if not session.v2:
         return None
     result = session.event_proof
     if result is None or result.outcome in {"not_ready", "not_applicable"}:

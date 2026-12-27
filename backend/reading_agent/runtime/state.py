@@ -33,6 +33,7 @@ class Session(EvidencePool):
         self.tools = tools
         self.plan: TaskPlan | None = None
         self.replans = 0
+        self.corrections_closed = False
         self.question = question
         self.handoff = handoff.request(question)
         self.followup = followup(question)

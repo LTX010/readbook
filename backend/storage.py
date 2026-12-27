@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .migrations import DDL, initialize
 from .migrations.events import EVENT_VERSION, migrate, preflight
+from .reading_agent.memory.claim_context import QuoteIndex
 from .reading_agent.memory.events import Event, extract_events
 from .reading_agent.memory.repository import FactRepository
 from .text import Problem, Snapshot, TextIndex, chapters, chunks, decode
@@ -36,6 +37,7 @@ class Store:
         self.pipeline = pipeline
         self.facts = FactRepository(self.db, pipeline)
         self.cached_id = self.cached_text = None
+        self._quotes = None
         try:
             version = preflight(self.db)
             self.db.execute("PRAGMA foreign_keys = ON")
@@ -52,13 +54,8 @@ class Store:
                     "UPDATE jobs SET state='queued',claim_id=NULL WHERE state='running' AND pipeline=?",
                     (pipeline,),
                 )
-                stale = self.db.execute(
-                    """SELECT id,cursor FROM books b WHERE cursor != COALESCE(
-                       (SELECT MAX(end) FROM jobs WHERE book_id=b.id AND pipeline=?), 0)""",
-                    (pipeline,),
-                ).fetchall()
-                for key, cursor in stale:
-                    self.queue(key, cursor)
+                self._repair_queue()
+            self._checked_changes = self._change_stamp()
         except BaseException:
             self.db.close()
             raise
@@ -96,6 +93,7 @@ class Store:
             if not row:
                 raise Problem("BOOK_NOT_FOUND", 404)
             self.cached_text = TextIndex(row[0], json.loads(row[1]))
+            self._quotes = QuoteIndex()
             self.cached_id = key
         return self.cached_text
 
@@ -127,6 +125,7 @@ class Store:
             self.db.execute("DELETE FROM books WHERE id=?", (key,))
         if key == self.cached_id:
             self.cached_text = self.cached_id = None
+            self._quotes = None
 
     def progress(self, key, change):
         prev = self.meta(key, change.revision)
@@ -160,18 +159,42 @@ class Store:
                 self.queue(key, cursor)
         return self.meta(key)
 
-    def queue(self, key, cursor):
+    def _covered(self, key, cursor, *, require_events=False):
+        """Every block must start at the previous end, including the first at zero."""
+        position = 0
+        for start, end, version in self.db.execute(
+            """SELECT start,end,event_version FROM jobs
+               WHERE book_id=? AND pipeline=? ORDER BY start,end""",
+            (key, self.pipeline),
+        ):
+            if start != position or not isinstance(end, int) or not position < end <= cursor:
+                return False
+            if require_events and version != EVENT_VERSION:
+                return False
+            position = end
+        return position == cursor
+
+    def _change_stamp(self):
+        # total_changes covers this connection, data_version covers other writers.
+        return self.db.total_changes, self.db.execute("PRAGMA data_version").fetchone()[0]
+
+    def _repair_queue(self):
+        for key, cursor in self.db.execute("SELECT id,cursor FROM books"):
+            if not self._covered(key, cursor):
+                self.queue(key, cursor, preserve_running=True)
+
+    def queue(self, key, cursor, *, preserve_running=False):
         # Keep completed stable blocks. A partial tail is replaced when its end changes.
         ranges = set(chunks(self.index(key).text, cursor)) if cursor else set()
         old = self.db.execute(
             "SELECT start,end,state FROM jobs WHERE book_id=? AND pipeline=?", (key, self.pipeline)
         ).fetchall()
         for a, b, state in old:
-            if (a, b) in ranges and state != "running":
+            if (a, b) in ranges and (preserve_running or state != "running"):
                 ranges.remove((a, b))
             else:
                 self.db.execute(
-                    "DELETE FROM jobs WHERE book_id=? AND start=? AND end=? AND pipeline=?",
+                    "DELETE FROM jobs WHERE book_id=? AND start IS ? AND end IS ? AND pipeline=?",
                     (key, a, b, self.pipeline),
                 )
         self.db.executemany(
@@ -223,7 +246,29 @@ class Store:
             if taken.rowcount:
                 return Claim(key, rev, a, b, self.pipeline, token)
 
+    def release(self, job):
+        """After rollback only the owner may relinquish this exact claim."""
+        if self.pipeline != job.pipeline:
+            return
+        with self.db:
+            self.db.execute(
+                """UPDATE jobs SET claim_id=NULL,
+                   state=CASE WHEN attempts>=2 THEN 'failed' ELSE 'queued' END
+                   WHERE book_id=? AND start=? AND end=? AND pipeline=?
+                     AND state='running' AND claim_id=?""",
+                (job.key, job.start, job.end, job.pipeline, job.token),
+            )
+
     def finish(self, job, edges):
+        try:
+            self._commit_job(job, edges)
+        except Exception:
+            # The claim was committed before extraction. Release it separately
+            # after the entire facts/events transaction has rolled back.
+            self.release(job)
+            raise
+
+    def _commit_job(self, job, edges):
         key, rev, a, b, pipeline, token = job
         if self.pipeline != pipeline:
             return
@@ -260,7 +305,7 @@ class Store:
                subject,verb,object,item,kind,event_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 (key, self.pipeline, a, *event, "QUOTE", EVENT_VERSION)
-                for event in extract_events(text, a, b)
+                for event in extract_events(text, a, b, quotes=self._quotes)
             ),
         )
         self.db.execute(
@@ -270,33 +315,48 @@ class Store:
 
     def backfill_events(self):
         """Rebuild one missing block locally without repeating a model relation job."""
+        row = self._pending_event()
+        if row is None:
+            # Repair holes even without a restart. Avoid scanning unchanged
+            # libraries on every idle worker tick or after each rebuilt block.
+            stamp = self._change_stamp()
+            if self._checked_changes == stamp:
+                return False
+            with self.db:
+                if not self.db.in_transaction:
+                    self.db.execute("BEGIN IMMEDIATE")
+                self._repair_queue()
+            self._checked_changes = stamp
+            row = self._pending_event()
+        if row is None:
+            return False
         with self.db:
-            row = self.db.execute(
-                """SELECT book_id,start,end FROM jobs j JOIN books b ON b.id=j.book_id
+            self._index_events(*row)
+        return True
+
+    def _pending_event(self):
+        return self.db.execute(
+            """SELECT book_id,start,end FROM jobs j JOIN books b ON b.id=j.book_id
                    WHERE pipeline=? AND event_version!=? AND end<=b.cursor
                    ORDER BY b.touched DESC,end DESC LIMIT 1""",
-                (self.pipeline, EVENT_VERSION),
-            ).fetchone()
-            if row is None:
-                return False
-            self._index_events(*row)
-            return True
+            (self.pipeline, EVENT_VERSION),
+        ).fetchone()
 
     def events_ready(self, scope):
-        self.meta(scope.book_id, scope.revision)
-        total, pending = self.db.execute(
-            """SELECT MAX(end), SUM(event_version!=?) FROM jobs
-               WHERE book_id=? AND pipeline=? AND end<=?""",
-            (EVENT_VERSION, scope.book_id, self.pipeline, scope.cursor),
-        ).fetchone()
-        return total == scope.cursor and pending == 0
+        meta = self.meta(scope.book_id, scope.revision)
+        return (
+            scope.cursor > 0
+            and scope.cursor == meta["cursor"]
+            and self._covered(scope.book_id, scope.cursor, require_events=True)
+        )
 
     def events(self, prefix, term):
         scope = prefix.scope
         self.meta(scope.book_id, scope.revision)
         args = (scope.book_id, self.pipeline, scope.cursor, EVENT_VERSION)
         for row in self.db.execute(
-            """SELECT start,end,max_input_end,subject,verb,object,item FROM events
+            """SELECT start,end,max_input_end,subject,
+                      CASE WHEN kind='QUOTE' THEN verb ELSE NULL END,object,item FROM events
                WHERE book_id=? AND pipeline=? AND max_input_end<=? AND event_version=?
                  AND (subject IN (?, '') OR object=? OR item=?) ORDER BY start,end""",
             (*args, term, term, term),

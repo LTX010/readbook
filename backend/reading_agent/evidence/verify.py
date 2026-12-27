@@ -188,6 +188,10 @@ def unbound_evidence(session, spans):
 def verify_selection(session, spans, *, engine, intent, direct):
     tools = session.tools
     question = session.question
+    # A model can plan past a legacy routing miss. Without a complete reviewed
+    # group, one selected fact cannot certify an unsupported compound request.
+    if session.v2 and intent == "abstain":
+        return []
     if spans and tools.sel is None:
         spans = unbound_evidence(session, spans)
     if spans and (

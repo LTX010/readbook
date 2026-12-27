@@ -86,3 +86,106 @@ def test_duplicate_stops_search_but_still_requires_explicit_selection(tmp_path):
         assert answer["fallback"] is None and len(answer["steps"]) == 2
         assert answer["tools"].count("plan") == 3 and answer["tools"].count("select") == 1
         assert [i["text"] for i in answer["items"]] == [FIRST, NEXT]
+
+
+class SingleChoice:
+    ready = True
+    allow_reselection = True
+
+    def __init__(self, anchor, tool, eid="E1", *, repeat=False):
+        self.anchor = anchor
+        self.tool = tool
+        self.eid = eid
+        self.repeat = repeat
+        self.selects = 0
+        self.calls = 0
+
+    async def understand(self, payload):
+        return {
+            "intent": "search",
+            "goals": ["查证"] * (2 if self.repeat else 1),
+            "anchor": self.anchor,
+        }
+
+    async def act(self, payload):
+        self.calls += 1
+        return {"tool": self.tool}
+
+    async def analyze(self, payload):
+        return {"support": [list(payload["evidence"])] * len(payload["goals"])}
+
+    async def reflect(self, payload):
+        self.selects += 1
+        return {
+            "status": "EVIDENCE",
+            "items": [{"id": self.eid if self.selects == 1 else "G1", "kind": "QUOTE"}],
+        }
+
+
+def replay(tmp_path, text, q, model=None, sel=None):
+    store = Store(tmp_path, "rules")
+    with closing(store.db):
+        key = store.add("测试.txt", text.encode())["id"]
+        rev = advance(store, key, len(text))
+        return asyncio.run(ReadingAgent(store, model, version="v2").run(key, rev, sel, q))
+
+
+TRANSFERS = "周岚把银钥匙交给林越。\n林越把铜钥匙交给方舟。\n林越把银钥匙交给许芒。"
+LAST = "银钥匙最近一次交给了谁？"
+
+
+@pytest.mark.parametrize("enabled", ["0", "1"])
+@pytest.mark.parametrize("sel", [None, Span(28, 30), Span(27, 30)])
+def test_most_recent_transfer_is_not_a_mention(tmp_path, monkeypatch, enabled, sel):
+    monkeypatch.setenv("ENABLE_EVENT_MEMORY", enabled)
+    result = replay(tmp_path, TRANSFERS, LAST, sel=sel)
+    assert [i["text"] for i in result["items"]] == [TRANSFERS.splitlines()[-1]]
+    assert "previous" not in result["tools"]
+
+
+def test_planner_must_keep_specific_item(tmp_path):
+    result = replay(tmp_path, TRANSFERS, LAST, SingleChoice("钥匙", "previous"))
+    assert result["status"] == "INSUFFICIENT" and not result["items"] and not result["fallback"]
+
+
+def test_short_item_lookup_excludes_unrelated_transfers(tmp_path):
+    # The specific item constrains the lookup itself. E2 is no longer a
+    # selectable copper-key record and inventing it must abandon the attempt.
+    model = SingleChoice("钥匙", "search", "E2")
+    result = replay(tmp_path, TRANSFERS, LAST, model)
+    assert result["fallback"] == "invalid_selection" and result["engine"] == "rules"
+    assert [q["text"] for q in result["items"]] == [TRANSFERS.splitlines()[-1]]
+
+
+@pytest.mark.parametrize("tool", ["search", "relations", "memory"])
+@pytest.mark.parametrize("extra", ["接手者是否签收？", "接手者住在哪个城市？"])
+def test_model_cannot_drop_second_part_of_question(tmp_path, tool, extra):
+    model = SingleChoice("周岚", tool)
+    result = replay(tmp_path, TRANSFERS.splitlines()[0], "周岚把银钥匙交给谁，" + extra, model)
+    assert model.calls == 1 and not result["fallback"]
+    assert result["status"] == "INSUFFICIENT" and not result["items"]
+
+
+def test_duplicate_closes_reselection_even_with_complete_candidates(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "1")
+    model = SingleChoice("许芒", "memory", repeat=True)
+    result = replay(tmp_path, "许芒的化名是白帆。\n白帆救下唐梨。", "许芒救下了谁？", model)
+    assert model.selects == 1 and model.calls == 2
+    assert len(result["steps"]) == 1 and not result["fallback"] and not result["items"]
+
+
+@pytest.mark.parametrize("change", ["", "subject", "medium", "action", "negation"])
+def test_numbered_medium_requires_source_and_matching_use(tmp_path, change):
+    question = "郑舒在展厅拍下了什么展品，使用的是几号胶卷，随后这张照片为哪部作品配了图？"
+    first = "郑舒在展厅用十一号胶卷拍下了修复的瓷器展品。"
+    later = "十一号胶卷上的照片为新出版的年鉴作品配图。"
+    if change == "subject":
+        first = first.replace("郑舒", "陈平")
+    elif change == "medium":
+        later = later.replace("十一号", "一号")
+    elif change == "action":
+        later = later.replace("配图", "存档")
+    elif change == "negation":
+        later = "听说" + later
+    result = replay(tmp_path, first + "\n第二章 新书\n" + later, question)
+    assert [q["text"] for q in result["items"]] == ([] if change else [first, later])

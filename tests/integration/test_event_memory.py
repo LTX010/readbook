@@ -429,3 +429,17 @@ def test_event_outcomes_do_not_hide_bad_records(db):
     assert lookup(LAST) == "hit"
     db.db.execute("UPDATE events SET subject='他人' WHERE object='石宁'")
     assert lookup(LAST) == "error"
+
+
+def test_old_event_version_rebuilt_without_repeating_relation_job(db):
+    key = add(db, STORY)
+    complete(db)
+    db.db.execute("UPDATE jobs SET event_version=1 WHERE book_id=?", (key,))
+    db.db.execute("UPDATE events SET event_version=1 WHERE book_id=?", (key,))
+    db.db.commit()
+    assert db.claim() is None
+    assert not db.events_ready(db.visible(key, 1).scope)
+    assert db.backfill_events() and not db.backfill_events()
+    assert ask(db, key, LAST) == [THIRD]
+    db.db.execute("UPDATE events SET kind='REPORTED' WHERE object='石宁'")
+    assert not ask(db, key, LAST)

@@ -6,9 +6,18 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ...text import HEADING, sentences
-from ..language import DENY, TRANSFER, UNCERTAIN, VERBS, label, normalize_item
+from ..language import DENY, UNCERTAIN, VERBS, label, normalize_item
+from .claim_context import QuoteIndex, complete_statement
+from .claim_rules import (
+    NAME,
+    RETRACTION,
+    SEQUENCE,
+    UNCERTAIN_TRANSFER,
+    denial,
+    time_conflict,
+    transfer,
+)
 
-NAME = r"[\u4e00-\u9fff·]{2,6}?"
 ALIAS = re.compile(rf"({NAME})(?:的|使用的)?(?:化名|别名|笔名)(?:是|为|叫做|叫)({NAME})")
 REAL = re.compile(rf"({NAME})的(?:真名|本名)(?:是|为|叫做|叫)({NAME})")
 HELP = re.compile(rf"({NAME})({VERBS['HELP']})了?({NAME})")
@@ -28,32 +37,24 @@ class Event(NamedTuple):
     item: str = ""
 
 
-def _claim(line):
+def _parse(line):
     # Only literal, affirmative clauses establish events. Mark ambiguous names separately
     # so they can veto a join even when the conflicting passage isn't a selected quote.
+    clause = SEQUENCE.sub("", line.rstrip("。！!"))
+    if label(line) != "QUOTE" or UNCERTAIN.search(line) or UNCLEAR.search(line):
+        return None
+    if denied := denial(clause):
+        return denied
     if AMBIGUOUS.search(line):
         return "", "ambiguous", "", ""
-    if (
-        label(line) != "QUOTE"
-        or DENY.search(line)
-        or UNCERTAIN.search(line)
-        or UNCLEAR.search(line)
-    ):
+    if DENY.search(line):
         return None
-    clause = re.sub(r"^(?:随后|接着|后来|然后|之后)[，,]?", "", line.rstrip("。！!"))
     if m := ALIAS.fullmatch(clause):
         return m[1], "alias", m[2], ""
     if m := REAL.fullmatch(clause):
         return m[2], "alias", m[1], ""
-    if m := TRANSFER.fullmatch(clause):
-        item = normalize_item(m["item"])
-        if not item or item in {"它", "东西", "物品"}:
-            return None
-        verb = clause[m.end("item") : m.start("recipient")].removesuffix("了")
-        actor = re.sub(r"(?:随后|接着|后来|然后|之后)?[又再]?$", "", m["actor"])
-        if len(actor) < 2:
-            return None
-        return actor, verb, m["recipient"], item
+    if delivery := transfer(clause):
+        return delivery
     if m := HELP.fullmatch(clause):
         return m[1], m[2], m[3], ""
     if m := WITH.fullmatch(clause):
@@ -61,26 +62,36 @@ def _claim(line):
     return None
 
 
-def extract_events(text, start, end):
-    """Index only complete statements. The entire input block is a visibility dependency."""
+def _claim(line):
+    parsed = _parse(line)
+    if not parsed:
+        return None
+    actor, verb, target, _ = parsed
+    if verb != "ambiguous" and (actor == target or actor in UNNAMED or target in UNNAMED):
+        return None
+    return parsed
+
+
+def _extract(text, start, end, quotes):
     for a, b in sentences(text, start, end):
-        passage = text[a:b]
-        # The second sentence in a quoted rumour still belongs to its speaker.
-        if HEADING.fullmatch(passage) or re.search('[“”「」『』"]', passage):
+        if HEADING.fullmatch(text, a, b):
             continue
-        # A hard chunk boundary can split a sentence. Never turn its tail into a new claim.
-        if a == start and a and text[a - 1] not in "\n。？！!?":
-            continue
-        for part in re.finditer(r"[^。！？!?]+[。！？!?]+", passage):
+        for part in re.finditer(r"[^。！？!?]+[。！？!?]+", text[a:b]):
             line = part[0].lstrip()
             claim = _claim(line)
             if not claim:
                 continue
-            actor, verb, target, item = claim
-            if verb != "ambiguous" and (actor == target or actor in UNNAMED or target in UNNAMED):
-                continue
             right = a + part.end()
-            yield Event(right - len(line), right, end, actor, verb, target, item)
+            left = right - len(line)
+            if complete_statement(text, left, right, end, quotes):
+                yield Event(left, right, end, *claim)
+
+
+def extract_events(text, start, end, *, quotes: QuoteIndex | None = None):
+    """Reuse a book's quote checkpoints, consulting only text visible to this block."""
+    if not 0 <= start <= end <= len(text):
+        raise ValueError("Invalid event block")
+    yield from _extract(text, start, end, quotes if quotes is not None else QuoteIndex())
 
 
 ITEM_QUESTION = re.compile(
@@ -96,6 +107,8 @@ def _conflicts(term, line):
     # A count of two apprentices elsewhere in the sentence says nothing about a name.
     if term not in line:
         return False
+    if (record := transfer(line.rstrip("。！!"))) and record[3] == term:
+        return True
     name = re.escape(term)
     return re.search(
         rf"(?:同名的?|重名的?|另一个|另一位|两位|两个|也叫)(?:名叫|叫做|叫)?{name}"
@@ -109,56 +122,71 @@ class InvalidEvent(ValueError):
     """An indexed fact failed independent source verification."""
 
 
-def _lookup(reader, prefix, term):
+def _lookup(reader, prefix, term, quotes):
     records = set()
-    for event in reader(prefix, term):
-        if not 0 <= event.start < event.end <= event.max_input_end <= prefix.scope.cursor:
+    stream = _visible(prefix, term, quotes) if reader is visible_records else reader(prefix, term)
+    for event in stream:
+        if (
+            not all(type(n) is int for n in event[:3])
+            or not 0 <= event.start < event.end <= event.max_input_end <= prefix.scope.cursor
+        ):
             raise InvalidEvent("invalid range")
+        if not complete_statement(prefix.text, event.start, event.end, event.max_input_end, quotes):
+            raise InvalidEvent("incomplete statement")
         line = prefix.text[event.start : event.end]
+        if _claim(line) != event[3:]:
+            raise InvalidEvent("unverified indexed event")
         if event.verb == "ambiguous":
             if _conflicts(term, line):
                 return None
             continue
         # Recheck the source, including its roles and tone, before offering it to the agent.
-        if _claim(line) != event[3:] or term not in (event.subject, event.object, event.item):
+        if term not in (event.subject, event.object, event.item):
             raise InvalidEvent("unverified indexed event")
         records.add(event)
     return sorted(records)
 
 
 def actor_events(reader, prefix, term):
-    records = _lookup(reader, prefix, term)
+    records = _lookup(reader, prefix, term, QuoteIndex())
     if records is None:
         return None
-    return [e for e in records if term in (e.subject, e.object) and e.verb != "alias"]
+    return [
+        e
+        for e in records
+        if term in (e.subject, e.object) and e.verb not in {"alias", RETRACTION, UNCERTAIN_TRANSFER}
+    ]
 
 
 def _transfers(reader, prefix, item, verb, all_steps):
-    records = _lookup(reader, prefix, item)
+    quotes = QuoteIndex()
+    records = _lookup(reader, prefix, item, quotes)
     path = [e for e in records or () if e.item == item]
-    if any(
-        re.search(
-            r"先前|曾经|早先|此前|原来|前日|昨天|回忆|当年",
-            prefix.text[max(e.start - 6, 0) : e.end],
-        )
-        for e in path
-    ):
+    if not path or any(e.verb == UNCERTAIN_TRANSFER for e in path):
         return []
-    if not path or any(a.object != b.subject for a, b in itertools.pairwise(path)):
-        return []
+    for first, second in itertools.pairwise(path):
+        if first.object != second.subject or time_conflict(
+            prefix.text[first.start : first.end], prefix.text[second.start : second.end]
+        ):
+            return []
     if all_steps and not 2 <= len(path) <= 3:
         return []
     selected = path if all_steps else path[-1:]
-    if verb not in {"到", "给", "交给"} and any(e.verb != verb for e in selected):
+    allowed = {"交给", "转交给"} if verb == "交给" else {verb}
+    if verb not in {"到", "给"} and any(e.verb not in allowed for e in selected):
         return []
     # Connecting two identical spellings across chapters requires a unique recipient.
-    if any(_lookup(reader, prefix, e.object) is None for e in path[:-1]):
+    if any(
+        _lookup(reader, prefix, person, quotes) is None
+        for person in dict.fromkeys(e.object for e in path[:-1])
+    ):
         return []
     return selected
 
 
 def _person(reader, prefix, name, verb, item):
-    records = _lookup(reader, prefix, name)
+    quotes = QuoteIndex()
+    records = _lookup(reader, prefix, name, quotes)
     if records is None:
         return []
     definitions = [e for e in records if e.verb == "alias"]
@@ -168,7 +196,7 @@ def _person(reader, prefix, name, verb, item):
     if len(others) != 1:
         return []
     other = others.pop()
-    linked = _lookup(reader, prefix, other)
+    linked = _lookup(reader, prefix, other, quotes)
     if linked is None or any(e.verb == "alias" and e not in definitions for e in linked):
         return []
 
@@ -182,6 +210,10 @@ def _person(reader, prefix, name, verb, item):
     direct = [e for e in records if relevant(e, name)]
     indirect = [e for e in linked if relevant(e, other)]
     if len(direct) + len(indirect) != 1:
+        return []
+    if indirect and any(
+        e.verb == RETRACTION and {e.subject, e.object} == {name, other} for e in records
+    ):
         return []
     return direct or [definitions[0], *indirect]
 
@@ -237,7 +269,11 @@ def recall(reader, prefix, query):
 
 def visible_records(prefix, term):
     """When indexing lags, ordinary literal search may establish its own proof."""
+    yield from _visible(prefix, term, QuoteIndex())
+
+
+def _visible(prefix, term, quotes):
     for a, b in prefix.matching_passages((term,), (term,)):
-        for event in extract_events(prefix.text, a, b):
+        for event in _extract(prefix.text, a, b, quotes):
             if event.verb == "ambiguous" or term in (event.subject, event.object, event.item):
                 yield event
