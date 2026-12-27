@@ -2,6 +2,8 @@
 
 import re
 
+from . import ownership
+from .discourse import NAME_INQUIRY, movement
 from .references import NAME, PRONOUN, ROLE
 from .rules import VERBS
 
@@ -93,12 +95,26 @@ def clean(question):
 
 def topic(q, text, default):
     """Prefer explicit role owners, names and referenced nouns over accidental prefixes."""
+    possession = ownership.parse(q)
+    if possession and not possession.speaker:
+        return possession.subject
     if match := INCOMING.fullmatch(q):
         return match["owner"]
     if match := ASK_ROLE.fullmatch(q) or ROLE_HEAD.match(q):
         return match[1]
     if match := HANDOVER.match(q) or ASK_ITEM.fullmatch(q):
         return match[1]
+    if inquiry := NAME_INQUIRY.search(q):
+        # Use the mentioned name, not the person asking about it.
+        mention = re.search(r"(?:问起|提起|提到|追问|问到|谈到|听到)的?([\w·]{2,6})$", inquiry[1])
+        if mention and mention[1] in text:
+            return mention[1]
+    # A named destination is more informative than either of two pronouns.
+    # The ordinary context window can then include the adjacent antecedent.
+    if action := movement(q):
+        place = action[1]["place"]
+        if len(place) >= 2 and place in text:
+            return place
     if match := re.match(rf"^({NAME})(?:用|以)(?:自己的|其)?(?:{LABEL})[把将]", q):
         return match[1]
     pronoun = PRONOUN.search(q) or PRONOUN_CHOICE.search(q)

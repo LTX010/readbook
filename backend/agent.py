@@ -28,6 +28,7 @@ from .planning import (
     unbound_evidence,
 )
 from .query import EXCHANGE, clean
+from .references import touching
 from .rules import ASK_SPEECH, SPEECH_MARKERS, label, literal_links
 from .text import Prefix, Problem
 
@@ -71,6 +72,11 @@ class ReadingTools:
                     if len(found) == 2:
                         return found
         return found
+
+    def adjacent_reply(self, source):
+        """A missing reply can only be the next complete record in this prefix."""
+        self.calls.append("search")
+        return [s for s in self.prefix.nearby(source[1]) if touching(self.prefix.text, source, s)]
 
     def relations(
         self, *, prioritize=True, predicate=None, incoming=None, question="", exchange=None
@@ -165,10 +171,10 @@ def verified(session, spans, intent, *, model):
         return []
     tools, question = session.tools, session.question
     direct = session.original is not None
-    if session.direct_search:
-        path = traversal.proof(session)
+    if session.is_search:
+        path = traversal.proof(session, selected=spans)
         if path is not None:
-            return path if set(path).issubset(spans) else []
+            return path
     if tools.sel is None:
         spans = unbound_evidence(session, spans)
     if intent == "search" or (intent in {"first", "previous"} and needs_explanation(question)):
@@ -260,7 +266,7 @@ class ReadingAgent:
         else:
             # Selection-only adapters use the same bounded local retrieval policy.
             session.execute(Action(tool="search"), single=True)
-            if session.direct_search:
+            if session.can_follow:
                 traversal.complete(session)
         if not session.spans:
             return []
@@ -283,7 +289,7 @@ class ReadingAgent:
             return lookup_comparison(session)
         step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
         if intent == "search":
-            if session.direct_search:
+            if session.can_follow:
                 traversal.complete(session)
             return list(session.spans.values())
         return session.select(step["ids"][:3])

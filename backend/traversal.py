@@ -1,14 +1,15 @@
-"""Follow only literal, visible links for a search with no user selection."""
+"""Follow literal, visible links without crossing the reading cursor."""
 
 import re
 from dataclasses import dataclass
 
-from . import query
+from . import claims, ownership, query, reasoning, speech
 from .comparison import TIME, comparison
+from .discourse import NAME_FIELD, Span
 from .grounding import bundle
 from .inference import Action
 from .joins import ALIAS, TRANSFER, normalize_item, owns_alias
-from .references import NAME, PRONOUN, ROLE, SIBLINGS, TITLES, certain, role_terms, unique
+from .references import NAME, PRONOUN, ROLE, SIBLINGS, TITLES, certain, role_terms, touching, unique
 from .rules import DENY, label
 
 UNNAMED = {
@@ -92,6 +93,10 @@ def parse(term, q):
         steps.append(m[1])
         tail = tail[m.end() :]
     if not steps:
+        return None
+    if len(steps) == 1 and re.fullmatch(NAME_FIELD, steps[0]):
+        # A name can be given by the next speaker. The owner-role index
+        # only accepts a definition on a single line.
         return None
     if tail in {"是谁", "叫什么", "叫什么名字"} or (
         tail == "是什么" and re.fullmatch(query.LABEL, steps[-1])
@@ -350,8 +355,74 @@ def delivered(m, quotes):
     )
 
 
+@dataclass(frozen=True)
+class Inquiry:
+    speaker: str
+    subject: str
+    verb: str
+
+
+def inquiry(question) -> Inquiry | ownership.Request | None:
+    """Use the same patterns for finding missing statements and verifying them."""
+    q = question.strip().rstrip("？?")
+    if m := claims.DURATION.fullmatch(q):
+        return Inquiry(m[1] or m[2], m[3], m[5])
+    if (m := claims.COUNT.fullmatch(q)) and m[1]:
+        return Inquiry(m[1], m[2], m[4] or m[3])
+    if m := reasoning.TRANSFER_REPORT.fullmatch(q):
+        return Inquiry(m[1], m[2], m[5])
+    return ownership.parse(q)
+
+
+@dataclass(frozen=True)
+class Lookup:
+    source: Span
+    term: str
+    required: tuple[Span, ...]
+    kind: str | None = None
+
+
+def pending_lookup(session, quotes):
+    """A directed prompt can locate its reply. A literal item can locate its class."""
+    request = session.inquiry
+    text = session.tools.prefix.text
+    if isinstance(request, ownership.Request):
+        possible = set(ownership.candidates(request, quotes, text))
+        if len(possible) > 1:
+            return None
+        if possible:
+            account, item, typed = possible.pop()
+            if (
+                typed
+                or item not in quotes[account.span]
+                or any(ownership.membership(item, request.kind, line) for line in quotes.values())
+            ):
+                return None
+            return Lookup(account.span, item, tuple(account.proof().required), request.kind)
+    if not request.speaker:
+        return None
+    prompts = [
+        s
+        for s, line in quotes.items()
+        if request.verb in line and speech.asked(line, request.speaker, request.subject)
+    ]
+    if len(prompts) != 1 or any(touching(text, prompts[0], s) for s in quotes):
+        return None
+    # Both literals come from the prompt. Repeating the initial selection
+    # would be rejected as a duplicate search before the tool could run.
+    source = prompts[0]
+    term = request.speaker if request.subject == session.tools.term else request.subject
+    return Lookup(source, term, (source,))
+
+
 def next_action(session):
     root = session.tools.term
+    if session.inquiry:
+        lookup = pending_lookup(session, observed(session))
+        if not lookup or ("search", lookup.term, None) in session.seen:
+            return None
+        source = next(k for k, span in session.spans.items() if span == lookup.source)
+        return Action(tool="search", source=source, term=lookup.term)
     if session.request:
         result = chain(session.request, root, observed(session))
         if not result:
@@ -385,17 +456,43 @@ def observed(session):
     return {span: session.quote(eid) for eid, span in session.spans.items()}
 
 
-def proof(session):
-    path = resolve(session)
+def proof(session, *, selected=None):
+    """Expose complete groups to the planner and return only verified answers on selection."""
+    # Evaluate joint obligations before a single-sentence filter can discard
+    # the introduction, the speaker or the reply. Only observed spans may win.
+    term = session.tools.term
+    decision = reasoning.assess(session.question, observed(session), session.tools.prefix.text)
+    if decision is None:
+        path = resolve(session) if session.direct_search else None
+        citations = path
+    else:
+        path = decision.required
+        citations = list(decision.citations)
     if not path:
         return path
+    if (
+        len(path) > 3
+        or (selected is not None and not set(path).issubset(selected))
+        or (
+            term
+            and not session.direct_search
+            and not any(term in session.tools.prefix.text[slice(*s)] for s in citations)
+            and not (
+                term in session.question
+                and any(term in session.tools.prefix.text[slice(*s)] for s in path)
+            )
+        )
+    ):
+        return []
     # A quote fetched using an unrelated, unselected source must not stand
     # in for a missing hop, even if its text happens to contain the answer.
     reached = set()
     for step in session.observations:
         if not step["source"] or step["source"] in reached:
             reached.update(i for i in step["ids"] if session.spans[i] in path)
-    return path if len(reached) == len(set(path)) else []
+    if len(reached) != len(set(path)):
+        return []
+    return path if selected is None else citations
 
 
 def resolve(session):
@@ -432,8 +529,17 @@ def resolve(session):
     return linked if linked and source in linked else []
 
 
-def indexed(session, target):
+def indexed(session, target, source=""):
     """Use exact postings for a known relation. None delegates to ranked retrieval."""
+    if source and session.inquiry:
+        lookup = pending_lookup(session, observed(session))
+        if lookup and lookup.source == session.spans[source] and lookup.term == target.term:
+            if lookup.kind is None:
+                return target.adjacent_reply(lookup.source)
+            return target.find_facts(
+                [(lookup.term, lookup.kind)],
+                lambda line: ownership.membership(lookup.term, lookup.kind, line) != 0,
+            )
     request = session.request
     if not request or not session.tools.term:
         return None
@@ -475,6 +581,23 @@ def reserve(session, target, spans, count, budget):
         words = [w for w in query.fragments(q) if not any(w in line for line in known)]
         left = budget - sum(map(len, known))
         spans = [*spans, *target.prefix.by_clues(words, count - len(spans), left)]
+    if session.inquiry:
+        if not session.observations and session.remaining > 1:
+            pool = {span: text[slice(*span)] for span in spans}
+            pending = pending_lookup(session, pool)
+            if pending:
+                required = list(pending.required)
+                spans = required + [span for span in spans if span not in required]
+                # Keep space for a missing reply, then up to two records
+                # about the type (a definition and a possible contradiction).
+                slots = int(pending.kind is None)
+                if isinstance(session.inquiry, ownership.Request):
+                    slots += 2
+                reserved = min(slots, max(count - len(required), 0))
+                count -= reserved
+                cost = sum(len(pool[s]) for s in required)
+                budget = min(budget, max(cost, budget - 480 * reserved))
+        return spans, count, budget
     if session.request:
         return spans, count, budget
     # Keep two slots for a third lookup when the first bridge yields another.

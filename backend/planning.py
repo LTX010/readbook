@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from . import handoff, query, traversal
+from . import handoff, query, reasoning, traversal
 from .comparison import comparison
 from .evidence import ACTION, needs_explanation, statements
 from .inference import Action
@@ -28,6 +28,9 @@ COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后
 def route(question):
     if FUTURE.search(question) or re.search("会不会|后文|揭晓|接下来|未来|结尾", question):
         return "abstain"
+    # A relation edge alone cannot establish who reported the transfer.
+    if reasoning.TRANSFER_REPORT.fullmatch(question.strip().rstrip("？?")):
+        return "search"
     if handoff.request(question) or followup(question):
         return "chain"
     # A second action needs its own support. Role questions, however, can be
@@ -39,7 +42,9 @@ def route(question):
     if second and RELATION_VERB.search(question):
         return "abstain"
     # A time word may modify the thing asked about, not a mention lookup.
-    if re.search("哪年|哪一年|哪天|几月|相隔|相差|早几|晚几|实际.*日期|[报开喊出]价多少", question):
+    if comparison(question) or re.search(
+        "哪年|哪一年|哪天|几月|相隔|相差|早几|晚几|实际.*日期|[报开喊出]价多少", question
+    ):
         return "search"
     if PREVIOUS.search(question):
         return "previous"
@@ -387,7 +392,9 @@ class Session:
     def __init__(self, tools, question, *, original=None, intent=None):
         self.tools = tools
         self.original = original
-        self.direct_search = original is not None and intent == "search"
+        self.is_search = intent == "search"
+        self.direct_search = original is not None and self.is_search
+        self.inquiry = traversal.inquiry(question) if self.is_search else None
         self.request = traversal.parse(tools.term, question) if self.direct_search else None
         self.question = question
         self.handoff = handoff.request(question)
@@ -395,6 +402,10 @@ class Session:
         self.observations = []
         self.seen = set()
         self.chars = 0
+
+    @property
+    def can_follow(self):
+        return self.direct_search or self.inquiry is not None
 
     @property
     def remaining(self):
@@ -414,7 +425,7 @@ class Session:
                 by_span = {span: eid for eid, span in self.spans.items()}
                 groups = [[by_span[span] for span in path]]
         elif self.spans:
-            path = traversal.proof(self) if self.direct_search else None
+            path = traversal.proof(self) if self.is_search else None
             if path and len(path) > 1:
                 by_span = {span: eid for eid, span in self.spans.items()}
                 groups = [[by_span[span] for span in path]]
@@ -524,7 +535,7 @@ class Session:
         if self.direct_search and name == "search" and not comparison(self.question):
             source = self.quote(action.source) if action.source else ""
             search = query.expand(self.question, target.term, self.tools.term, source)
-        indexed = traversal.indexed(self, target) if name == "search" and self.request else None
+        indexed = traversal.indexed(self, target, action.source) if name == "search" else None
         if indexed is not None:
             spans = indexed
         elif plain:
@@ -557,7 +568,7 @@ class Session:
         else:
             raise Rejected("invalid_action")
 
-        if self.direct_search and name == "search":
+        if self.can_follow and name == "search":
             spans, count, budget = traversal.reserve(self, target, spans, count, budget)
         ids = {}
         known = {span: eid for eid, span in self.spans.items()}
