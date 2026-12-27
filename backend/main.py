@@ -4,59 +4,28 @@ import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Query, Response, UploadFile
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .agent import ReadingAgent
+from .api import assistant, reader
+from .api.schemas import Ask, Change, Find, Lookup, Range, Selected, Version
 from .external import ExternalModel, load_external_model
-from .inference import Model, Strict, monitor
+from .inference import Model, monitor
 from .jobs import worker
 from .storage import Store
 from .text import MAX_BYTES, Problem
 
 ROOT = Path(__file__).resolve().parent.parent
 
-
-class Range(Strict):
-    start: int
-    end: int
-
-
-class Version(Strict):
-    revision: int
-
-
-class Change(Version):
-    view_offset: int | None = None
-    cursor: int | None = None
-    confirm: bool = False
-    auto_chapter: int | None = Field(default=None, ge=1)
-
-
-class Selected(Version):
-    selection: Range
-
-
-class Lookup(Selected):
-    before: int | None = None
-
-
-class Find(Version):
-    term: str = Field(min_length=1, max_length=24)
-
-
-class Ask(Version):
-    selection: Range | None = None
-    question: str = Field(min_length=1, max_length=200)
+__all__ = ["Ask", "Change", "Find", "Lookup", "Range", "Selected", "Version", "app", "create_app"]
 
 
 def create_app(directory=None, model=None, samples=None):
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal store, llm, agent
         llm = model
         if llm is None:
             mode = os.getenv("ENABLE_INFERENCE", "0")
@@ -73,8 +42,8 @@ def create_app(directory=None, model=None, samples=None):
             samples if samples is not None else os.getenv("SEED_SAMPLES", "1") == "1",
         )
         app.state.store = store
-        agent = ReadingAgent(store, llm)
-        api.state.agent = agent
+        app.state.model = llm
+        app.state.agent = ReadingAgent(store, llm)
         tasks = [asyncio.create_task(worker(store, background))]
         if background:
             tasks.append(asyncio.create_task(monitor(background)))
@@ -88,7 +57,6 @@ def create_app(directory=None, model=None, samples=None):
                 await llm.close()
             store.db.close()
 
-    store = llm = agent = None
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     api.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
@@ -115,115 +83,13 @@ def create_app(directory=None, model=None, samples=None):
     async def failure(_, exc):
         return JSONResponse({"code": "STORAGE_UNAVAILABLE"}, 503)
 
-    def model_status():
-        if llm is None:
-            state = "disabled"
-        elif llm.ready is None:
-            state = "connecting"
-        else:
-            state = "ready" if llm.ready else "unavailable"
-        return {
-            "model": state == "ready",
-            "model_state": state,
-            "external": isinstance(llm, ExternalModel),
-        }
-
     @api.get("/api/health")
     async def health():
-        store.db.execute("SELECT 1")
-        return {**model_status(), "database": True, "app": True}
+        api.state.store.db.execute("SELECT 1")
+        return {**assistant.model_status(api.state.model), "database": True, "app": True}
 
-    @api.get("/api/books")
-    async def books():
-        return store.books()
-
-    @api.post("/api/books", status_code=201)
-    async def upload(file: UploadFile):
-        if file.size and file.size > MAX_BYTES:
-            raise Problem("FILE_TOO_LARGE", 413)
-        return store.add(Path(file.filename or "").name, await file.read(MAX_BYTES + 1))
-
-    @api.delete("/api/books/{key}", status_code=204)
-    async def delete(key: str):
-        store.delete(key)
-        return Response(status_code=204)
-
-    @api.get("/api/books/{key}/contents")
-    async def contents(key: str):
-        return {"titles": store.index(key).chapter_titles()}
-
-    @api.get("/api/books/{key}/page")
-    async def page(
-        key: str,
-        start: int = 0,
-        limit: int = Query(3000, ge=1, le=24000),
-        chapter: int | None = None,
-    ):
-        meta = store.meta(key)
-        idx = store.index(key)
-        return dict(
-            **idx.page(start, limit, chapter),
-            book=meta,
-            read_position=idx.position(meta["cursor"] - 1) if meta["cursor"] else None,
-            unread_chapter=idx.position(meta["cursor"])["chapter"]
-            if meta["cursor"] < meta["n_chars"]
-            else None,
-        )
-
-    @api.patch("/api/books/{key}/progress")
-    async def progress(key: str, data: Change):
-        result = store.progress(key, data)
-        if data.auto_chapter is not None:
-            result["read_position"] = store.index(key).position(result["cursor"] - 1)
-        return result
-
-    @api.post("/api/books/{key}/mentions")
-    async def mentions(key: str, data: Lookup):
-        tools = agent.tools(key, data.revision, data.selection)
-        return dict(**tools.prefix.scope.fields(), **tools.mentions(data.before))
-
-    @api.post("/api/books/{key}/find")
-    async def find(key: str, data: Find):
-        prefix = store.visible(key, data.revision)
-        if any(c.isspace() for c in data.term):
-            raise Problem()
-        start = prefix.text.rfind(data.term)
-        return {"selection": None if start < 0 else {"start": start, "end": start + len(data.term)}}
-
-    @api.get("/api/books/{key}/source")
-    async def source(key: str, revision: int, start: int, end: int):
-        prefix = store.visible(key, revision)
-        if end - start > 3000:
-            raise Problem()
-        return dict(
-            **prefix.scope.fields(),
-            **prefix.excerpt(start, end, 160),
-            **store.index(key).position(start),
-        )
-
-    @api.post("/api/books/{key}/ask")
-    async def ask(key: str, data: Ask):
-        return await agent.run(key, data.revision, data.selection, data.question)
-
-    @api.post("/api/books/{key}/relations")
-    async def relations(key: str, data: Selected):
-        tools = agent.tools(key, data.revision, data.selection)
-        return dict(**tools.prefix.scope.fields(), items=tools.relations())
-
-    @api.get("/api/books/{key}/analysis")
-    async def analysis(key: str, revision: int):
-        return dict(
-            **store.analysis(key, revision),
-            **model_status(),
-            revision=revision,
-            book_id=key,
-        )
-
-    @api.post("/api/books/{key}/analysis/retry", status_code=202)
-    async def retry(key: str, data: Version):
-        store.retry(key, data.revision)
-        return await analysis(key, data.revision)
-
+    api.include_router(reader.router)
+    api.include_router(assistant.router)
     api.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False))
     return api
 

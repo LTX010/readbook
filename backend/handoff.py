@@ -3,8 +3,8 @@
 import re
 from dataclasses import dataclass
 
-from .inference import Action
 from .joins import TRANSFER, normalize_item
+from .reading_agent.contracts import Action
 from .rules import DENY, VERBS, label
 
 GIVE = VERBS["GIVE"]

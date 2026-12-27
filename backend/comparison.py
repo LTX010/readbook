@@ -2,7 +2,7 @@
 
 import re
 
-from .inference import Action
+from .reading_agent.contracts import Action
 from .rules import label
 
 TIME = re.compile(

@@ -1,10 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import {
   ArrowUp,
-  ChevronRight,
   Search,
   Network,
-  Quote as QuoteIcon,
   BookOpen,
   X,
   BookmarkCheck,
@@ -12,9 +10,11 @@ import {
   MessageCircleQuestion,
   LoaderCircle,
 } from "lucide-react";
-import { api, Answer, Mentions, Quote, Span, Relation, Page } from "./api";
+import { api, Answer, Mentions, Span, Relation, Page } from "./api";
 import { AnalysisStatus, relationNotice, useAnalysis } from "./AnalysisStatus";
-
+import { AnswerView } from "./assistant/AnswerView";
+import { MentionsView } from "./assistant/MentionsView";
+import { RelationsView } from "./assistant/RelationsView";
 type Props = {
   page: Page;
   anchor: Span | null;
@@ -26,16 +26,6 @@ type Props = {
   close?: () => void;
 };
 
-const labels: Record<string, string> = {
-  QUOTE: "原文",
-  GUESS: "猜测",
-  SELF_REPORT: "自述",
-  REPORTED: "转述",
-  GIVE: "交付",
-  HELP: "帮助",
-  WITH: "同行",
-  SELF_ID: "自称",
-};
 const intents = ["原文", "问前文", "关系"];
 const suggestions = [
   "第一次出现在哪里？",
@@ -43,100 +33,6 @@ const suggestions = [
   "和谁有关系？",
   "和谁有来往？对方第一次出现在哪？",
 ];
-const operations: Record<string, string> = {
-  check_scope: "检查已读边界",
-  mentions: "定位提及",
-  source: "取原文",
-  relations: "查询关系",
-  search: "检索片段",
-  verify: "核对出处",
-  select: "选择证据",
-  first: "查首次提及",
-  previous: "查上次提及",
-  plan: "选择工具",
-  fallback: "转为本地检索",
-};
-
-function ToolTrace({ answer, direct }: { answer: Answer; direct: boolean }) {
-  const steps = answer.steps ?? [];
-  let mode = "本地规则检索";
-  if (answer.engine === "model") {
-    mode = answer.tools.includes("plan")
-      ? answer.tools.includes("select")
-        ? "模型规划与选证"
-        : "模型规划"
-      : "模型选证";
-  }
-  return (
-    <details className="notice toolTrace">
-      <summary>
-        {mode} · {steps.length} 次查找
-      </summary>
-      {steps.length > 0 ? (
-        <ol>
-          {steps.map((step, index) => {
-            const origin = steps.findIndex((s) => s.ids.includes(step.source));
-            return (
-              <li key={index}>
-                {origin >= 0
-                  ? `沿第 ${origin + 1} 步线索`
-                  : direct
-                    ? "从问题"
-                    : "从选区"}
-                {operations[step.tool]} · {step.ids.length} 条原文
-              </li>
-            );
-          })}
-        </ol>
-      ) : (
-        answer.tools.map((t) => operations[t]).join(" → ")
-      )}
-    </details>
-  );
-}
-
-function AnswerView({
-  answer,
-  direct,
-  preview,
-}: {
-  answer: Answer;
-  direct: boolean;
-  preview: Props["preview"];
-}) {
-  return (
-    <>
-      {answer.fallback && (
-        <p className="notice fallback" role="status">
-          {answer.fallback === "timeout"
-            ? "模型响应超时"
-            : answer.fallback === "unavailable"
-              ? "模型暂不可用"
-              : "模型结果未通过校验"}
-          ，本次已改用本地规则检索。
-        </p>
-      )}
-      {answer.items.length === 0 && (
-        <p className="notice">在已读内容中未找到足够依据。</p>
-      )}
-      {answer.items.map((q) => (
-        <button
-          className="excerpt"
-          onClick={() => preview(q)}
-          key={`${q.start}-${q.end}`}
-        >
-          <span className="meta">
-            <QuoteIcon size={13} />
-            {labels[q.kind]} · 第 {q.line} 行
-            <ChevronRight size={14} />
-          </span>
-          {q.text}
-        </button>
-      ))}
-      <ToolTrace answer={answer} direct={direct} />
-    </>
-  );
-}
 
 // A question mark also lets readers explicitly ask about an ambiguous short phrase.
 function isQuestion(value: string) {
@@ -315,25 +211,6 @@ export function Assistant({
     }
   }
 
-  function excerpt(q: Quote, heading: string) {
-    return (
-      <button className="excerpt" key={q.start} onClick={() => preview(q)}>
-        <span className="meta">
-          {heading} · 第 {q.line} 行 <ChevronRight size={14} />
-        </span>
-        <span>
-          {q.left}
-          <mark>{q.text}</mark>
-          {q.right}
-        </span>
-      </button>
-    );
-  }
-  const other =
-    matches?.hits.filter(
-      (q) =>
-        q.start !== matches.first.start && q.start !== matches.previous?.start,
-    ) ?? [];
   return (
     <aside className="assistant">
       <div className="asideTitle">
@@ -558,64 +435,20 @@ export function Assistant({
           <>
             <h3 className="term">{matches.term}</h3>
             {tab === 0 && (
-              <>
-                {excerpt(
-                  matches.first,
-                  matches.previous?.start === matches.first.start
-                    ? "首次 · 此前最近提及"
-                    : "首次提及",
-                )}
-                {matches.previous &&
-                  matches.previous.start !== matches.first.start &&
-                  excerpt(matches.previous, "此前最近提及")}
-                {!matches.previous && (
-                  <p className="notice">此前未找到相同写法。</p>
-                )}
-                {other.map((q) =>
-                  excerpt(
-                    q,
-                    q.start === anchor?.start ? "当前选区" : "其他提及",
-                  ),
-                )}
-                {matches.before !== null && (
-                  <button className="soft" onClick={more} disabled={loading}>
-                    加载更早的原文
-                  </button>
-                )}
-              </>
+              <MentionsView
+                matches={matches}
+                anchor={anchor}
+                preview={preview}
+                more={more}
+                loading={loading}
+              />
             )}
             {tab === 2 && (
-              <>
-                {!relations.length && (
-                  <p className="notice">{relationNotice(status)}</p>
-                )}
-                {relations.map((edge, i) => (
-                  <button
-                    className="edge"
-                    key={i}
-                    onClick={() => preview(edge)}
-                  >
-                    <b>{edge.subject}</b>
-                    <span>
-                      {labels[edge.predicate]}
-                      <svg width="62" height="9" viewBox="0 0 62 9">
-                        <path
-                          d="M1 4H59l-4 -3m4 3 -4 3"
-                          fill="none"
-                          stroke="currentColor"
-                        />
-                      </svg>
-                    </span>
-                    <b>{edge.object}</b>
-                    <ChevronRight size={15} />
-                  </button>
-                ))}
-                {!!relations.length && (
-                  <p className="notice">
-                    点击关系查看原句，同名人物请结合上下文核对。
-                  </p>
-                )}
-              </>
+              <RelationsView
+                relations={relations}
+                preview={preview}
+                notice={relationNotice(status)}
+              />
             )}
           </>
         )}
