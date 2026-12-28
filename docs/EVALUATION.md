@@ -1,5 +1,47 @@
 # 阅读助手评测与复现
 
+## 阶段 A 基线交接
+
+[#44](https://github.com/LTX010/readbook/issues/44) 以 [#51](https://github.com/LTX010/readbook/pull/51) 合入后的 `main@003ffa86c21a64bbc2121560fdcc4c15530aab47` 为应用基底，评测工具与测试提交为 `6bc4d0f118b7df4d3c9e55881fc61be7b38c9c1f`。两者的 `backend/`、冻结题集与评分函数相同。V1、V2 是题集名称，两者都使用 V2 工作流。运行前用以下命令核对代码、题集和提示版本。
+
+```sh
+git rev-parse HEAD HEAD:eval/semantic HEAD:eval/semantic_v2 HEAD:backend/reading_agent/llm/prompts
+git status --short
+```
+
+### 双入口契约与诊断开关
+
+[HTTP 契约](../tests/test_ask_contract.py) 在临时库上传原创文本，按实际进度版本比较省略选区、显式 `null`、合法划选三种请求。#44 借笔样例在事件索引未就绪时，V2 规则返回 `search / rules / RAW_ONLY`，先查 `memory`，再查 `search`。历史示例中的 `relations` 轨迹已过时。引文与来源均按 LF 规范化后的 Unicode 码点半开区间核对。请求结构错误返回 422 和 `detail`，业务范围错误返回 422 和 `INVALID_RANGE`。另测 404、409、503、模型命中、明确拒答、路由跳过和降级后的独立规则查找。
+
+[阅读器回归](../frontend/tests/assistant.mjs) 通过临时 HTTP 服务运行构建产物，覆盖原文、问前文、关系三栏，回查、切书、回退和跨栏迟到响应。构建后在已安装项目开发依赖的环境执行以下对照。
+
+```sh
+ENABLE_INFERENCE=0 python -m pytest -q -rs --tb=short tests/test_ask_contract.py tests/test_ui.py tests/test_evidence_diagnostics.py tests/test_eval_semantic.py tests/integration/test_autonomous.py tests/regression/test_cross_chapter_conflicts.py
+```
+
+2026-12-28 Windows 开发回归中，[规则开关对照](../tests/test_eval_semantic.py) 每轮 390 次主请求和 336 次重放的请求参数与完整响应逐一一致。每次先校验书籍归属，再忽略随机书籍 ID。主报告另忽略耗时和运行编号。两种入口均通过 V1 的 18 次和 V2 的 150 次未读后文替换。可控模型覆盖整组、漏选、重复和无效编号、主动拒答、重选冲突、核验剔除、超时及取消。运行记录与功能来源见[能力矩阵](FEATURE_MATRIX.md)。
+
+该提交前端构建和 Ruff 检查通过。关闭推理的全量 pytest 有 1,392 项通过（含 HTTP 契约 45 项、阅读器及人物界面 49 项），5 项真实 SGLang 专项跳过（事件 2、人物 1、运行时 2），1 项失败。[独立故事测试](../tests/integration/test_agent_release.py) 在 Windows 将临时文本写为 CRLF，随后用原始字节与 LF 字符串比较，单独运行亦失败。阶段 A 未改此项或判分规则。
+
+### 读懂逐题诊断
+
+- 主报告的 `diagnostic_run_id` 必须与同目录下 `*.diagnostics.json` 的 `run_id` 一致。两者均只保留在本机。新建目录再运行，探活失败或采集中断后勿读取旧成绩。去掉 `--diagnose-evidence` 即停止采集，无需迁移。
+- 按 `suite`、`entry`、匿名书籍键、题号、版本、读点和 `run_kind` 对齐。`attempts` 内各自从 E1 编号。最终尝试按精确区间计算 `first_seen_steps`，首次命中工具和来源分别见 `first_seen_tools`、`first_seen_sources`。越界候选单列为 `unsafe_candidates`，失败尝试也检查。
+- `selections` 保留历次决定，`selection` 指最后一次。拒答或冲突不沿用先前的部分选择。重复成员即便来自组展开，也不能算整组完整。未知模型编号写为 `null`，未知复核或降级码写为 `unknown`。最终尝试须依次记录 `initial`、`verify_selection`、`verify`，漏采则退出 2，不发布本轮成绩。
+- `reasons` 可并存，`rejected_at` 指必要区间首次从齐全变为不全的阶段。`outcome` 每题唯一。各入口按 `by_category` 和 `by_required_quotes` 分组，V2 的四类可答题结果合计 100，应拒题的三类结果合计 50。只有主请求进入 `summary`，规则重放另见 `replay_summary`。模型离线重放见 `model_prefix_checks`，未运行记为 `null`。输入或响应不一致与候选越界分别报警。
+- `calls` 分列适配器尝试、分发、网络响应、结构校验与接受情况。`network_success` 要求本机推理模式下已分发、收到真实 HTTP 2xx 响应并接受该次决定。一次成功调用不保证整题完成。仅所有调用成功且未降级的模型请求进入 `model_subset`，空子集待验证。
+
+### 阶段 B 复现样例
+
+| 题号 | 历史参照与当前开发回归 |
+| --- | --- |
+| `seed-05` | #44 的 `2d0070a` 在读点 268、可控模型就绪时，两入口都路由到 `abstain`，规划和选证均为 0，无降级。当前 V2 的[可控模型返回 finish](../tests/test_evidence_diagnostics.py) 时，两入口都经过一次理解和一次动作，未调用反思。主动拒答另测。按[三段取证动作](../tests/integration/test_autonomous.py)或[规则](../tests/regression/test_cross_chapter_conflicts.py)运行，268 可答，回退到 214 拒答。 |
+| `glass-05` | 当前两入口规则都在第 1、2 步分别命中必要区间，第 2 步来源为 E1，最终通过。 |
+| `chess-06` | 当前划选规则第 1 步命中第一、三段，第二段仍缺失。直接提问缺全部三段。均为 `candidate_missing`。 |
+| `chess-07` | 旧版候选齐全但最终漏引。当前两入口规则第一步均找齐三段并通过。当前 `final_evidence_mismatch` 可用划选 `opera-07`、直接 `loft-05` 复现。 |
+
+**独立基线待回填。** 独立 Eval 在同一干净提交、相同规则索引和开关下按下文「双入口和双引擎对照」复跑。规则与真实 SGLang 分列，附提交、题集、提示及部署版本、各组分母、差异题号、实际参与子集、降级、耗时、用量与安全检查。真实模型需本机服务就绪且权重和配置已核对。环境缺项记未知，服务不可用时模型成绩保持未验证。若改用新提交，同步重跑规则。后台模型抽取与端到端发布由 #49 另验。
+
 ## 历史基线与结构重构对照
 
 基线为 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f)。在相同正文、进度和规则关系索引上测试有选区与直接提问。每个入口单独跑一遍。逐题比较 `ReadingAgent.run` 的完整返回值，只忽略每次导入随机生成的 `book_id`。当时的提示和请求协议均与基线相同。下表仅保留该轮历史结果。
@@ -19,7 +61,7 @@
 npm ci --prefix frontend
 npm run build --prefix frontend
 uv run --frozen ruff check backend tests scripts
-ENABLE_INFERENCE=0 uv run --frozen python -m pytest -q -rs
+ENABLE_INFERENCE=0 uv run --frozen python -m pytest -q -rs --tb=short
 ```
 
 真实模型专项单独启用。下面是按需执行的规则对照与性能检查，比赛机器上的模型评测见后文。
@@ -142,7 +184,7 @@ ENABLE_INFERENCE=1 python scripts/eval_agent.py --scenario release --reports-dir
 [全流程评测](../scripts/eval_agent.py)在临时 SQLite 库中上传公开样例，更新进度，等待真实后台队列完成，检查旧版本返回 409，再分别向 `/ask` 直接提问和划选提问。它核对每条引文的书籍、版本、码点、行号和 `/source` 回查结果。只把问题、可选选区和进度版本交给应用。
 
 - [车站故事](../eval/generalization/station.json)覆盖早期读点、完整读点、改写、错误物品和回退。规则路径通过 10/10。[模拟 HTTP 服务](../tests/integration/test_agent_provider.py)验证 V2 的各阶段请求以及反思补查。
-- [可控模型](../tests/integration/test_autonomous.py)在 `seed-05` 的读点 268 取得赠种、帮助、职务三段原文，在读点 214 即使选中前两段也被拒答。两个入口都验证了这两个读点。另用四种工具分别核对交接物品，检查冲突、重复、越界、进度变化和缺失目标。
+- [可控模型](../tests/integration/test_autonomous.py)在 `seed-05` 的读点 268 取得赠种、帮助、职务三段原文。回退到 214 时仍执行三次动作，覆盖检查发现缺证，在分析和反思前停止。两个入口都验证了这两个读点。另用四种工具分别核对交接物品，检查冲突、重复、越界、进度变化和缺失目标。
 - [排队测试](../tests/integration/test_queued_scope.py)在模型等待中回退或删书。[后台测试](../tests/integration/test_reader_storage.py)验证只发送当前块、还原全书坐标和终止过期批次。以上测试与真实模型质量分开计算。
 
 本机先启动兼容 `/v1/models` 和 `/v1/chat/completions` 的 SGLang。以下 PowerShell 命令验证 V2 的两组跨章场景。脚本只使用本机模型，服务不可用、抽取未执行或未通过验收时返回非零退出码。
