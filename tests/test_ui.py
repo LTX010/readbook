@@ -183,6 +183,7 @@ def test_question_fields_with_selection(tmp_path):
         "latePreview",
         "lateLookupAnswer",
         "lateSelectedAnswer",
+        "lateDirectAfterSelection",
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",

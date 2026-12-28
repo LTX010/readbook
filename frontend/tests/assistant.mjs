@@ -484,6 +484,33 @@ export async function lateSelectedAnswer() {
   assert.doesNotMatch(q(".results").textContent, /河滩/);
 }
 
+export async function lateDirectAfterSelection() {
+  const before = await book();
+  await click("关系");
+  const direct = holdNext("ask");
+  fill(".find input", "谁捡到了纸舟？");
+  await click("提问");
+  await wait(() => direct.body, "Hold direct answer");
+  assert.equal(direct.body.items[0].text, first);
+
+  const second = "苏禾在桥边等船。";
+  await card(second, "苏禾");
+  await click("问前文");
+  await click(question);
+  await wait(
+    () => q(".excerpt")?.textContent.includes(second),
+    "Selected answer",
+  );
+  await direct.deliver();
+  assert(q(".excerpt").textContent.includes(second));
+  await click("关系");
+  await wait(() => q(".find input")?.value === "苏禾", "New relation context");
+  assert.equal(q(".prose .selected").textContent, "苏禾");
+  assert(!q(".toolTrace") && !q(".fallback"));
+  assert.doesNotMatch(q(".results").textContent, /河滩/);
+  assert.deepEqual(await book(), before);
+}
+
 export async function externalQuestions() {
   await wait(
     () => q(".mode").textContent.includes("外部模型"),

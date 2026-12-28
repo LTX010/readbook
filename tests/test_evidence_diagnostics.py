@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from backend.agent import ReadingAgent
-from backend.reading_agent.contracts import Span
+from backend.reading_agent.contracts import Rejected, Span
 from backend.reading_agent.llm.sglang import Model
 from backend.reading_agent.observations import observer
 from backend.storage import Store
@@ -118,6 +118,29 @@ def test_seed05_reaches_the_v2_planner_before_model_abstention(db, direct):
     assert row["first_seen_steps"] == [None] * 3
 
 
+@pytest.mark.parametrize("direct", [True, False])
+def test_ready_model_skipped_by_future_route_is_not_a_refusal_or_a_miss(db, direct):
+    story = scenario(db, question="浮云的结局是什么？", required=())
+    result, row = asyncio.run(execute(db, story, Script(), direct=direct))
+    assert result["engine"] == "rules" and result["fallback"] is None
+    assert row["model_ready"] and row["initial_intent"] == row["intent"] == "abstain"
+    assert row["attempts"][0]["calls"] == row["attempts"][0]["steps"] == []
+    assert row["reasons"] == ["route_abstain"] and row["outcome"] == "correct_refusal"
+
+
+def test_complete_group_rejected_after_selection_keeps_rejection_stage(db, monkeypatch):
+    story = scenario(db)
+    monkeypatch.setattr(
+        "backend.reading_agent.runtime.orchestrator.verify_group", lambda session, spans: []
+    )
+    result, row = asyncio.run(execute(db, story, Script(SEARCH, FINISH, choice=answer("G1"))))
+    assert result["items"] == [] and result["fallback"] is None
+    (attempt,) = row["attempts"]
+    assert attempt["selection"]["groups_complete"] and row["first_seen_steps"] == [1, 1]
+    assert row["rejected_at"] == "verify_selection" and row["reasons"] == ["verification_rejected"]
+    assert row["outcome"] == "final_evidence_mismatch"
+
+
 @pytest.mark.parametrize(
     "ids,reason",
     [
@@ -164,6 +187,62 @@ def test_model_input_and_response_identical_with_capture(db, ids, reason):
         assert row["fallback"] == "invalid_selection"
         assert selection["ids"] == [None]
         assert row["outcome"] == "other_failure"
+
+
+@pytest.mark.parametrize("ids", [("G1", "E1"), ("E1", "E1", "E2")])
+def test_repeated_member_is_not_a_complete_group_even_after_expansion(db, ids):
+    story = scenario(db)
+    off, on = [Script(SEARCH, FINISH, choice=answer(*ids)) for _ in range(2)]
+    expected, _ = asyncio.run(execute(db, story, off, enabled=False))
+    result, row = asyncio.run(execute(db, story, on))
+    assert result == expected and off.received == on.received
+    assert result["fallback"] == "invalid_selection"
+    failed, retry = row["attempts"]
+    selection = failed["selection"]
+    assert selection["expanded_ids"].count("E1") == 2
+    assert not selection["groups_complete"]
+    assert not retry["selections"] and row["reasons"] == ["fallback"]
+
+
+def test_reselection_conflict_supersedes_the_first_partial_selection(db, monkeypatch):
+    monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "1")
+
+    class Retry(Script):
+        allow_reselection = True
+
+        async def reflect(self, data):
+            self.received.append(data)
+            return {"status": "CONFLICT"} if "review" in data else answer("E1")
+
+    story = scenario(db)
+    off, on = Retry(SEARCH, FINISH), Retry(SEARCH, FINISH)
+    expected, _ = asyncio.run(execute(db, story, off, enabled=False))
+    result, row = asyncio.run(execute(db, story, on))
+    assert result == expected and off.received == on.received
+    assert result["status"] == "INSUFFICIENT" and result["fallback"] is None
+    (attempt,) = row["attempts"]
+    assert [s["decision"] for s in attempt["selections"]] == ["EVIDENCE", "CONFLICT"]
+    assert attempt["selection"] == attempt["selections"][-1]
+    assert row["reasons"] == ["model_conflict"]
+    assert row["outcome"] == "final_evidence_mismatch" and row["rejected_at"] is None
+
+
+def test_unknown_failure_and_review_text_stay_out_of_diagnostics(db):
+    private = "private_adapter_message"
+    story = scenario(db)
+    model = Script(SEARCH, FINISH, choice=Rejected(private))
+    result, row = asyncio.run(execute(db, story, model))
+    assert result["fallback"] == private  # Capture must not rewrite the agent result.
+    assert row["fallback"] == "unknown"
+    assert private not in str([row, summarize([row])])
+    trace = RequestTrace()
+    trace.begin("model")
+    trace.record_review(
+        {"code": "missing_fact", "reason": private, "missing_facts": ["time_source", private]}
+    )
+    (review,) = trace.attempts[0]["reviews"]
+    assert review["code"] == "missing_fact" and review["reason"] == "unknown"
+    assert review["missing_facts"] == ["time_source", "unknown"]
 
 
 def test_fallback_resets_interval_ids_and_budgets(db):
@@ -228,15 +307,21 @@ def test_concurrent_traces_and_cancellation_are_isolated(db):
             started.set()
             await asyncio.Event().wait()
 
-        task = asyncio.create_task(execute(db, first, WorkflowStub(act=hang)))
-        await asyncio.wait_for(started.wait(), timeout=1)
+        tasks = []
+        for enabled in (False, True):
+            started.clear()
+            tasks.append(
+                asyncio.create_task(execute(db, first, WorkflowStub(act=hang), enabled=enabled))
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
         a, b = await asyncio.gather(
             execute(db, first, Script(SEARCH, FINISH, choice=answer("G1"))),
             execute(db, other, Script(SEARCH, FINISH, choice=answer("E1"))),
         )
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        for task in tasks:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
         assert observer.get() is None
         assert a[1]["first_seen_steps"] == [1, 1]
         assert b[1]["first_seen_steps"] == [1]
@@ -431,6 +516,9 @@ def test_transport_participation_requires_success_without_downgrade(db):
     assert totals["total"] == 4 and totals["passed"] == 2
     assert totals["model_dispatched"] == 3 and totals["model_completed"] == 2
     assert totals["model_passed"] == 1 and totals["fallbacks"] == 1
+    assert totals["calls"]["understand"]["network_success"] == 3
+    assert totals["calls"]["reflect"]["network_success"] == 2
+    assert summarize([rows[-1]])["calls"]["act"]["network_success"] == 0
     assert totals["model_subset"]["total"] == 2
     assert totals["model_subset"]["passed"] == 1
     assert not rows[2]["attempts"][0]["calls"][-1]["accepted"]
@@ -531,6 +619,7 @@ def test_v2_retry_and_events_are_separate_from_lookup_and_final_selection(db):
         tap.validated("EVIDENCE")
         tap.selection(("G1",), groups)
         tap.stage("initial", spans)
+        tap.stage("verify_selection", spans)
         tap.stage("verify", spans)
     response = {
         "tools": [

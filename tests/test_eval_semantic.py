@@ -162,8 +162,11 @@ def test_diagnostics_are_passive_and_entries_are_paired_by_id(suite_id, tmp_path
     seen = []
 
     async def traced(self, key, revision, selection, question):
-        seen.append((key, revision, selection, question))
-        return await original(self, key, revision, selection, question)
+        result = await original(self, key, revision, selection, question)
+        assert result["book_id"] == key
+        # Include the full response to each replay, not just its grade.
+        seen.append((revision, selection, question, {**result, "book_id": None}))
+        return result
 
     monkeypatch.setattr(ReadingAgent, "run", traced)
     is_v2 = suite_id == "v2"
@@ -195,8 +198,8 @@ def test_diagnostics_are_passive_and_entries_are_paired_by_id(suite_id, tmp_path
                 row.pop("ms")
         assert actual == baseline
         assert len(seen) == len(disabled) == n + replays
-        assert [c[1:] for c in seen] == [c[1:] for c in disabled]
-        assert all((c[2] is None) == direct for c in seen)
+        assert seen == disabled
+        assert all((c[1] is None) == direct for c in seen)
         assert len(report["results"]) == n and len(report["replays"]) == replays
         assert report["summary"]["total"] == n and report["replay_summary"]["total"] == replays
         assert actual["summary"]["prefix_checks"] == {"total": replays, "passed": replays}
@@ -207,8 +210,16 @@ def test_diagnostics_are_passive_and_entries_are_paired_by_id(suite_id, tmp_path
         assert report["summary"]["model_dispatched"] == 0
         assert report["summary"]["refusals"]["correct"] == (50 if is_v2 else 15)
         assert sum(report["summary"]["outcomes"].values()) == (100 if is_v2 else 30)
-        assert sum(g["total"] for g in report["summary"]["by_category"].values()) == n
         assert set(report["summary"]["by_required_quotes"]) == {"0", "1", "2", "3"}
+        for groups in ("by_category", "by_required_quotes"):
+            buckets = report["summary"][groups].values()
+            assert sum(g["total"] for g in buckets) == n
+            for group in buckets:
+                assert sum(group["outcomes"].values()) == group["answerable"]
+                refusals = group["refusals"]
+                assert refusals["total"] == group["total"] - group["answerable"]
+                assert sum(v for k, v in refusals.items() if k != "total") == refusals["total"]
+                assert group["passed"] == group["outcomes"]["passed"] + refusals["correct"]
         raw_diagnostics = diagnostic_path.read_text()
         assert not any(r["case"]["question"] in raw_diagnostics for r in actual["results"])
         by_id = {r["case_id"]: r for r in report["results"]}
@@ -317,6 +328,66 @@ def test_diagnostic_fault_must_not_publish_a_score(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as err:
         asyncio.run(main())
     assert err.value.code == 2 and not list(tmp_path.glob("*.json"))
+
+
+def test_missing_intermediate_verification_blocks_publication(tmp_path, monkeypatch):
+    from scripts.evidence_diagnostics import RequestTrace
+
+    original = RequestTrace.stage
+
+    def incomplete(self, name, spans):
+        if name != "verify_selection":
+            original(self, name, spans)
+
+    monkeypatch.setattr(RequestTrace, "stage", incomplete)
+    path = tmp_path / "results.json"
+    monkeypatch.setattr(
+        "sys.argv", ["eval_semantic.py", "--diagnose-evidence", "--output", str(path)]
+    )
+    with pytest.raises(SystemExit) as error:
+        asyncio.run(main())
+    assert error.value.code == 2 and not list(tmp_path.glob("*.json"))
+
+
+def test_offline_model_prefix_mismatch_is_not_an_unsafe_candidate(tmp_path, monkeypatch, capsys):
+    from scripts.scope_replay import CheckedModel
+
+    async def probe(self):
+        self.ready = True
+
+    async def respond(self, schema, prompt, data, tokens):
+        if schema.__name__ == "TaskPlan":
+            return {"intent": "search", "goals": ["查找原句"]}
+        assert schema.__name__ == "ToolAction"
+        return {"tool": "finish"}
+
+    monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
+    monkeypatch.setattr(CheckedModel, "probe", probe)
+    monkeypatch.setattr("scripts.eval_semantic.Model.request", respond)
+    # Force distinct fingerprints on playback without sending any provider request.
+    monkeypatch.setattr("scripts.scope_replay.fingerprint", lambda *args: object())
+    path = tmp_path / "results.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "eval_semantic.py",
+            "--engine",
+            "sglang",
+            "--direct",
+            "--verify-model-prefix",
+            "--diagnose-evidence",
+            "--output",
+            str(path),
+        ],
+    )
+    assert asyncio.run(main()) == 2
+    report = json.loads(path.read_text(encoding="utf8"))
+    details = json.loads(path.with_suffix(".diagnostics.json").read_text(encoding="utf8"))
+    assert report["model_prefix_checks"]["mismatches"]
+    assert not details["summary"]["unsafe_candidates"] and not details["replays"]
+    assert details["model_prefix_checks"] == report["model_prefix_checks"]
+    stderr = capsys.readouterr().err
+    assert "Model prefix mismatch" in stderr and "Out-of-scope candidates" not in stderr
 
 
 def test_replay_cannot_be_lost_or_counted_as_an_original(tmp_path):

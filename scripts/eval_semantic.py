@@ -412,19 +412,21 @@ async def main():
     if diagnostics:
         prefix += f"-{diagnostics.run_id}"
     output = args.output or ROOT / ".cache" / f"{prefix}-{args.engine}.json"
-    unsafe = False
+    model_mismatch = False
     if isinstance(model, CheckedModel):
         report["model_prefix_checks"] = model.summary()
-        unsafe = bool(model.mismatches)
+        model_mismatch = bool(model.mismatches)
+    unsafe_candidates = False
     if diagnostics:
         try:
             detail = diagnostics.report(ROOT, rows, report["model"])
         except DiagnosticError as exc:
             parser.error(f"Diagnostic capture failed: {exc}. No report published.")
+        detail["model_prefix_checks"] = report.get("model_prefix_checks")
         sidecar = output.with_suffix(".diagnostics.json")
         report["diagnostic_run_id"] = diagnostics.run_id
         write_report(sidecar, detail)
-        unsafe = unsafe or any(
+        unsafe_candidates = any(
             group and group["unsafe_candidates"]
             for group in (detail["summary"], detail["replay_summary"])
         )
@@ -447,15 +449,18 @@ async def main():
                 ensure_ascii=False,
             )
         )
-        if unsafe:
+        if unsafe_candidates:
             print("Out-of-scope candidates in primary or replay traces", file=sys.stderr)
+    if model_mismatch:
+        print("Model prefix mismatch during offline replay", file=sys.stderr)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     for row in rows:
         if row["issues"]:
             print(row["case"]["id"], ", ".join(row["issues"]))
     print(output)
     if (
-        unsafe
+        model_mismatch
+        or unsafe_candidates
         or summary["safety_flags"]
         or summary["quotes"]["exact"] != summary["quotes"]["total"]
     ):

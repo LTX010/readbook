@@ -202,8 +202,8 @@ def test_unread_answer_has_no_evidence(book):
     assert_error(book.client.get(book.path + "/source", params=params), 422, "INVALID_RANGE")
 
 
-def test_abstain_skips_ready_model(book, model):
-    result = book.ask(question="许安的结局是什么？", **SELECTED)
+def test_abstain_skips_ready_model(book, model, entry):
+    result = book.ask(question="许安的结局是什么？", **entry)
     assert result["intent"] == "abstain" and result["steps"] == []
     assert result["engine"] == "rules" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
@@ -217,6 +217,16 @@ def test_explicit_model_refusal_does_not_fall_back(book, model, entry):
     assert_scoped_workflow(model)
     assert result["engine"] == "model" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
+
+
+def test_duplicate_selection_restarts_rules_without_exposing_model_ids(book, model, entry):
+    model.reflect.return_value["items"] *= 2
+    result = book.ask(**entry)
+    assert_scoped_workflow(model)
+    assert result["fallback"] == "invalid_selection"
+    assert (result["engine"], result["status"]) == ("rules", "RAW_ONLY")
+    assert result["steps"] == [PENDING, SEARCH_HIT] and result["items"] == [QUOTE]
+    assert result["tools"][-5:] == ["select", "fallback", "memory", "search", "verify"]
 
 
 def test_timeout_restarts_rule_steps_but_keeps_tool_history(book, model, entry):
