@@ -4,8 +4,18 @@ from abc import ABC, abstractmethod
 from typing import Protocol, runtime_checkable
 
 from ..contracts import ToolAction
-from .prompts.workflow import ACT, ANALYZE, MEMORY_ACT, POSITION_EVIDENCE, REFLECT, UNDERSTAND
-from .schemas import Analysis, Reflection, TaskPlan
+from .prompts.workflow import (
+    ACT,
+    ACTOR_ANALYSIS,
+    ANALYZE,
+    GROUP_ANALYSIS,
+    GROUP_CHOICE,
+    MEMORY_ACT,
+    POSITION_EVIDENCE,
+    REFLECT,
+    UNDERSTAND,
+)
+from .schemas import Analysis, Reflection, TaskPlan, grouped_hops, single_answer
 
 
 class Extractor(Protocol):
@@ -48,10 +58,18 @@ class WorkflowModel(ABC):
         return await self.foreground(ToolAction, MEMORY_ACT if prefer_memory else ACT, data, 96)
 
     async def analyze(self, data):
-        return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
+        prompt = position_prompt(ANALYZE, data)
+        if grouped_hops(data):
+            prompt += GROUP_ANALYSIS
+        elif single_answer(data):
+            prompt += ACTOR_ANALYSIS
+        return await self.foreground(Analysis, prompt, data, 192)
 
     async def reflect(self, data):
-        return await self.foreground(Reflection, position_prompt(REFLECT, data), data, 192)
+        prompt = position_prompt(REFLECT, data)
+        if grouped_hops(data) and not data.get("review"):
+            prompt += GROUP_CHOICE
+        return await self.foreground(Reflection, prompt, data, 192)
 
 
 def position_prompt(prompt, data):

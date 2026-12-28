@@ -1,5 +1,6 @@
 """Mutable state is owned by one model or fallback attempt."""
 
+import asyncio
 from copy import deepcopy
 from time import monotonic
 
@@ -42,6 +43,7 @@ class Session(EvidencePool):
         self.coverage = ReviewResult("not_applicable")
         self.started = monotonic()
         self.deadline = None
+        self.request_task = None
         self.observations: list[Observation] = []
         self.seen = set()
 
@@ -52,6 +54,12 @@ class Session(EvidencePool):
             guard.recheck()
         else:
             check_before_send()
+        self.check_budget()
+
+    def check_budget(self):
+        # An adapter can catch cancellation and still produce a late response.
+        if self.request_task is not None and self.request_task.cancelling():
+            raise asyncio.CancelledError
         if self.deadline is not None and monotonic() >= self.deadline:
             raise TimeoutError
 
@@ -171,8 +179,13 @@ class Session(EvidencePool):
                 len(self.plan.goals) > 2 if self.plan else needs_third_lookup(self.question)
             ),
         )
-        if name == "relations" and action.source and self.followup and not relation_question:
-            relation_question = self.followup[2]
+        relation_hint = ""
+        if name == "relations" and self.followup and not relation_question:
+            if action.source:
+                relation_question = self.followup[2]
+            elif self.plan and target.term in self.followup[0]:
+                # Use the first clause for ranking, not as a hard constraint.
+                relation_hint = self.followup[0]
         spans = search_candidates(self, target, window) if name == "search" else None
         if spans is None:
             spans, edges = lookup(
@@ -180,6 +193,7 @@ class Session(EvidencePool):
                 name,
                 question=self.question,
                 relation_question=relation_question,
+                relation_hint=relation_hint,
                 single=single,
                 plain=plain,
                 window=window,

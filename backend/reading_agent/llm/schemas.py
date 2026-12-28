@@ -1,11 +1,13 @@
 """Response schemas for scoped actions, evidence review and background extraction."""
 
+import re
 from copy import deepcopy
 from typing import Annotated, Literal
 
 from pydantic import Field
 
 from ..contracts import Strict, ToolAction
+from ..evidence.checks import direct, handoff, numbered
 from ..guardrails.budget import MAX_CITATIONS, MAX_QUOTES, MAX_STEPS
 
 
@@ -52,6 +54,22 @@ class Reflection(Strict):
     source: str = Field(default="", max_length=2)
 
 
+def action_terms(data):
+    source = data["replan_source"]
+    if source is None:
+        return data.get("followup_terms") or data.get("reference_terms")
+    # A coverage-approved lookup may have only the transfer sentence, without
+    # a relation edge. Never offer an ID other than the one approved for review.
+    if source in data["evidence"] and "recipient_action" in data.get("review", {}).get(
+        "missing_facts", ()
+    ):
+        line = data["evidence"][source]
+        people = {person for *_, person in handoff.transfers(line) if person in line}
+        if people:
+            return {source: people}
+    return None
+
+
 def action_schema(data):
     """A follow-up always pairs an evidence ID with a literal term."""
     root = ToolAction.model_json_schema()
@@ -59,8 +77,9 @@ def action_schema(data):
     fields.pop("source")
     fields.pop("term")
     source = data["replan_source"]
+    hints = action_terms(data)
     # No anchored lookup is permitted during a sourced replan.
-    anchored = data["tools"] if not source and data["anchor"] else ()
+    anchored = data["tools"] if not source and data["anchor"] and not hints else ()
     fields["tool"]["enum"] = [*anchored, "finish"]
     if not data["evidence"] or source == "":
         if not data["anchor"]:
@@ -69,7 +88,7 @@ def action_schema(data):
     follow = ToolAction.model_json_schema()
     fields = follow["properties"]
     fields["tool"]["enum"] = list(data["tools"])
-    fields["source"]["enum"] = [source] if source else list(data["evidence"])
+    fields["source"]["enum"] = [source] if source else list(hints or data["evidence"])
     fields["term"]["minLength"] = 1
     fields["source"].pop("default")
     fields["term"].pop("default")
@@ -78,10 +97,11 @@ def action_schema(data):
     # the cited sentence. Do not let the decoder concatenate a goal and a name.
     # Other passages retain arbitrary literal follow-ups, validated in resolve().
     linked = {}
-    for eid, terms in data.get("reference_terms", {}).items():
+    for eid, terms in (hints or data.get("reference_terms", {})).items():
         if eid in fields["source"]["enum"]:
             linked[eid] = set(terms)
-    for step in data.get("observations", []):
+    observations = () if hints else data.get("observations", ())
+    for step in observations:
         for edge in step.get("links", []):
             eid = edge["id"]
             if eid not in fields["source"]["enum"]:
@@ -113,6 +133,42 @@ def action_schema(data):
     return {"anyOf": branches}
 
 
+def grouped_hops(data):
+    return (
+        bool(data.get("joint_candidates"))
+        and len(data["goals"]) > 1
+        and any(step.get("source") for step in data.get("observations", ()))
+    )
+
+
+def message_data(model, data):
+    """Keep all quotes for analysis, without repeating the retrieval log and its IDs."""
+    if model is Analysis and grouped_hops(data):
+        return {k: data[k] for k in ("question", "anchor", "goals", "joint_candidates", "evidence")}
+    return data
+
+
+def single_actor(data):
+    question = direct.clean(data.get("question", ""))
+    return bool(
+        re.fullmatch(r"[^，,；;？?谁]+(?:的是|的人是)(?:哪位|谁|何人)", question)
+        and not direct.ROLE_HEAD.match(question)
+    )
+
+
+def single_goal(data):
+    question = data.get("question", "")
+    return (
+        single_actor(data)
+        or direct.EXCHANGE.fullmatch(direct.clean(question))
+        or re.fullmatch(r"[^，,；;？?]+了吗[？?]?", question)
+    )
+
+
+def single_answer(data):
+    return not data.get("joint_candidates") and len(data["goals"]) == 1 and single_actor(data)
+
+
 def reflection_schema(data):
     """Offer only the fields used by a given terminal decision or replan."""
     branches = []
@@ -124,6 +180,12 @@ def reflection_schema(data):
         fields["status"]["enum"] = ["EVIDENCE"]
         fields["items"]["minItems"] = 1
         fields["items"]["maxItems"] = min(MAX_CITATIONS, len(data["evidence"]))
+        if grouped_hops(data) and not data.get("review"):
+            choices = list(data["joint_candidates"])
+            fields["items"]["maxItems"] = 1
+        elif single_answer(data):
+            choices = list(data["support"][0])
+            fields["items"]["maxItems"] = 1
         fields.pop("source")
         fields.pop("missing_goal")
         selection["required"] = ["status", "items"]
@@ -167,6 +229,12 @@ def output_schema(model, data):
     if model is Links and data:
         schema["$defs"]["Link"]["properties"]["id"]["enum"] = list(data)
     if model is TaskPlan:
+        if data.get("minimum_goals"):
+            fields["goals"]["minItems"] = data["minimum_goals"]
+            if data["minimum_goals"] == 2 and numbered.reference(data["question"]):
+                fields["goals"]["maxItems"] = 2
+        elif single_goal(data):
+            fields["goals"]["maxItems"] = 1
         # Ask explicitly even when no text was selected. An empty anchor is valid.
         fields["anchor"].pop("default", None)
         schema["properties"] = {"anchor": fields.pop("anchor"), **fields}
@@ -175,7 +243,12 @@ def output_schema(model, data):
         fields["support"]["minItems"] = fields["support"]["maxItems"] = len(data["goals"])
         ids = fields["support"]["items"]
         # A list of distinct IDs can never exceed the registered candidate count.
-        ids["maxItems"] = len(data["evidence"])
-        if data["evidence"]:
-            ids["items"]["enum"] = list(data["evidence"])
+        choices = list(data["evidence"])
+        if grouped_hops(data):
+            choices = list(dict.fromkeys(i for group in data["joint_candidates"] for i in group))
+        ids["maxItems"] = len(choices)
+        if single_answer(data):
+            ids["maxItems"] = min(1, len(choices))
+        if choices:
+            ids["items"]["enum"] = choices
     return schema

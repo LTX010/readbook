@@ -24,23 +24,28 @@ class ScopeGuard:
             raise Problem("SCOPE_CHANGED", 409)
 
     @contextmanager
-    def activate(self):
+    def activate(self, *, check_budget: Callable[[], None] | None = None):
         # Per-task state keeps simultaneous requests on the same model isolated.
-        token = _current.set(self)
+        def check():
+            self.recheck()
+            if check_budget is not None:
+                check_budget()
+
+        token = _current.set(check)
         try:
             yield
         finally:
             _current.reset(token)
 
 
-_current: ContextVar[ScopeGuard | None] = ContextVar("reading_scope", default=None)
+_current: ContextVar[Callable[[], None] | None] = ContextVar("reading_scope", default=None)
 
 
 def check_before_send():
-    """The user may have rolled back or removed the book while we waited."""
-    guard = _current.get()
-    if guard is not None:
-        guard.recheck()
+    """A wait may outlive the snapshot, the caller, or the remaining time."""
+    check = _current.get()
+    if check is not None:
+        check()
 
 
 def open_prefix(store, request: QuestionRequest) -> Prefix:
