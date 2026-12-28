@@ -436,12 +436,12 @@ export async function autonomousToolTrace() {
   );
 }
 
-export async function legacyToolTrace() {
+export async function emptyToolTrace() {
   const answer = holdNext("ask");
   fill(".find input", "纸舟交给了谁？");
   await click("提问");
   await wait(() => answer.body, "Answer with tool names");
-  delete answer.body.steps;
+  answer.body.steps = [];
   await answer.deliver();
   await wait(() => q(".excerpt")?.textContent.includes(transfer), "Quote");
   assert.match(q(".toolTrace").textContent, /检查已读边界.*核对出处/);
@@ -504,7 +504,7 @@ export async function externalQuestions() {
       () => q(".excerpt")?.textContent.includes(expected),
       "Model answer",
     );
-    assert.match(q(".toolTrace").textContent, /模型规划与选证/);
+    assert.match(q(".toolTrace").textContent, /模型规划与复核/);
   }
   await click("原文");
   await wait(() => q(".find input"), "Lookup");

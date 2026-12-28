@@ -5,9 +5,9 @@ from contextlib import closing
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
-from backend.reading_agent.contracts import ToolAction
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span, ToolAction
 from backend.reading_agent.runtime.state import Session
 from backend.storage import Store
 from backend.text import Problem
@@ -69,7 +69,7 @@ class Script:
 
 def ask(reader, model, question=QUESTION, selection=None):
     store, key = reader
-    agent = ReadingAgent(store, model, version="v2")
+    agent = ReadingAgent(store, model)
     assert agent.version == "v2"
     return asyncio.run(agent.run(key, 1, selection, question))
 
@@ -200,7 +200,7 @@ def test_unfinished_memory_has_distinct_result_and_never_writes(reader):
     agent = ReadingAgent(store)
     tools = agent.tools(key, 1, Span(0, 2))
     changes = store.db.total_changes
-    assert not store.relations(tools.prefix.scope, "徐秋", [0])
+    assert not store.facts.lookup_scoped(tools.prefix.scope, "徐秋")
     first = Session(tools, QUESTION)
     step = first.execute(ToolAction(tool="memory"))
     assert step["outcome"] == "not_ready" and not step["ids"]
@@ -208,7 +208,11 @@ def test_unfinished_memory_has_distinct_result_and_never_writes(reader):
     assert store.db.total_changes == changes
     store.finish(store.claim(), [])
     second = Session(tools, QUESTION)
-    assert second.execute(ToolAction(tool="memory"))["outcome"] == "miss"
+    # A completed block can have no relationship rows and still contain a
+    # verified transfer. A missing event requires a different visible term.
+    assert second.execute(ToolAction(tool="memory"))["outcome"] == "hit"
+    missing = Session(agent.tools(key, 1, Span(2, 4)), "这两个字在哪儿？")
+    assert missing.execute(ToolAction(tool="memory"))["outcome"] == "miss"
 
 
 def test_repeat_during_decomposition_stops_without_an_extra_model_call(reader):
@@ -303,7 +307,7 @@ def test_issue_43_three_sources_and_rollback(tmp_path, selection):
                 book["id"], Change(revision=book["revision"], cursor=case["cursor"], confirm=True)
             )
             model = SeedPlan()
-            agent = ReadingAgent(store, model, version="v2")
+            agent = ReadingAgent(store, model)
             answer = asyncio.run(
                 agent.run(book["id"], book["revision"], selection, case["question"])
             )

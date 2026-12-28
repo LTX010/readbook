@@ -14,9 +14,9 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.reading_agent.contracts import Action, ToolAction
-from backend.reading_agent.llm.prompts import VERSIONS, workflow
-from backend.reading_agent.llm.schemas import Analysis, Answer, Links, Reflection, TaskPlan
+from backend.reading_agent.contracts import ToolAction
+from backend.reading_agent.llm.prompts import VERSIONS
+from backend.reading_agent.llm.schemas import Analysis, Links, Reflection, TaskPlan
 from backend.reading_agent.llm.sglang import Model
 from backend.text import TextIndex, chapters, decode
 
@@ -28,8 +28,6 @@ STAGES = {
     ToolAction: "plan",
     Analysis: "analyze",
     Reflection: "reflect",
-    Action: "plan",
-    Answer: "choose",
     Links: "extract",
 }
 
@@ -79,7 +77,7 @@ def wait_ready(client, url, check, timeout):
         time.sleep(0.1)
 
 
-def check_answer(client, path, book, case, entry, body, model, version):
+def check_answer(client, path, book, case, entry, body, model):
     request = {"revision": book["revision"], "question": case["question"]}
     if entry == "selected":
         start, end = case["selection"]
@@ -136,14 +134,10 @@ def check_answer(client, path, book, case, entry, body, model, version):
     if not model:
         passed = passed and result["engine"] == "rules"
     else:
-        required = {"plan"}
-        if version == "v2":
-            required.add("understand")
-            if expected:
-                required.update(("analyze", "reflect"))
-                passed = passed and "select" in result["tools"]
-        elif expected:
-            required.add("choose")
+        required = {"understand", "plan"}
+        if expected:
+            required.update(("analyze", "reflect"))
+            passed = passed and "select" in result["tools"]
         passed = passed and result["engine"] == "model" and required <= counts.keys()
     return {
         "entry": entry,
@@ -222,7 +216,7 @@ def evaluate(client, model=None, *, suite="station", fixture=None):
             60,
         )
         direct, selected = [
-            check_answer(client, path, book, case, mode, body, model, version)
+            check_answer(client, path, book, case, mode, body, model)
             for mode in ("direct", "selected")
         ]
         pairs.append(
@@ -240,11 +234,6 @@ def evaluate(client, model=None, *, suite="station", fixture=None):
     calls = model.counts - calls_before if model else Counter()
     if model and not calls["extract"]:
         passed = False
-    versions = (
-        {"workflow": workflow.VERSION, "extract": VERSIONS["extract"]}
-        if version == "v2"
-        else VERSIONS
-    )
     return {
         "suite": suite,
         "agent_version": version,
@@ -253,12 +242,11 @@ def evaluate(client, model=None, *, suite="station", fixture=None):
         "model_calls": dict(calls),
         "model": model.name.rsplit("/", 1)[-1] if model else None,
         "story_digest": hashlib.sha256(story).hexdigest(),
-        "prompt_versions": versions if model else {},
+        "prompt_versions": VERSIONS if model else {},
     }
 
 
 def main():
-    from backend.agent import configured_version
     from scripts.release_scenarios import HOLDOUT, release, scenario
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -266,14 +254,13 @@ def main():
     parser.add_argument(
         "--suite", choices=["station", "seed", "silver", "holdout"], default="station"
     )
-    parser.add_argument("--agent-version", choices=["legacy", "v2"])
     parser.add_argument("--scenario", choices=["release"])
     parser.add_argument("--reports-dir", type=Path)
     parser.add_argument("--holdout", type=Path, default=HOLDOUT)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.scenario and (not args.reports_dir or args.agent_version):
-        parser.error("release requires --reports-dir and runs both agent versions")
+    if args.scenario and not args.reports_dir:
+        parser.error("release requires --reports-dir")
     if args.output and args.output.exists():
         parser.error("choose a new output file to preserve previous runs")
     if args.scenario and os.getenv("ENABLE_INFERENCE") == "external":
@@ -286,9 +273,7 @@ def main():
             report = release(args.reports_dir, args.holdout, engine=engine)
             report["passed"] = not report["blockers"]
         else:
-            report = scenario(
-                configured_version(args.agent_version), args.suite, engine, folder=args.holdout
-            )
+            report = scenario(args.suite, engine, folder=args.holdout)
     except (httpx.HTTPError, ValueError, RuntimeError, KeyError, OSError, TypeError) as exc:
         report = {"passed": False, "decision": "hold", "blockers": [type(exc).__name__]}
     report["requested_engine"] = engine

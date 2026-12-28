@@ -12,7 +12,6 @@ FIRST = re.compile("首次|第一次|初次|初登|最早")
 PREVIOUS = re.compile("上次|上一次|最近|上一回|前一次|上回")
 RELATION = re.compile("关系|关联|来往|认识|" + RELATION_VERB.pattern)
 FOLLOW = re.compile("对方|此人|这个人|那个人|的人|收信人|收到信的人|然后|接着|又|还")
-COMPLEX = re.compile("为什么|为何|怎么|哪些|当时|发生|后来|之后|之前|然后|[，,；;]|[？?].+")
 
 
 def asks_for_future(question):
@@ -50,14 +49,6 @@ def route(question):
     return "search"
 
 
-def needs_planning(intent, question):
-    if intent == "abstain":
-        return False
-    if intent in {"first", "previous"}:
-        return bool(COMPLEX.search(question) or RELATION.search(question))
-    return True
-
-
 def needs_third_lookup(question):
     return bool(
         re.search("以什么名字|以什么化名|用什么名字", question)
@@ -84,7 +75,7 @@ def followup(question):
     return None
 
 
-def _legacy_subject(question):
+def _explicit_subject(question):
     """Use an explicit reference in the question, never a name guessed by the model."""
     question = re.sub(r"^(?:请问|还记得|前面|前文|之前|当时)[，, ]*", "", question.strip())
     # A reported opinion may be about someone else. Keep its full set of
@@ -119,23 +110,21 @@ def _legacy_subject(question):
 
 
 def question_subject(question, *, text=None):
-    """Resolve a literal root for V2, retaining the public one-argument interface."""
+    """Resolve the question subject using only literal, visible clues."""
     q = direct.clean(question)
     candidate = direct.topic(q, text)
     if candidate and candidate in question:
         return candidate
-    return None if direct.POSITION_START.match(q) else _legacy_subject(question)
+    return None if direct.POSITION_START.match(q) else _explicit_subject(question)
 
 
-def direct_tools(tools, question, intent, *, v2=False):
+def direct_tools(tools, question, intent):
     """Bind a literal question subject inside the same authorized snapshot."""
     task = handoff.request(question) if intent == "chain" else None
     if task:
         subject = task.subject(tools.prefix.text)
-    elif v2:
-        subject = question_subject(question, text=tools.prefix.text)
     else:
-        subject = _legacy_subject(question)
+        subject = question_subject(question, text=tools.prefix.text)
     if subject:
         start = tools.prefix.text.rfind(subject)
         if start >= 0:

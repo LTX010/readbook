@@ -106,11 +106,10 @@ def baseline(tmp_path, monkeypatch):
 
 
 @contextmanager
-def running(folder, version, monkeypatch):
-    monkeypatch.setenv("AGENT_VERSION", version)
+def running(folder):
     with TestClient(create_app(folder, samples=False)) as client:
         health = client.get("/api/health").json()
-        assert health["agent_version"] == version and health["database"] and health["app"]
+        assert health["agent_version"] == "v2" and health["database"] and health["app"]
         yield client
 
 
@@ -144,12 +143,12 @@ def check_read(client, book):
     assert client.get(path + "/page").json()["book"] == page
 
 
-def switch_and_save(tmp_path, baseline, monkeypatch):
+def restart_and_save(tmp_path, baseline):
     before, original = baseline
     live = tmp_path / "live"
     with closing(connect(before, readonly=True)) as src:
         backup(src, live)
-    with running(live, "v2", monkeypatch) as client:
+    with running(live) as client:
         assert len(client.get("/api/books").json()) == 2
         kept = progress(client, "active", 1, CURSOR, 12)
         assert client.delete("/api/books/removed").status_code == 204
@@ -157,7 +156,7 @@ def switch_and_save(tmp_path, baseline, monkeypatch):
         assert new["id"] not in {"active", "removed"}
         added = progress(client, new["id"], 0, CURSOR, 9)
         check_read(client, kept)
-    with running(live, "legacy", monkeypatch) as client:
+    with running(live) as client:
         assert {b["id"] for b in client.get("/api/books").json()} == {"active", new["id"]}
         assert client.get("/api/books/removed/page").status_code == 404
         assert (
@@ -168,9 +167,9 @@ def switch_and_save(tmp_path, baseline, monkeypatch):
         )
         check_read(client, kept)
         check_read(client, added)
-        # A reader may also make progress after reverting the execution path.
+        # A reader may also make progress after restarting the application.
         latest = progress(client, added["id"], 1, len(BODY), 15)
-    with running(live, "v2", monkeypatch) as client:
+    with running(live) as client:
         check_read(client, kept)
         page = client.get("/api/books/" + latest["id"] + "/page").json()["book"]
         assert page["cursor"] == len(BODY) and page["revision"] == 2 and page["view_offset"] == 15
@@ -205,8 +204,8 @@ def restore_for_v1(before, after, staging):
             assert inventory(target)["reader"] == updated["reader"]
 
 
-def test_switch_execution_then_restore_old_schema_with_new_data(tmp_path, baseline, monkeypatch):
-    after, saved = switch_and_save(tmp_path, baseline, monkeypatch)
+def test_restart_then_restore_old_schema_with_new_data(tmp_path, baseline):
+    after, saved = restart_and_save(tmp_path, baseline)
     before, old = baseline
     staging = tmp_path / "restored"
     restore_for_v1(before, after, staging)
@@ -219,7 +218,7 @@ def test_switch_execution_then_restore_old_schema_with_new_data(tmp_path, baseli
     reopened = tmp_path / "reopen"
     with closing(connect(staging, readonly=True)) as src:
         backup(src, reopened)
-    with running(reopened, "legacy", monkeypatch) as client:
+    with running(reopened) as client:
         active = next(b for b in client.get("/api/books").json() if b["id"] == "active")
         assert active["revision"] == 2 and active["view_offset"] == 12
         check_read(client, active)
@@ -240,11 +239,11 @@ def test_migration_interruption_preserves_old_store_and_can_retry(tmp_path, base
 
     with monkeypatch.context() as patch:
         patch.setattr(storage, "migrate", interrupted)
-        with pytest.raises(sqlite3.OperationalError, match="injected"), running(copy, "v2", patch):
+        with pytest.raises(sqlite3.OperationalError, match="injected"), running(copy):
             pytest.fail("startup continued after failed migration")
     with closing(connect(copy, readonly=True)) as src:
         assert inventory(src) == old
-    with running(copy, "legacy", monkeypatch) as client:
+    with running(copy) as client:
         assert {b["id"] for b in client.get("/api/books").json()} == {"active", "removed"}
     with closing(connect(copy, readonly=True)) as src:
         assert inventory(src)["reader"] == old["reader"]
@@ -268,18 +267,16 @@ def test_read_only_copy_fails_before_serving_and_preserves_progress(
     monkeypatch.setattr(storage, "sqlite3", SimpleNamespace(connect=readonly, Row=sqlite3.Row))
     with (
         pytest.raises(sqlite3.OperationalError, match="readonly"),
-        running(copy, "v2", monkeypatch),
+        running(copy),
     ):
         pytest.fail("a non-writable reader must not report a successful startup")
     with closing(connect(copy, readonly=True)) as src:
         assert inventory(src) == old
 
 
-def test_invalid_new_progress_stops_reconciliation_without_overwriting_backups(
-    tmp_path, baseline, monkeypatch
-):
+def test_invalid_new_progress_stops_reconciliation_without_overwriting_backups(tmp_path, baseline):
     before, old = baseline
-    after, saved = switch_and_save(tmp_path, baseline, monkeypatch)
+    after, saved = restart_and_save(tmp_path, baseline)
     broken = tmp_path / "broken"
     with closing(connect(after, readonly=True)) as src:
         backup(src, broken)

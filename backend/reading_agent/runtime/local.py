@@ -2,7 +2,7 @@
 
 import re
 
-from ..contracts import Action, Span
+from ..contracts import Span, ToolAction
 from ..evidence.checks import claims, direct, handoff, numeric, ownership, reasoning, roles
 from ..evidence.checks.comparison import CLOCK, TIME, comparison, time_sources
 from ..evidence.checks.joins import secondary_clue
@@ -20,32 +20,27 @@ def trace_handoff(session, task):
         # Query the relation index with the first clause only. The recipient
         # must still be identifiable in the returned, literal passage.
         first_clause = re.split("[，,？?]", session.question, 1)[0]
-        session.execute(Action(tool="relations"), relation_question=first_clause)
+        session.execute(ToolAction(tool="relations"), relation_question=first_clause)
     else:
-        session.execute(Action(tool="search"))
-    if session.v2:
-        if not session.spans and name_is_new(session, session.tools.term):
-            session.execute(Action(tool="search"))
-        matches = list(handoff.origins(session, task))
-        origin = matches[0] if len(matches) == 1 else None
-    else:
-        origin = handoff.transfer_origin(session, task)
+        session.execute(ToolAction(tool="search"))
+    if not session.spans and name_is_new(session, session.tools.term):
+        session.execute(ToolAction(tool="search"))
+    matches = list(handoff.origins(session, task))
+    origin = matches[0] if len(matches) == 1 else None
     if not origin or not session.remaining:
-        return []
+        return
     source, person, _, _ = origin
     # A search anchored on the recipient has already used this tool and term.
     if person != session.tools.term:
-        session.execute(Action(tool="search", source=source, term=person))
-    return handoff.evidence(session, task, session.spans.values())
+        session.execute(ToolAction(tool="search", source=source, term=person))
 
 
 def lookup_comparison(session):
     """Allow one follow-up anchored in a previously retrieved quote."""
-    step = session.execute(Action(tool="search"))
-    if session.v2:
-        review = review_candidates(session)
-        if review.code in {"ready", "conflict"} or not search_enabled():
-            return list(session.spans.values())
+    step = session.execute(ToolAction(tool="search"))
+    review = review_candidates(session)
+    if review.code in {"ready", "conflict"} or not search_enabled():
+        return list(session.spans.values())
     term = session.tools.term
     sources = time_sources(session.question)
     if not sources or not session.remaining:
@@ -70,23 +65,20 @@ def lookup_comparison(session):
         else:
             continue
         if clue:
-            if session.v2:
-                if review.code != "missing_fact" and not clock:
-                    continue
-                if review.source_ids and eid not in review.source_ids:
-                    continue
-                session.replans += 1
-                session.record_review("coverage", review, action="search", eligible=True)
-            session.execute(Action(tool="search", source=eid, term=clue))
+            if review.code != "missing_fact" and not clock:
+                continue
+            if review.source_ids and eid not in review.source_ids:
+                continue
+            session.replans += 1
+            session.record_review("coverage", review, action="search", eligible=True)
+            session.execute(ToolAction(tool="search", source=eid, term=clue))
             break
     return list(session.spans.values())
 
 
 def trace_relations(session):
-    if session.handoff:
-        return trace_handoff(session, session.handoff)
     left, tool, right = session.followup
-    first = session.execute(Action(tool="relations"), relation_question=left)
+    first = session.execute(ToolAction(tool="relations"), relation_question=left)
     tried = {session.tools.term}
     for partner, source in partners(first):
         if not session.remaining:
@@ -95,14 +87,14 @@ def trace_relations(session):
             continue
         tried.add(partner)
         step = session.execute(
-            Action(tool=tool, source=source, term=partner), relation_question=right
+            ToolAction(tool=tool, source=source, term=partner), relation_question=right
         )
         if tool == "search" and session.requires_third:
             for eid in step["ids"]:
                 clue = secondary_clue(right, partner, session.quote(eid))
                 if session.remaining and clue and clue not in tried:
                     tried.add(clue)
-                    session.execute(Action(tool="search", source=eid, term=clue))
+                    session.execute(ToolAction(tool="search", source=eid, term=clue))
                     break
         path = chain_evidence(session, session.spans.values())
         if path:
@@ -111,13 +103,11 @@ def trace_relations(session):
 
 
 def _local_candidates(session, intent):
-    if intent == "abstain":
-        return []
     if intent == "chain":
         return trace_relations(session)
     if intent == "search" and comparison(session.question):
         return lookup_comparison(session)
-    step = session.execute(Action(tool=intent), single=True, relation_question=session.question)
+    step = session.execute(ToolAction(tool=intent), single=True, relation_question=session.question)
     if intent == "search":
         return list(session.spans.values())
     return session.select(step["ids"][:MAX_CITATIONS])
@@ -166,7 +156,7 @@ def bind_anchor(tools, anchor):
 
 
 def trace_role(session, owner, request):
-    session.execute(Action(tool="search"))
+    session.execute(ToolAction(tool="search"))
     while session.remaining:
         quotes = {span: session.quote(i) for i, span in session.spans.items()}
         chain = roles.chain(request, owner, quotes)
@@ -178,19 +168,22 @@ def trace_role(session, owner, request):
         if not missing and request.verb == "identity":
             break
         source = next(i for i, s in session.spans.items() if s == path[-1])
-        session.execute(Action(tool="search", source=source, term=endpoint))
+        session.execute(ToolAction(tool="search", source=source, term=endpoint))
 
 
 def run_local(session, intent):
-    if not session.v2 or intent == "abstain":
-        return _local_candidates(session, intent)
-    q = direct.clean(session.question)
-    owner, request = direct.role_query(q)
+    if intent == "abstain":
+        return []
+    q = session.cleaned_question
+    owner, request = session.role
     if request:
         trace_role(session, owner, request)
         spans = []
+    elif intent == "chain" and session.handoff:
+        trace_handoff(session, session.handoff)
+        spans = []
     elif intent == "search" and linked_search(q) and not comparison(q):
-        session.execute(Action(tool="search"))
+        session.execute(ToolAction(tool="search"))
         while session.remaining and (action := followup_action(session)):
             session.execute(action)
         spans = list(session.spans.values())

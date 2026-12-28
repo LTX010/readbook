@@ -13,6 +13,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from backend.agent import ReadingAgent
 from backend.main import create_app
 from backend.text import TextIndex, chapters, decode
 from scripts.eval_agent import CountedModel, check_answer, evaluate, load_story, wait_ready
@@ -63,15 +64,15 @@ def holdout(folder):
     ]
 
 
-def scenario(version, suite, engine, *, folder=HOLDOUT):
+def scenario(suite, engine, *, folder=HOLDOUT):
     """Never share app state, jobs or SQLite files across comparison arms."""
     story = holdout(folder) if suite == "holdout" else None
     with TemporaryDirectory() as directory, patch.dict(os.environ, {"ENABLE_INFERENCE": "0"}):
         model = CountedModel() if engine == "sglang" else None
-        app = create_app(Path(directory), model=model, samples=False, agent_version=version)
+        app = create_app(Path(directory), model=model, samples=False)
         with TestClient(app) as client:
             result = evaluate(client, model, suite=suite, fixture=story)
-            if result["agent_version"] != version:
+            if result["agent_version"] != ReadingAgent.version:
                 raise RuntimeError("Wrong execution version")
             if model:
                 result["transport"] = dict(model.responses)
@@ -83,11 +84,9 @@ def scenario(version, suite, engine, *, folder=HOLDOUT):
                 for pair in result["pairs"]:
                     for mode in ("direct", "selected"):
                         item = pair[mode]
-                        required = {"ToolAction", "TaskPlan"} if version == "v2" else {"Action"}
+                        required = {"ToolAction", "TaskPlan"}
                         if item["answerable"]:
-                            required.update(
-                                {"Analysis", "Reflection"} if version == "v2" else {"Answer"}
-                            )
+                            required.update({"Analysis", "Reflection"})
                         if not required <= item["responses"].keys():
                             item["passed"] = result["passed"] = False
             # This temporary book has no previous pipeline. Read only after the
@@ -120,7 +119,7 @@ def deployment_probe():
     return asyncio.run(probe())
 
 
-def reader_cycle(version, engine):
+def reader_cycle(engine):
     """Exercise auto-chapter, a pending worker, restart, rewind and a new revision."""
     body, cases = load_story("silver")
     first, full, back = cases
@@ -129,12 +128,12 @@ def reader_cycle(version, engine):
 
         def open_app():
             model = CountedModel() if engine == "sglang" else None
-            app = create_app(Path(directory), model=model, samples=False, agent_version=version)
+            app = create_app(Path(directory), model=model, samples=False)
             return TestClient(app), model
 
         def ready(client, model):
             health = wait_ready(client, "/api/health", lambda r: r["model"] or model is None, 15)
-            if health["agent_version"] != version or health["external"]:
+            if health["agent_version"] != ReadingAgent.version or health["external"]:
                 raise RuntimeError("Wrong runtime")
 
         def move(client, book, case, chapter=None):
@@ -162,7 +161,7 @@ def reader_cycle(version, engine):
                 wait_ready(client, url, lambda s: s["total"] == s["done"] > 0, 60)
             state = client.get(url).raise_for_status().json()
             results = [
-                check_answer(client, path, book, case, mode, decode(body), model, version)
+                check_answer(client, path, book, case, mode, decode(body), model)
                 for mode in ("direct", "selected")
             ]
             states.append(
@@ -245,47 +244,42 @@ def release(reports_dir, folder=HOLDOUT, *, engine="sglang"):
     else:
         suites = ("seed", "station", "silver", "holdout")
     verified_extract = False
-    for version in ("legacy", "v2"):
-        for suite in (*suites, "lifecycle"):
-            name = version + "-" + suite
-            try:
-                if suite == "lifecycle":
-                    result = reader_cycle(version, engine)
-                else:
-                    result = scenario(version, suite, engine, folder=folder)
-                    if engine == "sglang" and result.get("model_key") != key:
-                        blockers.append(name + ":model_mismatch")
-                        return report
-                    if (
-                        version == "v2"
-                        and result.get("transport", {}).get("Links")
-                        and result["visible_facts"]
-                    ):
-                        verified_extract = True
-                report["runs"][name] = result
-                if version == "v2" and not result["passed"]:
-                    blockers.append(name + ":failed")
-            except (
-                RuntimeError,
-                OSError,
-                ValueError,
-                KeyError,
-                TypeError,
-                sqlite3.Error,
-                httpx.HTTPError,
-            ) as exc:
-                blockers.append(name + ":" + type(exc).__name__)
-                if isinstance(exc, RuntimeError) and str(exc) in {
-                    "Invalid citation",
-                    "Expired request accepted",
-                    "Source preview crossed the authorized scope",
-                    "Wrong book or progress snapshot",
-                    "Stale request accepted",
-                    "Deleted book still readable",
-                    "Source preview differs from the citation",
-                    "Question or preview changed the reader position",
-                }:
+    for suite in (*suites, "lifecycle"):
+        name = ReadingAgent.version + "-" + suite
+        try:
+            if suite == "lifecycle":
+                result = reader_cycle(engine)
+            else:
+                result = scenario(suite, engine, folder=folder)
+                if engine == "sglang" and result.get("model_key") != key:
+                    blockers.append(name + ":model_mismatch")
                     return report
+                if result.get("transport", {}).get("Links") and result["visible_facts"]:
+                    verified_extract = True
+            report["runs"][name] = result
+            if not result["passed"]:
+                blockers.append(name + ":failed")
+        except (
+            RuntimeError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            sqlite3.Error,
+            httpx.HTTPError,
+        ) as exc:
+            blockers.append(name + ":" + type(exc).__name__)
+            if isinstance(exc, RuntimeError) and str(exc) in {
+                "Invalid citation",
+                "Expired request accepted",
+                "Source preview crossed the authorized scope",
+                "Wrong book or progress snapshot",
+                "Stale request accepted",
+                "Deleted book still readable",
+                "Source preview differs from the citation",
+                "Question or preview changed the reader position",
+            }:
+                return report
     if not verified_extract:
         blockers.append("model_extraction_unverified")
     # Independent offline, human and resource checks are documented separately.

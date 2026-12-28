@@ -10,12 +10,8 @@ from ..tasks.profile import PROMPT, ProfileSelection, ProfileSession
 from .fallback import MODEL_FAILURES, failure_code
 
 
-async def choose(model, payload):
-    if isinstance(model, ExternalModel):
-        response = await model._request(ProfileSelection, PROMPT, payload)
-    else:
-        request = getattr(model, "foreground", None) or model.request
-        response = await request(ProfileSelection, PROMPT, payload, 256)
+async def select_profile(model, payload):
+    response = await model.foreground(ProfileSelection, PROMPT, payload, 256)
     return ProfileSelection.model_validate(response)
 
 
@@ -26,7 +22,7 @@ async def build_card(agent, key, data):
     guard = ScopeGuard(scope, agent.store.meta)
     model = agent.model
     external = isinstance(model, ExternalModel)
-    enabled = model is not None and (data.use_external if external else hasattr(model, "request"))
+    enabled = data.use_external if external else hasattr(model, "foreground")
     session = ProfileSession(tools, data.candidate)
     engine, fallback = "rules", None
     card = None
@@ -38,7 +34,7 @@ async def build_card(agent, key, data):
                         raise TimeoutError
                     guard.recheck()
                     tools.calls.append("select")
-                    selected = await choose(model, session.payload())
+                    selected = await select_profile(model, session.payload())
                     guard.recheck()
                     card = session.materialize(selected, model=True)
                     if monotonic() >= deadline:

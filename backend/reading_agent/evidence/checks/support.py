@@ -4,7 +4,7 @@ import re
 
 from ....text import HEADING
 from ...language import VERBS, label
-from .comparison import compare_times, comparison
+from .comparison import comparison
 from .joins import joined_evidence
 from .joint import linked_answer
 
@@ -357,10 +357,8 @@ def select_evidence(session, spans, *, model=False, direct=False):
     text = session.tools.prefix.text
     quotes = {span: text[span[0] : span[1]] for span in spans}
     if comparison(question):
-        sentences = [
-            (span, line) for span, quote in sorted(quotes.items()) for line in statements(quote)
-        ]
-        return compare_times(term, question, sentences)
+        # Only a group checked against every source can certify a time comparison.
+        return []
     joined = joined_evidence(term, question, quotes)
     if joined is not None:
         return joined

@@ -65,7 +65,7 @@ def _related(claim, record, event):
     return any(word in record for word in re.findall(r"(?=(\w\w))", detail))
 
 
-def _direct_match(left, event, term, first, second, stamp):
+def _direct_match(left, event, term, first, second):
     # A comparison may name two documents, or describe the event before
     # the conjunction ("包裹的寄出时间和邮局记录一致吗").
     if event:
@@ -77,13 +77,10 @@ def _direct_match(left, event, term, first, second, stamp):
         if not description or term not in first or term not in second:
             return False
         parts = list(description.groups())
-    return all(_matches(part, text, stamp) for part in parts for text in (first, second))
+    return all(_matches(part, text, STAMP) for part in parts for text in (first, second))
 
 
-def _comparisons(term, question, sentences, stamp):
-    sources = time_sources(question)
-    if not sources:
-        return
+def _comparisons(term, sources, sentences):
     left, source, event = sources
     readings = [
         (span, text)
@@ -113,17 +110,15 @@ def _comparisons(term, question, sentences, stamp):
         for first, text in readings:
             if first == second or source in text:
                 continue
-            if _direct_match(left, event, term, text, record, stamp):
+            if _direct_match(left, event, term, text, record):
                 yield [first, second], (text, record)
 
 
-def compare_times(term, question, sentences, *, unique=False):
-    """Require two sources for the same event. None signals a conflict in the pool."""
-    if unique:
-        sentences = [(span, line) for span, line in sentences if not UNCONFIRMED.search(line)]
-    pairs = _comparisons(term, question, sentences, STAMP if unique else TIME)
+def _unique_path(term, sources, reliable):
+    """Conflict among readings of the same source invalidates every candidate pair."""
+    pairs = _comparisons(term, sources, reliable)
     path, readings = next(pairs, ([], ()))
-    if unique and path:
+    if path:
         # The sources may disagree with each other, but a model must not be
         # able to hide contradictory readings of the same source by omission.
         values = [STAMP.findall(line) for line in readings]
@@ -158,7 +153,7 @@ def assess(term, question, sentences, by_span):
                 leads.append(span)
         if len(values) > 1:
             return ReviewResult("conflict")
-    path = compare_times(term, question, reliable, unique=True)
+    path = _unique_path(term, sources, reliable)
     if path is None:
         return ReviewResult("conflict")
     if path:

@@ -7,7 +7,8 @@ from contextlib import closing
 import httpx
 import pytest
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 from scripts.eval_semantic import advance
 from scripts.scope_replay import CheckedModel
@@ -28,11 +29,12 @@ def test_compare_ordered_model_inputs_without_second_inference(tmp_path, changed
             data = json.loads(request.content)
             assert "后文" not in data["messages"][1]["content"]
             step = data["response_format"]["json_schema"]["name"]
-            answer = (
-                {"tool": "search" if len(requests) == 1 else "finish"}
-                if step == "Action"
-                else {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
-            )
+            answer = {
+                "TaskPlan": {"intent": "search", "anchor": "月明", "goals": ["接收者"]},
+                "ToolAction": {"tool": "search"},
+                "Analysis": {"support": [["E1"]]},
+                "Reflection": {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]},
+            }[step]
             return httpx.Response(
                 200, json={"choices": [{"message": {"content": json.dumps(answer)}}]}
             )
@@ -46,14 +48,14 @@ def test_compare_ordered_model_inputs_without_second_inference(tmp_path, changed
             with closing(store.db):
                 key = store.add("a.txt", (story + "后文甲。").encode())["id"]
                 rev = advance(store, key, len(story))
-                agent = ReadingAgent(store, model, version="legacy")
+                agent = ReadingAgent(store, model)
                 result = await agent.run(key, rev, Span(0, 2), question)
-                assert result["status"] == "EVIDENCE" and len(requests) == 3
+                assert result["status"] == "EVIDENCE" and len(requests) == 4
                 text = story.replace("秋生", "李四") if changed else story
                 other = store.add("b.txt", (text + "后文乙。").encode())["id"]
                 new = advance(store, other, len(text))
                 await model.compare(agent, other, new, Span(0, 2), question, result, "pair")
-                assert len(requests) == 3 and not model.frames and not model.playback
+                assert len(requests) == 4 and not model.frames and not model.playback
                 assert model.mismatches == (["pair"] if changed else [])
                 assert model.checked == int(not changed)
                 assert "月明" not in str(model.summary())

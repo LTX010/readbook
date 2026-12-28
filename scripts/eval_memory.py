@@ -1,6 +1,6 @@
-"""Pair V2 memory on/off at the same checkpoints. Use AGENT_VERSION=legacy for a separate control.
+"""Pair V2 memory on/off at the same checkpoints.
 
-AGENT_VERSION=v2 python scripts/eval_memory.py --engine rules --output .cache/memory.json
+python scripts/eval_memory.py --engine rules --output .cache/memory.json
 Only the CLI changes the environment, serially, for the lifetime of its own evaluation.
 The local indexing path is identical for both engines. SGLang measures foreground calls.
 """
@@ -20,10 +20,11 @@ from time import perf_counter
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
 from backend.api.schemas import Change
 from backend.jobs import extract_job
 from backend.migrations.events import EVENT_VERSION
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.llm.sglang import Model
 from backend.storage import Store
 from scripts.eval_semantic import ROOT, SAFETY, Quote, grade, write_report
@@ -281,14 +282,10 @@ def trajectory(row):
     ]
 
 
-async def measure(
-    store, *, engine, version, direct, model=None, repeats=5, stories=STORIES, suite="memory"
-):
+async def measure(store, *, engine, direct, model=None, repeats=5, stories=STORIES, suite="memory"):
     run = Diagnostics(suite, direct, engine)
     warm = Diagnostics(suite, direct, engine)
-    agent = ReadingAgent(store, model, version=version)
-    if agent.version != version:
-        raise DiagnosticError("Different agent version")
+    agent = ReadingAgent(store, model)
     changed, cold, indexing = [], [], []
     for text, cases in checkpoints(stories):
         key = store.add("sample.txt", text.encode())["id"]
@@ -328,7 +325,7 @@ async def measure(
             problems.append("fallback")
         if not enabled and group["events"]["triggered"]:
             problems.append("disabled_memory_used")
-    if version == "v2" and enabled:
+    if enabled:
         positive_stories = {r["category"] for r in run.results if r["required_spans"]}
         hit_stories = {
             r["category"]
@@ -341,7 +338,7 @@ async def measure(
         if not summary["model_completed"]:
             problems.append("no_verified_model")
         offered = [r["offered_tools"] for r in run.results if r["understand_calls"]]
-        if version == "v2" and (
+        if (
             not offered
             or any(not lists or ("memory" in lists[0]) != enabled for lists in offered)
             or (not enabled and any("memory" in tools for lists in offered for tools in lists))
@@ -370,7 +367,7 @@ async def measure(
 
 
 def compare(off, on):
-    if (off["agent_version"], on["agent_version"]) != ("v2", "v2"):
+    if not off["agent_version"] == on["agent_version"] == ReadingAgent.version:
         raise DiagnosticError("Cannot attribute version changes to memory")
     if (
         off["suite"] != on["suite"]
@@ -412,7 +409,7 @@ def compare(off, on):
     }
 
 
-async def run_group(engine, version, direct, repeats):
+async def run_group(engine, direct, repeats):
     model = MeasuredModel() if engine == "sglang" else None
     try:
         if model:
@@ -427,7 +424,6 @@ async def run_group(engine, version, direct, repeats):
                     results[suite] = await measure(
                         store,
                         engine=engine,
-                        version=version,
                         direct=direct,
                         model=model,
                         repeats=repeats,
@@ -440,20 +436,18 @@ async def run_group(engine, version, direct, repeats):
             await model.close()
 
 
-def evaluate(engine, version, repeats):
+def evaluate(engine, repeats):
     groups = {"memory": {}, "rewrites": {}}
     problems = []
     model_keys = set()
     # A CLI run owns its process. Never switch a live server or mutate its registry.
     previous = os.environ.get("ENABLE_EVENT_MEMORY")
-    modes = (("off", "0"), ("on", "1")) if version == "v2" else (("legacy", "0"),)
+    modes = (("off", "0"), ("on", "1"))
     try:
         for entry in ("direct", "selected"):
             for mode, setting in modes:
                 os.environ["ENABLE_EVENT_MEMORY"] = setting
-                results, model_key = asyncio.run(
-                    run_group(engine, version, entry == "direct", repeats)
-                )
+                results, model_key = asyncio.run(run_group(engine, entry == "direct", repeats))
                 model_keys.add(model_key)
                 for suite, result in results.items():
                     groups[suite][f"{entry}-{mode}"] = result
@@ -465,20 +459,20 @@ def evaluate(engine, version, repeats):
             os.environ["ENABLE_EVENT_MEMORY"] = previous
     if len(model_keys) != 1:
         raise DiagnosticError("Serving model changed between groups")
-    comparisons = {}
-    if version == "v2":
-        for suite, results in groups.items():
-            comparisons[suite] = {
-                entry: compare(results[f"{entry}-off"], results[f"{entry}-on"])
-                for entry in ("direct", "selected")
-            }
+    comparisons = {
+        suite: {
+            entry: compare(results[f"{entry}-off"], results[f"{entry}-on"])
+            for entry in ("direct", "selected")
+        }
+        for suite, results in groups.items()
+    }
     return {
         "commit": revision_id(ROOT, "HEAD"),
         "source_digest": source_digest(ROOT),
         "benchmark_digest": sha256(Path(__file__).read_bytes()).hexdigest(),
         "event_version": EVENT_VERSION,
         "pipeline": "eval-rules",
-        "agent_version": version,
+        "agent_version": ReadingAgent.version,
         "engine": engine,
         "repeats": repeats,
         "model_key": model_keys.pop(),
@@ -498,14 +492,13 @@ def main(argv=None):
         "--repeats", type=int, default=5, help="Additional unscored timing runs per checkpoint"
     )
     args = parser.parse_args(argv)
-    version = os.getenv("AGENT_VERSION", "v2")
-    if version not in ("legacy", "v2") or args.repeats < 0:
-        parser.error("Expected AGENT_VERSION=legacy|v2 and non-negative repeats")
+    if args.repeats < 0:
+        parser.error("Expected non-negative repeats")
     try:
-        report = evaluate(args.engine, version, args.repeats)
+        report = evaluate(args.engine, args.repeats)
     except DiagnosticError as exc:
         parser.error(str(exc))
-    output = args.output or ROOT / ".cache" / f"memory-{version}-{args.engine}.json"
+    output = args.output or ROOT / ".cache" / f"memory-{ReadingAgent.version}-{args.engine}.json"
     write_report(output, report)
     for name, group in report["groups"].items():
         stats = group["summary"]

@@ -286,7 +286,7 @@ export function Assistant({
       </div>
       {status.analysis?.external && (
         <p className="notice">
-          已启用外部模型。提问时，问题、选中的词和相关已读片段可能发送给模型服务商。
+          已启用外部模型。问题、选中的词和相关已读片段可能发送给模型服务商。一次提问可能产生多次计费请求。
         </p>
       )}
       {tab === 3 ? (

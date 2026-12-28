@@ -17,6 +17,7 @@ const operations: Record<string, string> = {
   analyze: "分析证据",
   reflect: "复核证据",
   replan: "重新规划",
+  reselect: "重新选证",
   fallback: "转为本地检索",
 };
 
@@ -27,18 +28,16 @@ export function ToolTrace({
   answer: Pick<Answer, "steps" | "tools" | "engine">;
   direct: boolean;
 }) {
-  const steps = answer.steps ?? [];
+  const steps = answer.steps;
   let mode = "本地规则检索";
   if (answer.engine === "model") {
-    mode = answer.tools.includes("reflect")
-      ? answer.tools.includes("replan")
+    mode = answer.tools.includes("reselect")
+      ? "模型复核与重选"
+      : answer.tools.includes("replan")
         ? "模型复核与补查"
-        : "模型规划与复核"
-      : answer.tools.includes("plan")
-        ? answer.tools.includes("select")
-          ? "模型规划与选证"
-          : "模型规划"
-        : "模型选证";
+        : answer.tools.includes("reflect")
+          ? "模型规划与复核"
+          : "模型规划";
   }
   return (
     <details className="notice toolTrace">
@@ -55,6 +54,7 @@ export function ToolTrace({
                 "analyze",
                 "reflect",
                 "replan",
+                "reselect",
                 "select",
                 "fallback",
                 "verify",

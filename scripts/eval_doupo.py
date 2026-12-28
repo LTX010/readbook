@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 from backend.text import HEADING, decode, search_passages
 from scripts.eval_semantic import advance

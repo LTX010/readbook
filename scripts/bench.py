@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 
 

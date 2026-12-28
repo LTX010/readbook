@@ -22,8 +22,10 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class ReadAction(Strict):
-    tool: str
+class ToolAction(Strict):
+    """A scoped, read-only action. Only the server can resolve a source to a position."""
+
+    tool: Literal["search", "person", "relations", "memory", "finish", "first", "previous"]
     source: str = Field(default="", max_length=2)
     term: str = Field(default="", max_length=24)
 
@@ -38,12 +40,6 @@ class ReadAction(Strict):
         return value.upper() if info.field_name == "source" else value
 
 
-class Action(ReadAction):
-    """One request for a read-only tool. The server resolves all positions."""
-
-    tool: Literal["search", "relations", "first", "previous", "finish"]
-
-
 class Observation(TypedDict):
     tool: str
     term: str
@@ -51,12 +47,6 @@ class Observation(TypedDict):
     ids: list[str]
     links: NotRequired[list[dict[str, str]]]
     outcome: NotRequired[Literal["not_applicable", "miss", "hit", "conflict", "error", "not_ready"]]
-
-
-class ToolAction(ReadAction):
-    """The reader capabilities. Finish only returns control to the runtime."""
-
-    tool: Literal["search", "person", "relations", "memory", "finish", "first", "previous"]
 
 
 @dataclass(frozen=True)

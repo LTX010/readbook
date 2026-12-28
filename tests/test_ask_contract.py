@@ -16,12 +16,17 @@ QUESTION = "许安把笔借给谁？"
 SELECTED = {"selection": {"start": 0, "end": 2}}
 QUOTE = {"start": 0, "end": 9, "text": FIRST, "line": 1, "kind": "QUOTE"}
 RELATIONS = {"tool": "relations", "source": "", "ids": ["E1"]}
+PENDING = {"tool": "memory", "source": "", "ids": []}
+SEARCH_HIT = {"tool": "search", "source": "", "ids": ["E1"]}
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    from backend.storage import Store
+
     monkeypatch.setenv("ENABLE_INFERENCE", "0")
-    monkeypatch.setenv("AGENT_VERSION", "legacy")
+    # Keep the pending-index path deterministic despite the asynchronous worker.
+    monkeypatch.setattr(Store, "events_ready", lambda self, scope: False)
     with TestClient(create_app(tmp_path, samples=False)) as client:
         yield client
 
@@ -107,27 +112,41 @@ def model(client):
     # Only the foreground agent gets the adapter. No monitor or model extraction runs.
     adapter = SimpleNamespace(
         ready=True,
-        plan=AsyncMock(side_effect=[{"tool": "search"}, {"tool": "finish"}]),
-        choose=AsyncMock(
+        understand=AsyncMock(
+            return_value={"intent": "relations", "anchor": "许安", "goals": ["借笔对象"]}
+        ),
+        analyze=AsyncMock(return_value={"support": [["E1"]]}),
+        act=AsyncMock(return_value={"tool": "search"}),
+        reflect=AsyncMock(
             return_value={"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
         ),
     )
+    assert client.app.state.agent.version == "v2"
     client.app.state.agent.model = adapter
     return adapter
 
 
-@pytest.mark.parametrize(
-    "entry", [{}, {"selection": None}, SELECTED], ids=["direct", "null", "selected"]
-)
+def assert_scoped_workflow(model):
+    for stage in (model.understand, model.act, model.analyze, model.reflect):
+        stage.assert_awaited_once()
+        assert "林越" not in str(stage.await_args.args[0])
+    assert model.reflect.await_args.args[0]["evidence"] == {"E1": FIRST}
+
+
+@pytest.fixture(params=[{}, {"selection": None}, SELECTED], ids=["direct", "null", "selected"])
+def entry(request):
+    return request.param
+
+
 def test_rules_contract(book, entry):
     assert book.ask(**entry) == {
         **book.scope,
-        "intent": "relations",
+        "intent": "search",
         "engine": "rules",
         "status": "RAW_ONLY",
         "items": [QUOTE],
-        "tools": ["check_scope", "relations", "search", "search", "verify"],
-        "steps": [RELATIONS],
+        "tools": ["check_scope", "memory", "search", "verify"],
+        "steps": [PENDING, SEARCH_HIT],
         "fallback": None,
     }
 
@@ -147,24 +166,38 @@ def test_quotes_keep_original_order_and_tone_without_repeats(client):
     assert [item["kind"] for item in items] == ["GUESS", "REPORTED", "SELF_REPORT"]
 
 
-@pytest.mark.parametrize("entry", [{}, SELECTED], ids=["direct", "selected"])
 def test_model_evidence_and_inputs_stay_inside_scope(book, model, entry):
     result = book.ask(**entry)
     assert (result["engine"], result["status"], result["fallback"]) == ("model", "EVIDENCE", None)
     assert result["items"] == [QUOTE]
-    assert result["tools"] == ["check_scope", "plan", "search", "plan", "select", "verify"]
+    assert result["tools"] == [
+        "check_scope",
+        "understand",
+        "plan",
+        "search",
+        "analyze",
+        "reflect",
+        "select",
+        "verify",
+    ]
     assert result["steps"] == [{"tool": "search", "source": "", "ids": ["E1"]}]
-    assert model.plan.await_count == 2
-    model.choose.assert_awaited_once()
-    assert model.choose.await_args.args[0]["evidence"] == {"E1": FIRST}
-    for call in model.plan.await_args_list + model.choose.await_args_list:
-        assert "林越" not in str(call.args[0])
+    assert_scoped_workflow(model)
+
+
+def test_incomplete_adapter_restarts_in_rules_without_dispatch(book, entry):
+    adapter = SimpleNamespace(ready=True, understand=AsyncMock())
+    book.client.app.state.agent.model = adapter
+    result = book.ask(**entry)
+    adapter.understand.assert_not_called()
+    assert result["engine"] == "rules" and result["fallback"] == "invalid_response"
+    assert result["status"] == "RAW_ONLY" and result["items"] == [QUOTE]
+    assert result["tools"].count("fallback") == 1
 
 
 def test_unread_answer_has_no_evidence(book):
     result = book.ask(question="江兰把笔交给谁？")
     assert (result["engine"], result["status"], result["items"]) == ("rules", "INSUFFICIENT", [])
-    assert result["steps"] == [{"tool": "relations", "source": "", "ids": []}]
+    assert result["steps"] == [PENDING, {"tool": "search", "source": "", "ids": []}]
     params = {"revision": book.revision, "start": 0, "end": len(FIRST) + 1}
     assert_error(book.client.get(book.path + "/source", params=params), 422, "INVALID_RANGE")
 
@@ -174,34 +207,34 @@ def test_abstain_skips_ready_model(book, model):
     assert result["intent"] == "abstain" and result["steps"] == []
     assert result["engine"] == "rules" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
-    model.plan.assert_not_called()
-    model.choose.assert_not_called()
+    for stage in (model.understand, model.act, model.analyze, model.reflect):
+        stage.assert_not_called()
 
 
-def test_explicit_model_refusal_does_not_fall_back(book, model):
-    model.choose.return_value = {"status": "INSUFFICIENT", "items": []}
-    result = book.ask()
-    model.choose.assert_awaited_once()
+def test_explicit_model_refusal_does_not_fall_back(book, model, entry):
+    model.reflect.return_value = {"status": "INSUFFICIENT", "items": []}
+    result = book.ask(**entry)
+    assert_scoped_workflow(model)
     assert result["engine"] == "model" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
 
 
-def test_timeout_restarts_rule_steps_but_keeps_tool_history(book, model):
-    model.choose.side_effect = TimeoutError
-    result = book.ask(**SELECTED)
-    model.choose.assert_awaited_once()
+def test_timeout_restarts_rule_steps_but_keeps_tool_history(book, model, entry):
+    model.reflect.side_effect = TimeoutError
+    result = book.ask(**entry)
+    assert_scoped_workflow(model)
     assert result["fallback"] == "timeout"
     assert result["engine"] == "rules" and result["status"] == "RAW_ONLY"
-    assert result["steps"] == [RELATIONS] and result["items"] == [QUOTE]
+    assert result["steps"] == [PENDING, SEARCH_HIT] and result["items"] == [QUOTE]
     assert result["tools"] == [
         "check_scope",
+        "understand",
         "plan",
         "search",
-        "plan",
-        "select",
+        "analyze",
+        "reflect",
         "fallback",
-        "relations",
-        "search",
+        "memory",
         "search",
         "verify",
     ]
@@ -270,7 +303,7 @@ def test_old_revision_and_deleted_book(book):
     assert_error(book.post(**SELECTED), 404, "BOOK_NOT_FOUND")
 
 
-def test_rewind_during_model_selection_rejects_late_answer(book, model):
+def test_rewind_during_model_selection_rejects_late_answer(book, model, entry):
     async def rewind(payload):
         response = await asyncio.to_thread(
             book.client.patch,
@@ -278,66 +311,14 @@ def test_rewind_during_model_selection_rejects_late_answer(book, model):
             json={"revision": book.revision, "cursor": 0, "confirm": True},
         )
         assert response.status_code == 200 and response.json()["cursor"] == 0
-        return model.choose.return_value
+        return model.reflect.return_value
 
-    model.choose.side_effect = rewind
-    assert_error(book.post(), 409, "SCOPE_CHANGED")
-    model.choose.assert_awaited_once()
+    model.reflect.side_effect = rewind
+    assert_error(book.post(**entry), 409, "SCOPE_CHANGED")
+    assert_scoped_workflow(model)
 
 
 def test_storage_failure(book, monkeypatch):
     unavailable = Mock(side_effect=sqlite3.OperationalError("database unavailable"))
     monkeypatch.setattr(book.client.app.state.store, "visible", unavailable)
     assert_error(book.post(), 503, "STORAGE_UNAVAILABLE")
-
-
-@pytest.mark.parametrize("entry", [{}, {"selection": None}, SELECTED])
-@pytest.mark.parametrize("mode", ["answer", "refusal", "timeout", "rewind"])
-def test_v2_http_scope_and_contract(book, entry, mode):
-    from backend.agent import ReadingAgent
-
-    state = book.client.app.state
-    calls = []
-
-    async def reflect(data):
-        calls.append(data)
-        if mode == "timeout":
-            raise TimeoutError
-        if mode == "refusal":
-            return {"status": "INSUFFICIENT", "items": []}
-        if mode == "rewind":
-            response = await asyncio.to_thread(
-                book.client.patch,
-                book.path + "/progress",
-                json={"revision": book.revision, "cursor": 0, "confirm": True},
-            )
-            assert response.status_code == 200
-        return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
-
-    adapter = SimpleNamespace(
-        ready=True,
-        understand=AsyncMock(
-            return_value={"intent": "relations", "anchor": "许安", "goals": ["借笔对象"]}
-        ),
-        act=AsyncMock(return_value={"tool": "search"}),
-        analyze=AsyncMock(return_value={"support": [["E1"]]}),
-        reflect=reflect,
-    )
-    state.agent = ReadingAgent(state.store, adapter, version="v2")
-    assert state.agent.version == "v2"
-    if mode == "rewind":
-        assert_error(book.post(**entry), 409, "SCOPE_CHANGED")
-    else:
-        result = book.ask(**entry)
-        assert result["items"] == ([] if mode == "refusal" else [QUOTE])
-        if mode == "timeout":
-            assert result["engine"] == "rules" and result["fallback"] == "timeout"
-            assert result["status"] == "RAW_ONLY" and "fallback" in result["tools"]
-        else:
-            assert result["engine"] == "model" and result["fallback"] is None
-            assert result["status"] == ("INSUFFICIENT" if mode == "refusal" else "EVIDENCE")
-    assert len(calls) == 1 and calls[0]["evidence"] == {"E1": FIRST}
-    for stage in (adapter.understand, adapter.act, adapter.analyze):
-        stage.assert_awaited_once()
-        calls.append(stage.await_args.args[0])
-    assert "林越" not in str(calls)

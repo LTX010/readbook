@@ -9,10 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from backend import jobs
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
 from backend.api.schemas import Change
 from backend.migrations import v1
 from backend.migrations.events import COLUMNS, EVENT_VERSION
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.memory.proof import resolve
 from backend.storage import Store
 from backend.text import chapters, chunks
@@ -125,7 +126,7 @@ def test_known_v2_preserves_done_relations_and_rebuilds_events_once(tmp_path):
             assert store.meta("k", 1)["view_offset"] == 2
             prefix = store.visible("k", 1)
             assert store.claim() is None
-            assert store.facts.lookup(prefix.scope, "周岚") == [EDGE]
+            assert store.facts.lookup_scoped(prefix.scope, "周岚") == [(*EDGE, len(FIRST))]
             if first_open:
                 assert not store.events_ready(prefix.scope)
                 assert not db.execute("SELECT 1 FROM events").fetchone()
@@ -158,7 +159,7 @@ def test_missing_middle_never_authorizes_old_last_transfer(tmp_path, monkeypatch
         _, missing, _ = chunks(LONG, scope.cursor)
         with db:
             db.execute("DELETE FROM jobs WHERE start=? AND end=?", missing)
-        agent = ReadingAgent(store, version="v2")
+        agent = ReadingAgent(store)
         tools = agent.tools(scope.book_id, scope.revision, Span(3, 6))
         before = db.total_changes
         assert not store.events_ready(scope)
@@ -176,9 +177,7 @@ def test_missing_middle_never_authorizes_old_last_transfer(tmp_path, monkeypatch
         store.finish(job, [])
         assert store.events_ready(scope)
         assert not store.backfill_events()
-        result = asyncio.run(
-            ReadingAgent(store, version="v2").run(scope.book_id, scope.revision, None, QUESTION)
-        )
+        result = asyncio.run(ReadingAgent(store).run(scope.book_id, scope.revision, None, QUESTION))
         assert [q["text"] for q in result["items"]] == [LAST]
         assert not store.db.execute("PRAGMA foreign_key_check").fetchall()
 
@@ -253,7 +252,7 @@ def test_write_rollback_releases_only_its_claim_and_limits_retries(tmp_path):
         store.release(current)
         assert store.claim() is None and store.events_ready(scope)
         assert store.analysis(scope.book_id, scope.revision)["done"] == 1
-        assert store.facts.lookup(scope, "周岚") == [EDGE]
+        assert store.facts.lookup_scoped(scope, "周岚") == [(*EDGE, len(FIRST))]
 
 
 @pytest.mark.parametrize("fault", ["claim", "finish", "cleanup", "backfill"])

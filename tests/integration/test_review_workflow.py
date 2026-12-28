@@ -6,8 +6,9 @@ from contextlib import closing
 import httpx
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 from backend.text import Problem
 
@@ -80,7 +81,7 @@ def ask(tmp_path, monkeypatch):
                 span = Span(start, start + len(selected))
             else:
                 span = Span(0, 2) if selected else None
-            agent = ReadingAgent(store, model, version="v2")
+            agent = ReadingAgent(store, model)
             return asyncio.run(agent.run(key, 1, span, q))
 
         yield run
@@ -269,7 +270,7 @@ def test_speaker_context_is_required_but_not_displayed(tmp_path, highlight, monk
                     )
 
                 model.reflect = choose
-            agent = ReadingAgent(store, model, version="v2")
+            agent = ReadingAgent(store, model)
             result = asyncio.run(agent.run(key, 1, Span(1, 3) if highlight else None, DURATION))
             assert not result["fallback"]
             assert result["items"] == (

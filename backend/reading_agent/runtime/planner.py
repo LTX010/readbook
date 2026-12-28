@@ -86,13 +86,16 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
             "职务|职位|职业|职称|担任|任职|工作岗位|地点|藏在|藏哪|去向|位置|哪里|何处", current
         ):
             tools = ("search", "person")
-        if FIRST.search(session.question):
+        # A follow-up about an earlier appearance refers to the newly
+        # observed name, even when the question omits an ordinal.
+        prior = session.spans and re.search("之前.{0,8}(?:出现|提到|提及)", session.question)
+        if prior or FIRST.search(session.question):
             tools = (*tools, "first")
-        if PREVIOUS.search(session.question):
+        if prior or PREVIOUS.search(session.question):
             tools = (*tools, "previous")
     # An edge from the owner says nothing about an action performed by their
     # teacher or relative. Locate the actual actor before following an edge.
-    owner, role = direct.role_query(direct.clean(session.question))
+    owner, role = session.role
     if not session.observations and session.tools.term:
         if role and owner == session.tools.term:
             tools = ("search", "person")

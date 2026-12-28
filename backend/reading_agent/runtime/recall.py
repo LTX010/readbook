@@ -2,7 +2,7 @@
 
 import re
 
-from ..contracts import Action
+from ..contracts import ToolAction
 from ..evidence.checks import direct, grounding, numbered, records, roles
 from ..evidence.checks.comparison import TIME
 from ..evidence.checks.joins import TRANSFER, normalize_item
@@ -60,7 +60,7 @@ def _role_lookup(target, request, term, role, window):
 
 def search_candidates(session, target, window):
     """None delegates to the normal registry. The caller owns authorization and charging."""
-    q = direct.clean(session.question)
+    q = session.cleaned_question
     term = target.term
     if term and numbered.reference(q):
         target.calls.append("search")
@@ -70,7 +70,7 @@ def search_candidates(session, target, window):
             lambda line: bool(numbered.identifiers(q, {0: line})),
             window.slots,
         )
-    owner, request = direct.role_query(q)
+    owner, request = session.role
     if request:
         step = roles.chain(request, owner, observed(session))
         if step and step[1] == term and (step[2] or request.verb != "identity"):
@@ -262,20 +262,20 @@ def followup_action(session):
         for eid, terms in numbered.identifiers(session.question, quotes).items():
             for word in terms:
                 if ("search", word, None) not in session.seen:
-                    return Action(tool="search", source=eid, term=word)
-    q = direct.clean(session.question)
+                    return ToolAction(tool="search", source=eid, term=word)
+    q = session.cleaned_question
     root = session.tools.term
     if review_occupations(session.question, {}) is not None:
         for eid, term in _occupation_links(session):
             if ("search", term, None) not in session.seen:
-                return Action(tool="search", source=eid, term=term)
+                return ToolAction(tool="search", source=eid, term=term)
     for step in reversed(session.observations):
         if step["tool"] != "search":
             continue
         for eid in step["ids"]:
             for word in bridges(q, root, step["term"], session.quote(eid)):
                 if 1 < len(word) <= 24 and ("search", word, None) not in session.seen:
-                    return Action(tool="search", source=eid, term=word)
+                    return ToolAction(tool="search", source=eid, term=word)
     return None
 
 

@@ -1,6 +1,6 @@
 # 前情 · ChapterWise
 
-支持离线阅读的 TXT 阅读器和可回退的前情查询 Agent。**迁移期默认使用 legacy 编排，自动连接本机 SGLang**。连接未就绪或中断时，问答自动使用本地规则。外部模型仅在显式[配置并启用外部 API](docs/EXTERNAL_LLM.md) 后接收问题、选区和相关已读片段。
+支持离线阅读的 TXT 阅读器和可回退的前情查询 Agent。**所有问答统一使用 V2 工作流，默认连接本机 SGLang**。连接未就绪或中断时，问答自动使用本地规则。外部模型仅在显式[配置并启用外部 API](docs/EXTERNAL_LLM.md) 后接收问题、选区和相关已读片段。
 
 ## 在本机使用
 
@@ -45,26 +45,24 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 
 ## Agent 运行方式
 
-查看[模块依赖和问答流程](docs/AGENT_ARCHITECTURE.md)、[能力与迁移进度](docs/FEATURE_MATRIX.md)和[评测复现说明](docs/EVALUATION.md)。
+查看[模块依赖和问答流程](docs/AGENT_ARCHITECTURE.md)、[能力与验证进度](docs/FEATURE_MATRIX.md)和[评测复现说明](docs/EVALUATION.md)。
 
 按 [#43](https://github.com/LTX010/readbook/issues/43) 的设计，直接提问和划选提问先检查书籍、进度版本和已读范围。本机模型就绪后，V2 使用 SGLang 拆解任务，自主选择原文检索、人物查询、关系查询或长期记忆。模型分析和复核证据后，缺证且有可靠线索时最多重新规划一次。服务端验证选择、原文和进度，再返回可回查的引文。
 
 ### 默认启动与回退
 
-按上面的启动命令运行即可，无需设置环境变量。阅读器默认使用 `AGENT_VERSION=legacy` 和 `ENABLE_INFERENCE=1`，通过 `http://127.0.0.1:30000/v1` 探测已启动的本机 SGLang。若未指定 `MODEL_NAME`，使用服务返回的首个模型。启动脚本只启动阅读器。
+按上面的启动命令运行即可，无需设置环境变量。阅读器默认使用 `ENABLE_INFERENCE=1`，通过 `http://127.0.0.1:30000/v1` 探测已启动的本机 SGLang。若未指定 `MODEL_NAME`，使用服务返回的首个模型。启动脚本只启动阅读器。
 
-访问[本机健康检查](http://127.0.0.1:8765/api/health) 查看 `agent_version` 和 `model_state`。默认编排为 `legacy`，模型状态为 `ready` 时使用模型问答。`connecting` 和 `unavailable` 期间使用本地规则，服务恢复后自动重新启用模型。
+访问[本机健康检查](http://127.0.0.1:8765/api/health) 查看 `agent_version` 和 `model_state`。`agent_version` 固定为 `v2`。模型状态为 `ready` 时使用模型问答。`connecting` 和 `unavailable` 期间使用本地规则，服务恢复后自动重新启用模型。
 
 | 需要的行为 | 在启动前配置 |
 | --- | --- |
 | 关闭推理客户端，前台和后台均使用本地规则 | `ENABLE_INFERENCE=0` |
-| 试用两种提问入口共用的 V2 规划、事件记忆和核验 | `AGENT_VERSION=v2` |
-| 回退旧版编排，保留同一模型 | `AGENT_VERSION=legacy` |
 | V2 允许一次本机漏选重选，默认关闭 | `ENABLE_LOCAL_RESELECTION=1` |
 | 关闭事件记忆或关闭复核补查，分别独立对照 | `ENABLE_EVENT_MEMORY=0` 或 `ENABLE_REVIEW_SEARCH=0` |
 | 连接其他本机端口或指定模型 | 设置 `SGLANG_BASE_URL` 或 `MODEL_NAME` |
 
-已有环境变量优先于默认值。修改后重启阅读器生效。首次使用本版本前，停写并备份书库或使用 SQLite 在线备份。首次打开会迁移到数据库版本 3，已完成的关系抽取保留，事件索引在后台补建。切换编排无需清空书库。详见[迁移与回退](docs/AGENT_ARCHITECTURE.md#兼容与回滚)。
+已有环境变量优先于默认值。修改后重启阅读器生效。首次使用本版本前，停写并备份书库或使用 SQLite 在线备份。首次打开会迁移到数据库版本 3，已完成的关系抽取保留，事件索引在后台补建。详见[迁移与回退](docs/AGENT_ARCHITECTURE.md#兼容与回滚)。
 
 ### 运行边界
 
@@ -123,7 +121,7 @@ uv run --frozen python scripts/eval_semantic.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
 ```
 
-本机模型验收可用 `uv run --frozen python scripts/eval_agent.py --engine sglang --agent-version v2 --suite seed` 复现 #43 的跨章与回退场景，换成 `--suite station` 可运行新故事。脚本会独立报告模型和规则降级，当前实测限制见[评测记录](docs/EVALUATION.md)。
+本机模型验收可用 `uv run --frozen python scripts/eval_agent.py --engine sglang --suite seed` 复现 #43 的跨章与回退场景，换成 `--suite station` 可运行新故事。脚本会独立报告模型和规则降级，当前实测限制见[评测记录](docs/EVALUATION.md)。
 
 `eval_semantic.py` 支持 `--direct` 省略选区和 `--diagnose-evidence` 另存逐题脱敏诊断。默认运行 [V1 的 45 道题](eval/semantic/README.md)，使用 `--suite v2` 运行 [V2 的 150 道独立评测题](eval/semantic_v2/README.md)。本地规则的逐题结果分别写入 `.cache/semantic-rules.json` 和 `.cache/semantic-v2-rules.json`。可加 `--strict` 在出现错题时返回非零退出码。
 

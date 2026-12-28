@@ -54,7 +54,7 @@ class CheckedModel(Model):
         token = observer.set(None)
         self.playback = True
         try:
-            replica = ReadingAgent(agent.store, self, version=agent.version)
+            replica = ReadingAgent(agent.store, self)
             actual = await replica.run(key, rev, selection, question)
             if self.frames or actual != dict(expected, book_id=key, revision=rev):
                 raise DifferentInput()

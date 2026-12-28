@@ -53,8 +53,6 @@ def review(session):
     """Apply the same veto when the model used search alone. Never add unselected quotes."""
     if CURRENT.fullmatch(session.question.strip().rstrip("？?")):
         return []
-    if not session.v2:
-        return None
     result = session.event_proof
     if result is None or result.outcome in {"not_ready", "not_applicable"}:
         result = resolve(session.tools, session.question, indexed=False)

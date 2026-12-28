@@ -5,7 +5,8 @@ import base64
 import pytest
 from test_ui import pytestmark, run_reader
 
-from backend.main import Change, create_app
+from backend.api.schemas import Change
+from backend.main import create_app
 from backend.storage import Store
 
 __all__ = ["pytestmark"]

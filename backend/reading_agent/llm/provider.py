@@ -1,27 +1,11 @@
-"""Capabilities shared by the runner and model adapters.
+"""One foreground workflow shared by local and opt-in external transports."""
 
-A selector may be used alone. A remote foreground client never needs the
-background extraction capability.
-"""
-
+from abc import ABC, abstractmethod
 from typing import Protocol, runtime_checkable
 
-from ..contracts import Action, ToolAction
-from .schemas import Analysis, Answer, Reflection, TaskPlan
-
-
-@runtime_checkable
-class Selector(Protocol):
-    ready: bool | None
-
-    async def choose(self, data: dict) -> Answer | dict: ...
-
-
-@runtime_checkable
-class Planner(Protocol):
-    ready: bool | None
-
-    async def plan(self, data: dict) -> Action | dict: ...
+from ..contracts import ToolAction
+from .prompts.workflow import ACT, ANALYZE, MEMORY_ACT, POSITION_EVIDENCE, REFLECT, UNDERSTAND
+from .schemas import Analysis, Reflection, TaskPlan
 
 
 class Extractor(Protocol):
@@ -44,3 +28,33 @@ class AutonomousModel(Protocol):
     async def analyze(self, data: dict) -> Analysis | dict: ...
 
     async def reflect(self, data: dict) -> Reflection | dict: ...
+
+
+class WorkflowModel(ABC):
+    """The transport owns credentials and admission, the stages share one set of prompts."""
+
+    @abstractmethod
+    async def foreground(self, schema, prompt, data, tokens): ...
+
+    async def understand(self, data):
+        prompt = UNDERSTAND
+        if "previous" in data.get("tools", ()):
+            prompt += "\n查找锚点上一次提及的位置用 previous，只需一个查找目标。"
+        return await self.foreground(TaskPlan, prompt, data, 240)
+
+    async def act(self, data):
+        # The capability comes from the authorized question and tool list, never an index probe.
+        prefer_memory = data.get("memory_capability") and not data["observations"]
+        return await self.foreground(ToolAction, MEMORY_ACT if prefer_memory else ACT, data, 96)
+
+    async def analyze(self, data):
+        return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
+
+    async def reflect(self, data):
+        return await self.foreground(Reflection, position_prompt(REFLECT, data), data, 192)
+
+
+def position_prompt(prompt, data):
+    if any(step["tool"] == "previous" and step["ids"] for step in data.get("observations", ())):
+        return prompt + POSITION_EVIDENCE
+    return prompt

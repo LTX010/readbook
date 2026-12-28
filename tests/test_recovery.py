@@ -11,8 +11,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.inference import Model
 from backend.main import create_app
+from backend.reading_agent.llm.sglang import Model
 
 TEXT = "林安把信交给程青。"
 EDGE = {"id": "E1", "subject": "林安", "predicate": "GIVE", "object": "程青"}
@@ -40,7 +40,7 @@ def mark(client):
 def adapter(monkeypatch, respond):
     monkeypatch.setenv("MODEL_NAME", "test")
     monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
-    monkeypatch.setattr("backend.inference.PROBE_INTERVAL", 0.05)
+    monkeypatch.setattr("backend.reading_agent.llm.sglang.PROBE_INTERVAL", 0.05)
     model = Model()
     asyncio.run(model.close())
     model.client = httpx.AsyncClient(
@@ -61,7 +61,7 @@ def test_disabled_is_not_an_outage(tmp_path, monkeypatch):
 
 
 def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
-    for key in ("ENABLE_INFERENCE", "AGENT_VERSION", "SGLANG_BASE_URL", "MODEL_NAME"):
+    for key in ("ENABLE_INFERENCE", "SGLANG_BASE_URL", "MODEL_NAME"):
         monkeypatch.delenv(key, raising=False)
 
     async def offline(self, request):
@@ -74,7 +74,7 @@ def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
         wait_for(
             lambda: client.get("/api/health").json(),
             {
-                "agent_version": "legacy",
+                "agent_version": "v2",
                 "model_state": "unavailable",
                 "model": False,
                 "external": False,
@@ -95,7 +95,7 @@ def test_default_local_server_unavailable_uses_rules(tmp_path, monkeypatch):
         )
         assert (answer["engine"], answer["status"]) == ("rules", "RAW_ONLY")
         assert answer["items"][0]["text"] == TEXT
-        assert client.get(path + "/analysis?revision=1").json()["agent_version"] == "legacy"
+        assert client.get(path + "/analysis?revision=1").json()["agent_version"] == "v2"
 
 
 def test_disconnect_and_resume_without_manual_retry(tmp_path, monkeypatch):

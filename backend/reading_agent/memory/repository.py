@@ -29,10 +29,6 @@ class FactRepository:
         ).fetchone()
         return row[0] == scope.cursor and row[1] == 0
 
-    def lookup(self, scope: Snapshot, term, *, predicate=None, incoming=None):
-        rows = self.lookup_scoped(scope, term, predicate=predicate, incoming=incoming)
-        return [row[:5] for row in rows]
-
     def lookup_scoped(
         self, scope: Snapshot, term, *, predicate=None, incoming=None
     ) -> list[tuple[str, str, str, int, int, int]]:

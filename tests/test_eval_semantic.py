@@ -7,6 +7,7 @@ from collections import Counter
 import pytest
 
 from scripts.eval_semantic import V2_DATA, grade, load_suite, load_v2, main
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture(scope="module")
@@ -152,15 +153,11 @@ def test_v2_cli_replays_every_prefix(monkeypatch, tmp_path):
     assert report["quotes"]["exact"] == report["quotes"]["total"] > 0
 
 
-@pytest.mark.parametrize("version", ["legacy", "v2"])
 @pytest.mark.parametrize("suite_id", ["v1", "v2"])
-def test_diagnostics_are_passive_and_entries_are_paired_by_id(
-    version, suite_id, tmp_path, monkeypatch
-):
+def test_diagnostics_are_passive_and_entries_are_paired_by_id(suite_id, tmp_path, monkeypatch):
     from backend.agent import ReadingAgent
     from scripts.evidence_diagnostics import compare_entries, compare_feature
 
-    monkeypatch.setenv("AGENT_VERSION", version)
     original = ReadingAgent.run
     seen = []
 
@@ -191,7 +188,7 @@ def test_diagnostics_are_passive_and_entries_are_paired_by_id(
         actual = json.loads(path.read_text())
         report = json.loads(diagnostic_path.read_text())
         assert actual.pop("diagnostic_run_id") == report["run_id"]
-        assert report["agent_version"] == version
+        assert report["agent_version"] == "v2"
         for data in [actual, baseline]:
             data["summary"].pop("agent_p95_ms")
             for row in data["results"]:
@@ -221,14 +218,19 @@ def test_diagnostics_are_passive_and_entries_are_paired_by_id(
             assert primary["run_kind"] == "primary" and twin["run_kind"] == "replay"
             for key in ("first_seen_steps", "required_spans", "final_spans", "issues", "outcome"):
                 assert primary[key] == twin[key]
-        if is_v2 and not direct and version == "legacy":
-            assert by_id["glass-05"]["first_seen_steps"] == [1, 2]
-            steps = by_id["glass-05"]["attempts"][0]["steps"]
-            assert steps[1]["source"] == "E1" and [102, 116] not in steps[1]["new_spans"]
-            assert by_id["chess-06"]["outcome"] == "candidate_missing"
-            assert by_id["chess-07"]["outcome"] == "final_evidence_mismatch"
-            assert "selection_incomplete" not in by_id["chess-07"]["reasons"]
-            assert "verification_rejected" in by_id["chess-07"]["reasons"]
+        if is_v2:
+            for row in by_id.values():
+                for attempt in row["attempts"]:
+                    known = set()
+                    for step in attempt["steps"]:
+                        if step["source"]:
+                            assert step["source"] in known
+                        assert step["new_spans"] == [
+                            span
+                            for eid, span in zip(step["ids"], step["spans"], strict=True)
+                            if eid not in known
+                        ]
+                        known.update(step["ids"])
         reports.append(report)
     diff = compare_entries(*reports)
     assert (
@@ -331,7 +333,6 @@ def test_replay_cannot_be_lost_or_counted_as_an_original(tmp_path):
 
 
 def test_model_cli_distinguishes_rule_grade_from_verified_model_subset(tmp_path, monkeypatch):
-    from types import SimpleNamespace
 
     async def noop():
         pass
@@ -339,12 +340,9 @@ def test_model_cli_distinguishes_rule_grade_from_verified_model_subset(tmp_path,
     async def refuse(data):
         return {"status": "INSUFFICIENT", "items": []}
 
-    async def plan(data):
-        return {"tool": "finish" if data["observations"] else "search"}
-
-    adapter = SimpleNamespace(
-        ready=True, name="/local/private/model", probe=noop, close=noop, plan=plan, choose=refuse
-    )
+    adapter = WorkflowStub(reflect=refuse)
+    adapter.name = "/local/private/model"
+    adapter.probe = adapter.close = noop
     monkeypatch.setattr("scripts.eval_semantic.Model", lambda: adapter)
     output = tmp_path / "current.json"
     monkeypatch.setattr(
@@ -368,7 +366,7 @@ def test_model_cli_distinguishes_rule_grade_from_verified_model_subset(tmp_path,
         and report["replay_summary"] is None
         and report["prefix_checks"] is None
     )
-    assert report["summary"]["calls"]["choose"]["attempted"] > 0
+    assert report["summary"]["calls"]["reflect"]["attempted"] > 0
     assert report["summary"]["model_completed"] == 0
     assert report["summary"]["model_passed"] is None
     assert report["summary"]["model_subset"] is None

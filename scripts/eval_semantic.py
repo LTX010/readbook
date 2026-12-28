@@ -19,10 +19,11 @@ from pydantic import BaseModel, ConfigDict, Field
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.agent import ReadingAgent, Span
-from backend.inference import Model
-from backend.main import Change
-from backend.rules import literal_links
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.llm.sglang import Model
+from backend.reading_agent.memory.extract import literal_links
 from backend.storage import Store
 from backend.text import decode, sentences
 from scripts.evidence_diagnostics import DiagnosticError, Diagnostics, capture

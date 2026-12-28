@@ -6,7 +6,7 @@ from itertools import pairwise
 
 from ...language import DENY, label
 from .joins import TRANSFER, normalize_item
-from .joint import adjacent_answer
+from .joint import adjacent_name
 from .references import NAME, certain, touching, unique
 
 Span = tuple[int, int]
@@ -126,7 +126,7 @@ def name_reply(q, quotes, text):
         answer = NAME_REPLY.match(spoken)
         if answer and named(answer["name"]) and answer["name"] != subject:
             paths.append((a, b))
-        elif a != b and adjacent_answer(subject, q, {a: quotes[a], b: quotes[b]}, text):
+        elif a != b and adjacent_name(subject, q, {a: quotes[a], b: quotes[b]}, text):
             # Keep explicit surname replies and a speaker recalling the name
             # after a discourse marker. An intervening named subject is unsafe.
             reply = re.split("[，,]", spoken)[-1]

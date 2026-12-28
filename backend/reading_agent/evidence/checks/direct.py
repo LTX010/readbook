@@ -2,7 +2,6 @@
 
 import re
 
-from ...contracts import ReviewResult
 from ...language import DENY, VERBS
 from . import grounding, records, roles
 from .comparison import TIME
@@ -239,8 +238,8 @@ def role_query(q):
 
 def review_direct(session, quotes):
     """Verify literal participants on both sides, never just the selected anchor."""
-    q = clean(session.question)
-    if session.v2 and not session.followup and PREVIOUS_MENTION.search(q):
+    q = session.cleaned_question
+    if not session.followup and PREVIOUS_MENTION.search(q):
         # A position lookup must refer to the actual anchor, never a later
         # occurrence returned by a general search or the event index.
         anchor = session.tools.sel
@@ -254,10 +253,8 @@ def review_direct(session, quotes):
             for eid in step["ids"]
             if session.spans[eid][0] < anchor.start and term in quotes[session.spans[eid]]
         )
-    owner, request = role_query(q)
+    owner, request = session.role
     if request:
-        if roles.chain(request, owner, quotes) is None:
-            return ReviewResult("conflict")
         return roles.walk(request, owner, quotes)
     if m := re.fullmatch(rf"({NAME})({VERBS['HELP']}|帮了)(?:了|过)?(?:谁|哪位)", q):
         who, verb = m.groups()

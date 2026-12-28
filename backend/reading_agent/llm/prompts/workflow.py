@@ -1,4 +1,4 @@
-"""Structured stage contracts for the local model. Never request a reasoning transcript."""
+"""Structured stages shared by both model transports. Never request a reasoning transcript."""
 
 VERSION = "v5"
 

@@ -13,16 +13,14 @@ from ..observations import observer
 from .planner import task_payload
 
 
-def review_selection(
-    selected: set[str], groups: dict[str, EvidenceGroup | tuple[str, ...]]
-) -> ReviewResult:
+def review_selection(selected: set[str], groups: dict[str, EvidenceGroup]) -> ReviewResult:
     if not selected:
         return ReviewResult("abstain")
     if not groups:
         return ReviewResult("complete")
     candidates = []
     for group in groups.values():
-        required = group.required_ids if isinstance(group, EvidenceGroup) else group
+        required = group.required_ids
         if selected == set(required):
             return ReviewResult("complete")
         if selected < set(required):
@@ -32,9 +30,7 @@ def review_selection(
     return ReviewResult(
         "incomplete_selection",
         tuple(i for i in candidates[0] if i not in selected),
-        allowed_actions=("reselect",)
-        if all(isinstance(g, EvidenceGroup) for g in groups.values())
-        else (),
+        allowed_actions=("reselect",),
     )
 
 
@@ -99,7 +95,10 @@ async def _decision(session, model, guard, data, groups, operation):
     decision = Reflection.model_validate(raw)
     if trace:
         trace.validated(decision.status)
-        trace.selection(tuple(i.id for i in decision.items), tuple(groups.items()))
+        trace.selection(
+            tuple(i.id for i in decision.items),
+            tuple((key, group.required_ids) for key, group in groups.items()),
+        )
     return decision
 
 
@@ -123,7 +122,6 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
     while True:
         decision = await _decision(session, model, guard, payload, groups, operation)
         if decision.status in {"INSUFFICIENT", "CONFLICT"}:
-            # Preserve B's explicit stop behavior for its existing workflow.
             if groups and (decision.items or decision.source or decision.missing_goal is not None):
                 raise Rejected("invalid_selection")
             code = "abstain" if decision.status == "INSUFFICIENT" else "conflict"

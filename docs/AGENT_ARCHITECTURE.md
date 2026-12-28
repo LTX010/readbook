@@ -1,6 +1,6 @@
 # 阅读助手架构
 
-[总提议 #43](https://github.com/LTX010/readbook/issues/43) 把语义判断交给模型，把可见范围、工具权限、证据和停止条件交给服务端。下图对应显式试用配置 `AGENT_VERSION=v2`、`ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。两种提问入口共用它。
+[总提议 #43](https://github.com/LTX010/readbook/issues/43) 把语义判断交给模型，把可见范围、工具权限、证据和停止条件交给服务端。直接提问和划选提问共用 V2 工作流。下图展示默认配置 `ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。
 
 ```mermaid
 flowchart TD
@@ -64,24 +64,23 @@ flowchart TD
 2. 模型用 `Analysis.support` 按子目标列出可支持它的编号。[反思](../backend/reading_agent/runtime/reflection.py) 可选择完整引文或证据组、指出缺失目标并申请一次补查，或明确拒答。协同核验先检查全部候选，再区分组内必选证据、消歧上下文和实际展示段落。只有合法漏选且能唯一确定缺项时，显式启用 `ENABLE_LOCAL_RESELECTION=1` 的本机模型才可固定候选再选一次。补查和重选共用一次机会。两次结果不能拼接。冲突、明确拒答、重复动作、补查无新增或修正后仍缺证均停止。
 3. [核验器](../backend/reading_agent/evidence/verify.py) 检查选择、已识别的归属及关系约束。每个子目标都必须有入选依据。对没有专门证据链的连续问句，先核对候选是否覆盖每一问，再复查实际选中的原文。问题中的时间词或重复姓名不足以证明其余事实。这项字面检查仍可能漏掉同义改写。每段满足 `0 ≤ start < end ≤ max_input_end ≤ cursor`。引文的字面内容、行号和标签由[原文回查](../backend/reading_agent/evidence/citations.py)生成。识别同名和复杂语义仍有局限，见[评测记录](EVALUATION.md)。
 4. 模型通过校验返回 `EVIDENCE`，本地规则找到原句返回 `RAW_ONLY`，依据不足返回 `INSUFFICIENT` 和空列表。`steps` 只公开工具名、来源和命中编号。`tools` 记录公开阶段。响应不含内部目标、推理过程或未选原文。
-5. `frontend/src/main.tsx` 与 `Assistant.tsx` 管理书籍、请求序号和选区。`api.ts` 核对响应范围。`assistant/` 中的组件展示提及、关系、引文和工具记录。旧响应缺少 `steps` 时仍可显示 `tools`。[人物卡](../backend/reading_agent/runtime/profile.py)使用同一快照和证据表分栏核验。签发的卡片引用绑定书、阅读版本、选区、同名候选及外貌证据。只有读者点击后才允许调用已注入的本机图片提供方。未配置时保留文字和依据。图像提供方与外部文字授权相互独立。
+5. `frontend/src/main.tsx` 与 `Assistant.tsx` 管理书籍、请求序号和选区。`api.ts` 核对响应范围。`assistant/` 中的组件展示提及、关系、引文和工具记录。无工具调用时 `steps` 为空数组。[人物卡](../backend/reading_agent/runtime/profile.py)使用同一快照和证据表分栏核验。签发的卡片引用绑定书、阅读版本、选区、同名候选及外貌证据。只有读者点击后才允许调用已注入的本机图片提供方。未配置时保留文字和依据。图像提供方与外部文字授权相互独立。
 
 ## 兼容与回滚
 
 | 配置 | 实际路径 |
 | --- | --- |
-| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=v2`（显式试用） | 自动连接本机 SGLang，模型就绪后使用上图流程 |
+| `ENABLE_INFERENCE=1`（默认） | 自动连接本机 SGLang，模型就绪后使用上图流程 |
 | `ENABLE_INFERENCE=0` | 不创建模型客户端。前台和后台均使用本地规则 |
-| `ENABLE_INFERENCE=1` 和 `AGENT_VERSION=legacy`（迁移期默认） | 同一个 SGLang 适配器使用 `runtime/legacy.py` 的旧规划与选证协议 |
-| `ENABLE_INFERENCE=external` | 仅显式配置的[开发模式](EXTERNAL_LLM.md)。使用兼容协议，后台使用本地规则 |
+| `ENABLE_INFERENCE=external` | 仅显式配置的[开发模式](EXTERNAL_LLM.md)。与本机模型共用理解、动作、分析和反思协议，后台使用本地规则 |
 
 本机模型未就绪时，问答直接使用规则，后台暂停领取模型任务。探活恢复后，后续问答和后台任务自动使用模型。超时、服务错误、伪造编号或协议错误时，服务端先复查版本，再丢弃模型会话，最多创建一次独立的受限规则会话。`fallback` 标明原因。模型明确拒答、证据冲突或最终核验未通过时不会转为规则重答。
 
-切换 `AGENT_VERSION` 后重启服务，通过 `/api/health` 的 `agent_version` 确认生效路径。数据库保留书籍、阅读状态、关系事实与队列，事件索引迁移至 `user_version=3`。回滚编排器无需修改数据库。旧的 `planning.py`、`rules.py`、`evidence.py`、`joint.py`、`handoff.py`、`comparison.py`、`joins.py`、`external.py` 保留导入兼容性，`inference.py` 另保留探活调度。业务实现集中在 `backend/reading_agent/`。依赖方向由[架构测试](../tests/agent/test_architecture.py)约束。
+`/api/health` 返回固定的 `agent_version=v2`，`model_state` 表示模型可用性。`backend.agent.ReadingAgent` 是问答入口。模型接口位于 [llm/provider.py](../backend/reading_agent/llm/provider.py)，本机探活由 [llm/sglang.py](../backend/reading_agent/llm/sglang.py) 管理。数据库保留书籍、阅读状态、关系事实与队列，事件索引迁移至 `user_version=3`。依赖方向由[架构测试](../tests/agent/test_architecture.py)约束。
 
 ### 事件索引与备份
 
 - 首次升级前用 SQLite 在线备份，或在完全停写并确认 WAL 已合并后备份。在副本上验证后再切换数据目录。[版本检查](../backend/migrations/events.py) 在建表前进行，支持新库、原结构 v1 和 #42 的试验结构 v2。试验库只重建派生事件，未知结构拒绝启动。迁移事务同时更新表、索引及版本。
 - 领取块时保存处理版本与唯一标识。写回要核对同一条运行任务、书籍、阅读版本与已读范围。进度变化重新排队未完成的稳定块，尾块失效时级联删除对应事件。空块也记完成。旧关系块单独补建事件，无需再次调用模型。数据库结构版本与抽取版本分开。`EVENT_VERSION=2` 使旧事件块在使用前重新建立，抽取按同一文本索引复用跨段引语边界。
 - 事件工具沿用 `memory` 名称。若当前动作和锚点适合查记忆，服务端会在首步提示中说明这一能力。提示只依赖问题和已授权的工具，不提前读取记忆内容。选择前核对来源、交接方向与关联依赖。索引未就绪允许再查原文。不能用局部命中推断当前保管人。回退会撤销依赖未来揭示的关联。记忆对照可用 `ENABLE_EVENT_MEMORY=0`，关闭后仍保留普通原文检索。
-- 回退先设 `AGENT_VERSION=legacy` 并重启，检查健康接口和最新进度。若必须降版，先停写并保留升级后的完整库，在新目录还原已验证的备份。逐本核对并迁回新增书、删除、视口和进度后才可切换。禁止用旧备份直接覆盖读者目录。[恢复演练](../tests/integration/test_agent_rollback.py) 使用临时副本。
+- 如需暂停模型推理，设置 `ENABLE_INFERENCE=0` 并重启，检查健康接口和最新进度。若必须回滚应用版本，先停写并保留升级后的完整库，在新目录还原已验证的备份。逐本核对并迁回新增书、删除、视口和进度后才可切换。禁止用旧备份直接覆盖读者目录。[恢复演练](../tests/integration/test_agent_rollback.py) 使用临时副本。

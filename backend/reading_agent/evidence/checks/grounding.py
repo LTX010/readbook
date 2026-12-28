@@ -259,7 +259,7 @@ def referred_object(q, quotes):
     )
 
 
-def different_accounts(term, q, quotes):
+def different_accounts(q, quotes):
     """Preserve both sources only when each makes the requested type of statement."""
     different = re.fullmatch(
         rf"({NAME})(?:的)?(?:猜测|推测|猜想)[和与跟]({NAME})实际(放|藏|存|锁)([\w·]{{1,8}})的(?:地点|位置)分别是(?:哪儿|哪里|何处)",
@@ -452,7 +452,7 @@ def bundle(term, question, quotes, text):
         lambda: referred_object(q, quotes),
         lambda: indirect_time(term, q, quotes),
         lambda: nickname(term, q, quotes),
-        lambda: different_accounts(term, q, quotes),
+        lambda: different_accounts(q, quotes),
         lambda: relative_clock(term, q, quotes, text),
         lambda: changed_schedule(term, q, quotes),
         lambda: container_details(term, q, quotes),

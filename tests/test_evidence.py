@@ -1,13 +1,14 @@
 """Evidence sufficiency checks with independent stories and moving read boundaries."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture
@@ -95,15 +96,13 @@ def test_valid_id_is_not_enough_even_after_fallback(store, failure):
     text = "秦平把请柬递给客人。"
     book = store.add("test.txt", text.encode())
 
-    async def choose(data):
+    async def reflect(data):
         assert data["evidence"] == {"E1": text}
         if failure:
             raise TimeoutError
         return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
 
-    result = ask(
-        store, book, "请柬", "是谁印的请柬？", len(text), SimpleNamespace(ready=True, choose=choose)
-    )
+    result = ask(store, book, "请柬", "是谁印的请柬？", len(text), WorkflowStub(reflect=reflect))
     assert result["fallback"] == ("timeout" if failure else None)
     assert result["engine"] == ("rules" if failure else "model")
     assert result["status"] == "INSUFFICIENT" and not result["items"]
@@ -120,14 +119,14 @@ def test_model_cannot_use_a_followup_as_evidence_without_the_link(store):
         ]
     )
 
-    async def plan(data):
+    async def act(data):
         return next(actions)
 
-    async def choose(data):
+    async def reflect(data):
         assert data["evidence"]["E2"] == "小满走进院子。"
         return {"status": "EVIDENCE", "items": [{"id": "E2", "kind": "QUOTE"}]}
 
-    model = SimpleNamespace(ready=True, plan=plan, choose=choose)
+    model = WorkflowStub(act=act, reflect=reflect, steps=3)
     result = ask(store, book, "程溪", "收信人之前在哪里出现过？", len(text), model)
     assert result["engine"] == "model" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and not result["items"]

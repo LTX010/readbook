@@ -2,9 +2,10 @@
 
 import pytest
 
-from backend.agent import ReadingTools, Span
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.evidence.coverage import review_candidates, verify_group
 from backend.reading_agent.runtime.state import Session
+from backend.reading_agent.tools.search import ReadingTools
 from backend.text import Snapshot, TextIndex
 
 
@@ -14,7 +15,6 @@ def observed(q, lines, term=None):
     start = text.index(term) if term else 0
     tools = ReadingTools(prefix, Span(start, start + len(term)) if term else None, None)
     session = Session(tools, q)
-    session.v2 = True
     spans = []
     pos = 0
     for line in lines:

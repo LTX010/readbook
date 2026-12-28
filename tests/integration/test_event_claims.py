@@ -5,10 +5,10 @@ from contextlib import closing
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
 from backend.migrations.events import EVENT_VERSION
-from backend.reading_agent.contracts import ToolAction
+from backend.reading_agent.contracts import Span, ToolAction
 from backend.reading_agent.memory import claim_context
 from backend.reading_agent.memory.events import (
     InvalidEvent,
@@ -74,7 +74,7 @@ class Selector:
 def ask(store, key, q=WHO, *, tool=None, selection=None):
     revision = store.meta(key)["revision"]
     model = Selector(tool) if tool else None
-    result = asyncio.run(ReadingAgent(store, model, version="v2").run(key, revision, selection, q))
+    result = asyncio.run(ReadingAgent(store, model).run(key, revision, selection, q))
     assert result["fallback"] is None
     assert result["engine"] == ("model" if model else "rules")
     prefix = store.visible(key, revision).text
@@ -216,7 +216,6 @@ def test_reject_tampered_row_cropped_to_an_affirmative_substring(store, source):
     with pytest.raises(InvalidEvent):
         actor_events(store.events, prefix, "青禾")
     session = Session(ReadingAgent(store).tools(key, 1, Span(0, 2)), WHO)
-    session.v2 = True
     step = session.execute(ToolAction(tool="memory"))
     assert step["outcome"] == "error" and not step["ids"]
     assert not ask(store, key)

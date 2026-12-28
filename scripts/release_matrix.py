@@ -1,16 +1,16 @@
-"""Audit #49's 16 foreground runs. A complete matrix alone never authorizes a switch.
+"""Audit the eight V2 foreground runs. A complete matrix alone never authorizes a release.
 
-Before running the #49 section 6.2 loop in a new directory, export MODEL_NAME and
+Before running the docs/EVALUATION.md matrix in a new directory, export MODEL_NAME and
 the operator-confirmed READBOOK_WEIGHTS_REVISION, READBOOK_QUANTIZATION,
 READBOOK_SGLANG_VERSION and READBOOK_HARDWARE. Keep the settings fixed.
 The diagnostics store comparison hashes only. Unknown deployment metadata,
-a dirty candidate and unresolved regressions block the release.
+a dirty candidate and incomplete results block the release.
 
 Use python scripts/release_matrix.py --reports-dir "$run_dir" or call
 validate_matrix(Path(run_dir)) on the same checkout. The directory must contain
 exit-codes.tsv plus NAME.json and NAME.diagnostics.json for each group in GROUPS.
 The CLI prints redacted JSON and exits 1 for blockers. In comparisons, changed
-pairs are ordered legacy/v2 or selected/direct. Background and offline readiness
+pairs are ordered selected/direct. Background and offline readiness
 are verified by the separate release scenario.
 """
 
@@ -29,17 +29,16 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backend.agent import ReadingAgent
 from scripts import eval_semantic as benchmark
 from scripts import evidence_diagnostics as diagnostics
 
-VERSIONS = ("legacy", "v2")
 SUITES = ("v1", "v2")
 ENGINES = ("rules", "sglang")
 ENTRIES = ("selected", "direct")
-GROUPS = {"-".join(parts): parts for parts in product(VERSIONS, SUITES, ENGINES, ENTRIES)}
-
-# Historical rule totals from #44, only for measuring drift. Never substitute for a run.
-HISTORY = {"v1": {"selected": 45, "direct": 38}, "v2": {"selected": 106, "direct": 90}}
+GROUPS = {
+    "-".join((ReadingAgent.version, *parts)): parts for parts in product(SUITES, ENGINES, ENTRIES)
+}
 
 
 class InvalidReport(Exception):
@@ -102,8 +101,10 @@ def exit_codes(directory, blockers):
 
 
 def check_header(report, detail, parts, expected):
-    version, suite, engine, entry = parts
-    require(detail["version"] == 2 and detail["agent_version"] == version, "wrong_version")
+    suite, engine, entry = parts
+    require(
+        detail["version"] == 2 and detail["agent_version"] == ReadingAgent.version, "wrong_version"
+    )
     require(detail["suite"] == report["suite"] == suite, "wrong_suite")
     require(detail["requested_engine"] == report["engine"] == engine, "wrong_engine")
     require(
@@ -147,7 +148,7 @@ def check_header(report, detail, parts, expected):
         require(same(detail["temperature"], 0), "wrong_sampling")
 
 
-def check_calls(row, version, engine):
+def check_calls(row, engine):
     attempts = row["attempts"]
     fallback = row["fallback"]
     actual = row["actual_engine"]
@@ -159,18 +160,7 @@ def check_calls(row, version, engine):
     if fallback:
         require(actual == "rules" and attempts[0]["failure"] == fallback, "invalid_fallback")
     calls = [c for a in attempts for c in a["calls"]]
-    markers = (
-        {"plan": "plan", "select": "choose"}
-        if version == "legacy"
-        else {
-            "understand": "understand",
-            "plan": "act",
-            "analyze": "analyze",
-            "reflect": "reflect",
-            "replan": "replan",
-            "reselect": "reselect",
-        }
-    )
+    markers = diagnostics.STAGE_CALLS
     operations = [c["operation"] for c in calls]
     require(operations == [markers[t] for t in row["tools"] if t in markers], "missing_call")
     for op in diagnostics.OPERATIONS:
@@ -181,11 +171,8 @@ def check_calls(row, version, engine):
             "rules_with_calls",
         )
     if actual == "model":
-        if version == "legacy":
-            require(operations[:1] == ["plan"], "missing_planning")
         require(row["model_ready"] is True and calls, "missing_model_evidence")
-        if version == "v2":
-            require(operations[:2] == ["understand", "act"], "missing_planning")
+        require(operations[:2] == ["understand", "act"], "missing_planning")
     for call in calls:
         require(
             all(
@@ -234,7 +221,7 @@ def validate_time(value):
     require(type(value) in (float, int) and math.isfinite(value) and value >= 0, "invalid_latency")
 
 
-def check_trace(row, case, actual, issues, version, engine, kind):
+def check_trace(row, case, actual, issues, engine, kind):
     require(row["run_kind"] == kind and row["category"] == case.category, "wrong_population")
     require(
         re.fullmatch("B[1-9][0-9]*", row["book"])
@@ -258,7 +245,7 @@ def check_trace(row, case, actual, issues, version, engine, kind):
     require(isinstance(row["initial_intent"], str), "missing_intent")
     validate_time(row["ms"])
     validate_time(row["route_ms"])
-    check_calls(row, version, engine)
+    check_calls(row, engine)
     for number, attempt in enumerate(row["attempts"], 1):
         require(
             attempt["attempt"] == number and (attempt["engine"] == "model" or not attempt["calls"]),
@@ -333,7 +320,7 @@ def by_id(rows, get_id, expected):
 
 def check_scores(report, detail, parts, frozen):
     """Regrade the original response with the checked-out annotations, never the submitted labels."""
-    version, suite, engine, _ = parts
+    suite, engine, _ = parts
     books, cases, shared = frozen
     expected = {c.id for c in cases}
     paired = {
@@ -383,11 +370,11 @@ def check_scores(report, detail, parts, frozen):
         require(issues == item["issues"] and same(exact, item["exact"]), "wrong_grade")
         validate_time(item["ms"])
         require(item["ms"] == trace["ms"], "wrong_latency")
-        check_trace(trace, case, actual, issues, version, engine, "primary")
+        check_trace(trace, case, actual, issues, engine, "primary")
         if case.id in paired:
             twin = twins[case.id]
             require(twin["book"] != trace["book"], "reused_book")
-            check_trace(twin, case, actual, issues, version, engine, "replay")
+            check_trace(twin, case, actual, issues, engine, "replay")
             require(twin["first_seen_steps"] == trace["first_seen_steps"], "prefix_mismatch")
     require(len(set(book_keys.values())) == len(books), "cross_book")
     summary = benchmark.summarize(report["results"])
@@ -437,10 +424,7 @@ def metrics(report, detail, status):
     verified = [
         r
         for r in rows
-        if r["model_completed"]
-        and r["final_spans"]
-        and (r["plan_calls"] or r["act_calls"])
-        and not r["issues"]
+        if r["model_completed"] and r["final_spans"] and r["act_calls"] and not r["issues"]
     ]
     return {
         "exit_code": status,
@@ -516,8 +500,8 @@ def first_difference(left, right):
     return next((stage for stage in a if a[stage] != b[stage]), None)
 
 
-def compare(left, right, *, versions):
-    yes, no = ("gains", "regressions") if versions else ("direct_only", "selected_only")
+def compare(left, right):
+    yes, no = "direct_only", "selected_only"
     diff = {key: [] for key in ("both_passed", "both_failed", yes, no)}
     diff["first_difference"] = {}
     diff["changed"] = {}
@@ -558,31 +542,15 @@ def aligned(left, right):
 
 
 def comparisons(valid, blockers):
-    result = {"versions": {}, "entries": {}}
-    for suite, engine, entry in product(SUITES, ENGINES, ENTRIES):
-        key = f"{suite}-{engine}-{entry}"
-        names = [f"{v}-{key}" for v in VERSIONS]
-        if not all(n in valid for n in names):
-            continue
-        if not aligned(*[valid[n] for n in names]):
-            blockers.append(f"{key}:unaligned_versions")
-            continue
-        pair = compare(*(valid[n] for n in names), versions=True)
-        if pair["regressions"]:
-            blockers.append(f"{key}:regressions_need_review")
-        if engine == "rules":
-            historical = HISTORY[suite][entry]
-            pair["historical_passed"] = historical
-            pair["legacy_delta"] = len(pair["both_passed"]) + len(pair["regressions"]) - historical
-        result["versions"][key] = pair
-    for version, suite, engine in product(VERSIONS, SUITES, ENGINES):
-        key = f"{version}-{suite}-{engine}"
+    result = {"entries": {}}
+    for suite, engine in product(SUITES, ENGINES):
+        key = f"{ReadingAgent.version}-{suite}-{engine}"
         names = [f"{key}-{e}" for e in ENTRIES]
         if all(n in valid for n in names):
             if not aligned(*[valid[n] for n in names]):
                 blockers.append(f"{key}:unaligned_entries")
                 continue
-            result["entries"][key] = compare(*(valid[n] for n in names), versions=False)
+            result["entries"][key] = compare(*(valid[n] for n in names))
     return result
 
 
@@ -599,7 +567,8 @@ def validate_matrix(reports_dir: Path) -> dict:
         if any(
             p.name not in allowed
             for p in directory.glob("*.json")
-            if p.name.startswith(("legacy-", "v2-")) or p.name.endswith(".diagnostics.json")
+            if p.name.endswith(".diagnostics.json")
+            or re.search(r"-(rules|sglang)-(selected|direct)\.json$", p.name)
         ):
             blockers.append("unexpected_matrix_report")
     try:
@@ -622,7 +591,7 @@ def validate_matrix(reports_dir: Path) -> dict:
     ids = {}
     configuration = {}
     for name, parts in GROUPS.items():
-        version, suite, engine, _ = parts
+        suite, engine, _ = parts
         status = codes.get(name)
         if name not in codes:
             blockers.append(f"{name}:missing_exit")
@@ -698,7 +667,7 @@ def validate_matrix(reports_dir: Path) -> dict:
             if suite == "v2":
                 if group["refusals"]["unexpected_answer"]:
                     blockers.append(f"{name}:unexpected_answer")
-                if version == "v2" and engine == "sglang":
+                if engine == "sglang":
                     if group["overall"]["passed"] < 135:
                         blockers.append(f"{name}:below_135_of_150")
                     if group["categories"]["multihop"]["passed"] < 26:

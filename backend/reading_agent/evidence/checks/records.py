@@ -4,8 +4,7 @@ import re
 
 from .comparison import TIME
 from .discourse import reliable
-from .joins import NUM
-from .joint import nearby
+from .joins import NUM, nearby
 from .references import unique
 
 SOURCES = re.compile(

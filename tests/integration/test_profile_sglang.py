@@ -13,8 +13,8 @@ from backend.reading_agent.llm.sglang import Model
 from backend.reading_agent.tasks.profile import ProfileSelection
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("AGENT_VERSION") != "v2" or os.getenv("ENABLE_INFERENCE") != "1",
-    reason="Unverified without explicit V2 and local inference",
+    os.getenv("ENABLE_INFERENCE") != "1",
+    reason="Explicit local SGLang acceptance only",
 )
 
 

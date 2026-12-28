@@ -5,7 +5,8 @@ from contextlib import closing
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.llm.schemas import action_schema
 from backend.storage import Store
 from scripts.eval_semantic import advance
@@ -32,7 +33,7 @@ def test_numbered_object_keeps_its_identity(tmp_path, sel, next_line, valid):
         key = store.add("货物.txt", text.encode())["id"]
         for cursor in (len(text), len(FIRST)):
             rev = advance(store, key, cursor)
-            answer = asyncio.run(ReadingAgent(store, version="v2").run(key, rev, sel, QUESTION))
+            answer = asyncio.run(ReadingAgent(store).run(key, rev, sel, QUESTION))
             assert [x["text"] for x in answer["items"]] == (
                 [FIRST, NEXT] if valid and cursor == len(text) else []
             )
@@ -80,9 +81,7 @@ def test_duplicate_stops_search_but_still_requires_explicit_selection(tmp_path):
         text = FIRST + "\n第二章 搬运\n" + NEXT
         key = store.add("货物.txt", text.encode())["id"]
         rev = advance(store, key, len(text))
-        answer = asyncio.run(
-            ReadingAgent(store, Planner(), version="v2").run(key, rev, None, QUESTION)
-        )
+        answer = asyncio.run(ReadingAgent(store, Planner()).run(key, rev, None, QUESTION))
         assert answer["fallback"] is None and len(answer["steps"]) == 2
         assert answer["tools"].count("plan") == 3 and answer["tools"].count("select") == 1
         assert [i["text"] for i in answer["items"]] == [FIRST, NEXT]
@@ -127,7 +126,7 @@ def replay(tmp_path, text, q, model=None, sel=None):
     with closing(store.db):
         key = store.add("测试.txt", text.encode())["id"]
         rev = advance(store, key, len(text))
-        return asyncio.run(ReadingAgent(store, model, version="v2").run(key, rev, sel, q))
+        return asyncio.run(ReadingAgent(store, model).run(key, rev, sel, q))
 
 
 TRANSFERS = "周岚把银钥匙交给林越。\n林越把铜钥匙交给方舟。\n林越把银钥匙交给许芒。"
@@ -206,9 +205,7 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
         for cursor in (len(text), len(early)):
             rev = advance(store, key, cursor)
             model = Choice("", "search")
-            result = asyncio.run(
-                ReadingAgent(store, model, version="v2").run(key, rev, sel, question)
-            )
+            result = asyncio.run(ReadingAgent(store, model).run(key, rev, sel, question))
             assert model.calls == 1 and not result["fallback"]
             assert model.selects == int(cursor == len(text))
             expected = [first, last] if not omit and cursor == len(text) else []

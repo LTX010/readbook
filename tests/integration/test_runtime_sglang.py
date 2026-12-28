@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from backend.agent import configured_version
+from backend.agent import ReadingAgent
 from scripts.release_scenarios import HOLDOUT, deployment_probe, scenario
 
 pytestmark = pytest.mark.skipif(
@@ -19,13 +19,10 @@ def test_two_entry_real_model(suite):
         pytest.skip("No independent review sample. Unverified.")
     if not deployment_probe():
         pytest.skip("Local SGLang unavailable. Unverified.")
-    version = configured_version()
-    report = scenario(version, suite, "sglang")
+    report = scenario(suite, "sglang")
     print(json.dumps(report, ensure_ascii=False))
-    assert report["agent_version"] == version and report["transport"]["Links"] > 0
+    assert report["agent_version"] == ReadingAgent.version and report["transport"]["Links"] > 0
     assert [row["cursor"] for row in report["pairs"]] == sorted(
         (row["cursor"] for row in report["pairs"]), reverse=True
     )
-    # The original protocol is a control. Its errors stay in the report.
-    if version == "v2":
-        assert report["passed"]
+    assert report["passed"]

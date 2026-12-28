@@ -2,12 +2,21 @@
 
 import re
 
+from ....text import HEADING
 from ...language import DENY, TRANSFER, label, normalize_item
 from ...memory.resolve import ALIAS, alias_evidence, owns_alias
 from .comparison import TIME
 
 NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 DATE = re.compile(rf"{NUM}月{NUM}[日号]|\d{{1,2}}[-/.]\d{{1,2}}")
+
+
+def nearby(text, first, second):
+    """Two ordered records separated by at most one short paragraph in this chapter."""
+    if not 0 <= second[0] - first[1] <= 240:
+        return False
+    lines = [line.strip() for line in text[first[1] : second[0]].splitlines() if line.strip()]
+    return len(lines) <= 1 and not any(HEADING.fullmatch(line.strip("【】")) for line in lines)
 
 
 def transfer_item(text, subject, recipient):

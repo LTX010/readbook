@@ -8,10 +8,9 @@ from pathlib import Path
 
 import httpx
 
-from ..contracts import Action
 from ..guardrails.scope import check_before_send
-from .prompts import ASK, PLAN
-from .schemas import Answer
+from .provider import WorkflowModel
+from .schemas import output_schema
 
 
 def load_external_model(path: Path):
@@ -28,7 +27,7 @@ def load_external_model(path: Path):
     return ExternalModel(**config)
 
 
-class ExternalModel:
+class ExternalModel(WorkflowModel):
     """No background extraction or discovery requests to an external provider."""
 
     def __init__(self, *, base_url: str, api_key: str, model: str):
@@ -66,23 +65,19 @@ class ExternalModel:
     async def close(self):
         await self.client.aclose()
 
-    async def plan(self, data):
-        return await self._request(Action, PLAN, data)
-
-    async def choose(self, data):
-        return await self._request(Answer, ASK, data)
-
-    async def _request(self, schema, prompt, data):
+    async def foreground(self, schema, prompt, data, tokens):
         # JSON mode has wider support than provider-specific constrained decoding.
         # The server still validates both the shape and the actual tool/evidence IDs.
         instructions = (
             prompt
             + "\n只返回符合以下 JSON Schema 的 JSON 对象。\n"
-            + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+            + json.dumps(output_schema(schema, data), ensure_ascii=False)
         )
         body = {
             "model": self.name,
             "stream": False,
+            "max_tokens": tokens,
+            "temperature": 0,
             "messages": [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)},

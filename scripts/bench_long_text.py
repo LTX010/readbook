@@ -20,8 +20,9 @@ from playwright.async_api import async_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.main import Change, create_app
-from backend.rules import literal_links
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.memory.extract import literal_links
 from backend.text import sentences
 
 BOOK_NAME = "long-text"

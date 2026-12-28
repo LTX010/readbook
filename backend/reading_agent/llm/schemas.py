@@ -14,11 +14,6 @@ class Choice(Strict):
     kind: Literal["GUESS", "SELF_REPORT", "REPORTED", "QUOTE"]
 
 
-class Answer(Strict):
-    status: Literal["EVIDENCE", "INSUFFICIENT"]
-    items: list[Choice] = Field(max_length=MAX_CITATIONS)
-
-
 class Link(Strict):
     id: str
     subject: str

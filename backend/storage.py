@@ -229,7 +229,7 @@ class Store:
         row = self.db.execute(
             """SELECT book_id,b.revision,j.start,j.end FROM jobs j
             JOIN books b ON j.book_id=b.id WHERE state='queued' AND pipeline=?
-            AND j.end<=b.cursor ORDER BY j.priority DESC,b.touched DESC,j.end DESC LIMIT 1""",
+            AND j.end<=b.cursor ORDER BY b.touched DESC,j.end DESC,j.book_id LIMIT 1""",
             (self.pipeline,),
         ).fetchone()
         if not row:
@@ -362,7 +362,3 @@ class Store:
             (*args, term, term, term),
         ):
             yield Event(*row)
-
-    def relations(self, scope, term, positions, *, predicate=None, incoming=None):
-        """Legacy read interface. Locations no longer change queue ordering."""
-        return self.facts.lookup(scope, term, predicate=predicate, incoming=incoming)

@@ -3,9 +3,8 @@
 import re
 
 from ...language import DENY, label
-from .joint import nearby, reading_pattern
+from .joins import NUM, nearby
 
-NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
 AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块钱?|万|亿|两(?:银子)?|钱|[金银]币?|币)")
 PRICE_LINE = re.compile(rf"[“「]{AMOUNT.pattern}[。！!…]*[”」]")
 BID = re.compile("开价|报价|出价|喊价|叫价|竞价")
@@ -24,6 +23,12 @@ MINIMUM = re.compile(
     r"(?:至少|最低|起码)(?:还|也)?(?:需要|必须|要|得|应)?(?:达到|拿到|考到|考|为|是)?"
     r"(?:几|多少)(分钟|小时|公里|公斤|\w)"
 )
+
+
+def reading_pattern(unit):
+    # Time spent waiting in minutes is not a score in points.
+    suffix = r"分(?!钟)" if unit == "分" else re.escape(unit)
+    return rf"{NUM}{suffix}"
 
 
 def requirement_pattern(unit):
@@ -207,7 +212,7 @@ def bid_answer(term, question, quotes, text):
     return list(path)
 
 
-def adjacent_answer(term, question, quotes, text):
+def measurement_answer(term, question, quotes, text):
     """A reply may omit the referent. Never add a span omitted by the model."""
     measurement = MEASUREMENT.search(question) and not MINIMUM.search(question)
     unit = re.search(r"(?:几|多少)(分钟|\w)", question) if measurement else None

@@ -6,10 +6,11 @@ import json
 import httpx
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.external import ExternalModel
-from backend.inference import Model
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.llm.external import ExternalModel
+from backend.reading_agent.llm.sglang import Model
 from backend.storage import Store
 from backend.text import Problem
 
@@ -32,19 +33,10 @@ class WaitingSlot(asyncio.Semaphore):
         return await super().acquire()
 
 
+@pytest.mark.parametrize("provider", ["sglang", "external"])
 @pytest.mark.parametrize(
-    "provider,stage,block_at",
-    [
-        ("sglang", "plan", 1),
-        ("sglang", "choose", 3),
-        ("external", "plan", 1),
-        ("external", "choose", 3),
-        ("v2", "understand", 1),
-        ("v2", "act", 2),
-        ("v2", "analyze", 3),
-        ("v2", "reflect", 4),
-        ("v2", "replan", 5),
-    ],
+    "stage,block_at",
+    [("understand", 1), ("act", 2), ("analyze", 3), ("reflect", 4), ("replan", 5)],
 )
 @pytest.mark.parametrize("change", ["rollback", "delete"])
 def test_progress_change_in_queue(tmp_path, monkeypatch, provider, stage, block_at, change):
@@ -56,16 +48,12 @@ def test_progress_change_in_queue(tmp_path, monkeypatch, provider, stage, block_
 
     def respond(request):
         sent.append(request)
-        if provider == "v2":
-            name = json.loads(request.content)["response_format"]["json_schema"]["name"]
-            action = {
-                "TaskPlan": {"intent": "search", "goals": ["职业"]},
-                "ToolAction": {"tool": "search"},
-                "Analysis": {"support": [[]]},
-                "Reflection": {"status": "REPLAN", "missing_goal": 1, "source": "E1"},
-            }[name]
-        else:
-            action = {"tool": "search" if len(sent) == 1 else "finish"}
+        action = [
+            {"intent": "search", "goals": ["职业"]},
+            {"tool": "search"},
+            {"support": [[]]},
+            {"status": "REPLAN", "missing_goal": 1, "source": "E1"},
+        ][len(sent) - 1]
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(action)}}]})
 
     async def run():
@@ -80,7 +68,7 @@ def test_progress_change_in_queue(tmp_path, monkeypatch, provider, stage, block_
             transport=httpx.MockTransport(respond), base_url="http://localhost/v1/"
         )
         model.slots = WaitingSlot(block_at)
-        agent = ReadingAgent(store, model, version="v2" if provider == "v2" else "legacy")
+        agent = ReadingAgent(store, model)
         task = asyncio.create_task(agent.run(key, 1, Span(0, 2), "罗安的职业是什么？"))
         try:
             await asyncio.wait_for(model.slots.waiting.wait(), timeout=2)

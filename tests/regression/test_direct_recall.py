@@ -4,8 +4,9 @@ import asyncio
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.guardrails.budget import MAX_CHARS, MAX_QUOTES, MAX_STEPS
 from backend.reading_agent.runtime.state import Session
 from backend.storage import Store
@@ -158,7 +159,7 @@ def test_distant_facts_and_counterexamples(store, record, names, positive, monke
     lines = facts if positive else facts[:-1] + [wrong]
     body = "第一章 初见\n" + ("\n" + gap + "\n第120章 再会\n").join(lines) + "\n"
     key, rev = open_book(store, body + "尾声\n" + facts[-1], len(body))
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     result = run(agent, key, rev, question)
     assert [x["text"] for x in result["items"]] == (facts if positive else [])
     assert sum(b - a for a, b in set(captured)) <= MAX_CHARS
@@ -181,7 +182,7 @@ GAP = (
 def test_two_followups_are_attested_and_rewind_drops_the_last_link(store):
     visible = GAP.join(GIVEN)
     key, rev = open_book(store, visible)
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     result = run(agent, key, rev, Q)
     assert [x["text"] for x in result["items"]] == GIVEN
     first, second, third = result["steps"]
@@ -203,13 +204,13 @@ def test_two_followups_are_attested_and_rewind_drops_the_last_link(store):
 )
 def test_ambiguous_or_unreliable_role_cannot_start_a_chain(store, fact):
     key, rev = open_book(store, GAP.join([fact, *GIVEN[1:]]))
-    assert not run(ReadingAgent(store, version="v2"), key, rev, Q)["items"]
+    assert not run(ReadingAgent(store), key, rev, Q)["items"]
 
 
 def checked_answers(store, text, question):
     key, rev = open_book(store, text)
     for adapter in (None, ControlledReader()):
-        result = run(ReadingAgent(store, adapter, version="v2"), key, rev, question)
+        result = run(ReadingAgent(store, adapter), key, rev, question)
         assert not result["fallback"]
         yield [item["text"] for item in result["items"]]
 
@@ -318,9 +319,7 @@ def test_rare_action_survives_many_handoffs_of_the_same_item(store):
     question = "钥匙被刘星借给了谁？"
     text = noise + "第八章 雨声\n" + correct + "\n第二百章 风声\n" + noise
     key, rev = open_book(store, text)
-    assert [
-        x["text"] for x in run(ReadingAgent(store, version="v2"), key, rev, question)["items"]
-    ] == [correct]
+    assert [x["text"] for x in run(ReadingAgent(store), key, rev, question)["items"]] == [correct]
 
 
 @pytest.mark.parametrize(
@@ -353,7 +352,7 @@ def test_rare_action_survives_many_handoffs_of_the_same_item(store):
 )
 def test_weak_or_conflicting_candidates_still_abstain(store, question, lines):
     key, rev = open_book(store, "\n".join(lines))
-    assert run(ReadingAgent(store, version="v2"), key, rev, question)["status"] == "INSUFFICIENT"
+    assert run(ReadingAgent(store), key, rev, question)["status"] == "INSUFFICIENT"
 
 
 @pytest.mark.parametrize(
@@ -376,7 +375,7 @@ def test_weak_or_conflicting_candidates_still_abstain(store, question, lines):
 )
 def test_rephrase_does_not_change_roles(store, question, lines):
     key, rev = open_book(store, "\n第九章 离别\n".join(lines))
-    result = run(ReadingAgent(store, version="v2"), key, rev, question)
+    result = run(ReadingAgent(store), key, rev, question)
     assert [x["text"] for x in result["items"]] == lines
 
 
@@ -384,7 +383,7 @@ def test_partial_heading_and_clipped_line_never_become_fragments(store):
     q = "从报到到离场相隔几分钟？"
     body = "第一章 旅游团10:13报到。\n旅游团10:35离场。\n旅游团10:13报到"
     key, rev = open_book(store, body + "。", len(body))
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     assert not run(agent, key, rev, q)["items"]
 
 
@@ -400,7 +399,7 @@ def test_partial_heading_and_clipped_line_never_become_fragments(store):
 def test_inbound_and_outbound_roles_must_not_be_swapped(store, question, answer, distractor):
     intro = "纪亮是池元的师父。"
     key, rev = open_book(store, intro + GAP + (answer or distractor))
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     result = run(agent, key, rev, question)
     assert [i["text"] for i in result["items"]] == [intro] + ([answer] if answer else [])
     if answer:
@@ -437,7 +436,7 @@ def test_inbound_and_outbound_roles_must_not_be_swapped(store, question, answer,
     ],
 )
 def test_indirect_subject_needs_its_original_source(store, question, lines):
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     for omit in [None, *range(len(lines))]:
         body = GAP.join(line if i != omit else "晚风吹过。" for i, line in enumerate(lines))
         key, rev = open_book(store, body + "\n" + lines[-1], len(body))
@@ -454,9 +453,7 @@ def test_relative_clock_needs_the_actual_event_and_consecutive_records(store):
         ("\n", second.replace("到达", "离开"), []),
     ]:
         key, rev = open_book(store, first + gap + event)
-        assert [
-            v["text"] for v in run(ReadingAgent(store, version="v2"), key, rev, q)["items"]
-        ] == want
+        assert [v["text"] for v in run(ReadingAgent(store), key, rev, q)["items"]] == want
 
 
 @pytest.mark.parametrize(
@@ -474,7 +471,7 @@ def test_relative_clock_needs_the_actual_event_and_consecutive_records(store):
 )
 def test_ambiguous_or_incomplete_bridge_is_not_a_proof(store, question, story):
     key, rev = open_book(store, story)
-    assert not run(ReadingAgent(store, version="v2"), key, rev, question)["items"]
+    assert not run(ReadingAgent(store), key, rev, question)["items"]
 
 
 PARAPHRASES = [
@@ -557,7 +554,7 @@ def test_paraphrases_preserve_both_endpoints(store, record, valid):
     _, intro, fact, distractor, questions = record
     body = GAP.join([intro, fact if valid else distractor])
     key, rev = open_book(store, body + "\n" + fact, len(body))
-    agent = ReadingAgent(store, version="v2")
+    agent = ReadingAgent(store)
     for q in questions:
         quoted = [v["text"] for v in run(agent, key, rev, q)["items"]]
         assert quoted == ([intro, fact] if valid else []), q
@@ -626,7 +623,7 @@ def test_two_sourced_model_hops_and_independent_fallback(store, choice):
         [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟" if choice != "bad_source" else "越权")],
         choice=choice,
     )
-    result = run(ReadingAgent(store, model, version="v2"), key, rev, Q)
+    result = run(ReadingAgent(store, model), key, rev, Q)
     assert model.payloads[0]["anchor"] == "江平"
     assert all(data["question"] == Q for data in model.payloads)
     assert model.stages[:4] == ["understand", "act", "act", "act"]
@@ -643,7 +640,7 @@ def test_direct_model_actions_use_only_the_read_prefix(store):
     for suffix in [GIVEN[-1], "航线发生了变化。"]:
         key, rev = open_book(store, prefix + suffix, len(prefix))
         model = ControlledReader([(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")])
-        result = run(ReadingAgent(store, model, version="v2"), key, rev, Q)
+        result = run(ReadingAgent(store, model), key, rev, Q)
         assert result["status"] == "INSUFFICIENT" and not result["fallback"]
         assert "顾琪" not in str(model.payloads)
         traces.append((result["steps"], model.payloads))
@@ -672,7 +669,7 @@ def test_question_owner_and_actual_actor_are_distinct(
                 store.finish(job, [])
         question = f"陈星的老师把笔{verb}给谁？"
         model = ControlledReader() if engine == "model" else None
-        result = run(ReadingAgent(store, model, version="v2"), key, rev, question, selection)
+        result = run(ReadingAgent(store, model), key, rev, question, selection)
         assert result["engine"] == engine and result["fallback"] is None
         assert [(i["start"], i["end"]) for i in result["items"]] == (
             [(0, 9), (10, 19)] if accepted else []
@@ -706,7 +703,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
             rev = store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))["revision"]
         model = ControlledReader(tool="previous") if engine == "model" else None
         q = "上次在哪提到？" if selection else "银钥匙上次在哪提到？"
-        result = run(ReadingAgent(store, model, version="v2"), key, rev, q, selection)
+        result = run(ReadingAgent(store, model), key, rev, q, selection)
         assert result["engine"] == engine and result["fallback"] is None
         assert [s["tool"] for s in result["steps"]] == ["previous"]
         assert [i["text"] for i in result["items"]] == (
@@ -720,7 +717,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
 def test_search_does_not_authorize_an_arbitrary_previous_occurrence(store):
     key, rev = open_book(store, "山泉流过山谷。\n山泉流过村庄。")
     model = ControlledReader()
-    result = run(ReadingAgent(store, model, version="v2"), key, rev, "山泉上次在哪提到？")
+    result = run(ReadingAgent(store, model), key, rev, "山泉上次在哪提到？")
     assert not result["items"] and not result["fallback"]
     assert "reflect" not in model.stages
 
@@ -728,7 +725,7 @@ def test_search_does_not_authorize_an_arbitrary_previous_occurrence(store):
 @pytest.mark.parametrize("prompt", ["上次在哪提到？", "上回在哪提及？", "第一次提到谁？"])
 def test_position_words_never_become_their_own_anchor(store, prompt):
     key, rev = open_book(store, "上次见他时，我想起上回的事。\n上次出发时，上回的客人都在。")
-    result = run(ReadingAgent(store, version="v2"), key, rev, prompt)
+    result = run(ReadingAgent(store), key, rev, prompt)
     assert result["status"] == "INSUFFICIENT" and not result["steps"]
 
 
@@ -744,7 +741,7 @@ def test_query_projects_only_the_unresolved_hop(store, monkeypatch):
 
     monkeypatch.setattr(recall, "_matches", observe)
     key, rev = open_book(store, GAP.join(GIVEN))
-    result = run(ReadingAgent(store, version="v2"), key, rev, Q)
+    result = run(ReadingAgent(store), key, rev, Q)
     assert [i["text"] for i in result["items"]] == GIVEN
     assert searches == [("江平", "领航员"), ("舒彤", "助手"), ("杜娟", "救生衣", "借给")]
 
@@ -763,7 +760,7 @@ def test_recipient_help_and_role_require_three_links(store, selected, model):
         if store.meta(key)["cursor"] != at:
             rev = store.progress(key, Change(revision=rev, cursor=at, confirm=True))["revision"]
         adapter = ControlledReader([(first, "许卓"), (help_line, "林晴")]) if model else None
-        result = run(ReadingAgent(store, adapter, version="v2"), key, rev, q, selection)
+        result = run(ReadingAgent(store, adapter), key, rev, q, selection)
         assert result["fallback"] is None
         assert [i["text"] for i in result["items"]] == expected
         if adapter:

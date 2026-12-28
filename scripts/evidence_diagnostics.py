@@ -30,8 +30,16 @@ from backend.reading_agent.guardrails.budget import (
 from backend.reading_agent.observations import observer
 
 OUTCOMES = ("passed", "candidate_missing", "final_evidence_mismatch", "other_failure")
-OPERATIONS = ("plan", "choose", "understand", "act", "analyze", "reflect", "replan", "reselect")
-SELECTIONS = {"choose", "reflect", "reselect"}
+STAGE_CALLS = {
+    "understand": "understand",
+    "plan": "act",
+    "analyze": "analyze",
+    "reflect": "reflect",
+    "replan": "replan",
+    "reselect": "reselect",
+}
+OPERATIONS = tuple(STAGE_CALLS.values())
+SELECTIONS = {"reflect", "reselect"}
 
 
 class DiagnosticError(RuntimeError):
@@ -79,8 +87,7 @@ class RequestTrace:
         self.last = now
         return ms
 
-    def route(self, initial, intent, ready, autonomous):
-        self.autonomous = autonomous
+    def route(self, initial, intent, ready):
         self.initial = initial
         self.intent = intent
         self.ready = ready
@@ -161,7 +168,7 @@ class RequestTrace:
 
     def selection(self, ids, groups):
         # Model IDs are arbitrary strings until validated. Never log unknown values.
-        groups = {key: getattr(group, "required_ids", group) for key, group in groups}
+        groups = dict(groups)
         if any(not set(members) <= self.pool.keys() for members in groups.values()):
             raise DiagnosticError("Unregistered group members")
         safe = [eid if eid in self.pool or eid in groups else None for eid in ids]
@@ -219,9 +226,6 @@ class RequestTrace:
                 review[key] = event[key]
         self.attempts[-1]["reviews"].append(review)
 
-    def review(self, code, missing_ids=()):
-        self.record_review({"code": code, "missing_ids": missing_ids})
-
     def stage(self, name, spans):
         self.stages.append({"stage": name, "spans": spans, "ms": self.elapsed()})
 
@@ -243,17 +247,7 @@ class RequestTrace:
             raise DiagnosticError("Inconsistent routing or attempt")
         calls = [c for attempt in self.attempts for c in attempt["calls"]]
         # A V2 "select" is local expansion, not a second provider request.
-        markers = {
-            "plan": "act",
-            "understand": "understand",
-            "analyze": "analyze",
-            "reflect": "reflect",
-            "replan": "replan",
-            "reselect": "reselect",
-        }
-        if not self.autonomous:
-            markers = {"plan": "plan", "select": "choose"}
-        expected = [markers[t] for t in result["tools"] if t in markers]
+        expected = [STAGE_CALLS[t] for t in result["tools"] if t in STAGE_CALLS]
         if [c["operation"] for c in calls] != expected:
             raise DiagnosticError("Missing adapter observation")
         if result["steps"] != [

@@ -1,4 +1,4 @@
-"""D5 scores immutable primary rows separately from rewrites, timing runs and legacy."""
+"""Score primary rows separately from rewrites and timing runs."""
 
 import asyncio
 import json
@@ -18,7 +18,6 @@ def rules(tmp_path_factory):
     output = tmp_path_factory.mktemp("reports") / "memory.json"
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("ENABLE_EVENT_MEMORY", "0")
-        patch.setenv("AGENT_VERSION", "v2")
         patch.setattr(memory, "MeasuredModel", lambda: pytest.fail("rules must not probe"))
         code = memory.main(["--engine", "rules", "--output", str(output)])
         assert os.environ["ENABLE_EVENT_MEMORY"] == "0"
@@ -92,21 +91,18 @@ def test_memory_comparison_rejects_changed_inputs_and_mixed_paths(rules):
         other["results"][0]["cursor"] += 1
         with pytest.raises(DiagnosticError, match="checkpoints"):
             memory.compare(off, other)
-        other["agent_version"] = "legacy"
+        other["agent_version"] = "wrong-runtime"
         with pytest.raises(DiagnosticError, match="version"):
             memory.compare(off, other)
 
 
-def test_legacy_comparison_is_separate(monkeypatch):
+def test_main_restores_the_environment_without_timing_runs(monkeypatch):
     monkeypatch.delenv("ENABLE_EVENT_MEMORY", raising=False)
-    report = memory.evaluate("rules", "legacy", 0)
+    report = memory.evaluate("rules", 0)
     assert "ENABLE_EVENT_MEMORY" not in os.environ
-    assert not report["comparisons"] and set(report["groups"]) == {
-        "direct-legacy",
-        "selected-legacy",
-    }
+    assert set(report["comparisons"]) == {"memory", "rewrites"}
     for group in report["groups"].values():
-        assert group["agent_version"] == "legacy" and group["warm"] is None
+        assert group["agent_version"] == "v2" and group["warm"] is None
         assert group["summary"]["total"] == 19
 
 
@@ -162,7 +158,6 @@ def test_actual_offers_and_inputs_do_not_see_replaced_suffix(
                 memory.measure(
                     store,
                     engine="mock",
-                    version="v2",
                     direct=direct,
                     model=model,
                     repeats=0,

@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from ...contracts import ReviewResult
 from ...language import DENY, VERBS, label
 from .discourse import NAME_FIELD
 from .joins import ALIAS, TRANSFER, normalize_item, owns_alias
@@ -194,7 +195,9 @@ def chain(request, term, quotes):
 
 def walk(request, term, quotes):
     result = chain(request, term, quotes)
-    if not result or result[2]:
+    if result is None:
+        return ReviewResult("conflict")
+    if result[2]:
         return []
     path, term, _ = result
     if request.verb == "identity":

@@ -77,41 +77,6 @@ def request(question):
     return None
 
 
-def transfer_origin(session, task):
-    """Disambiguate against the whole observed pool, even for model subsets."""
-    roots = {
-        eid
-        for step in session.observations
-        if not step["source"] and step["tool"] in {"relations", "search"}
-        for eid in step["ids"]
-    }
-    matches = []
-    for eid in roots:
-        quote = session.quote(eid)
-        if label(quote) != "QUOTE" or DENY.search(quote) or UNCERTAIN.search(quote):
-            continue
-        for match in TRANSFER.finditer(quote):
-            actor, item, recipient = match.groups()
-            item = normalize_item(item)
-            if not item:
-                continue
-            if task.joined:
-                if task.joined != actor + item:
-                    continue
-            elif actor != task.giver or (task.item and task.item != item):
-                continue
-            verb = quote[match.end("item") : match.start("recipient")].removesuffix("了")
-            if task.verb and verb != task.verb:
-                continue
-            person = TITLE.sub("", recipient)
-            if person == actor or person in {"对方", "某人", "他人", "别人", "自己"}:
-                continue
-            if session.tools.term not in (actor, item, person, recipient):
-                continue
-            matches.append((eid, person, item, session.spans[eid][0] + match.end()))
-    return matches[0] if len(matches) == 1 else None
-
-
 def _action_match(task, person, item, quote):
     if label(quote) != "QUOTE" or UNCERTAIN.search(quote):
         return None
@@ -164,41 +129,6 @@ def _conflict(session, person, item, transfer_end, action_start):
     return False
 
 
-def evidence(session, task, spans):
-    """A source authorizes a lookup, never an automatic extra citation."""
-    origin = transfer_origin(session, task)
-    if not origin:
-        return []
-    source, person, item, transfer_end = origin
-    first = session.spans[source]
-    if first not in spans:
-        return []
-    targets = {
-        eid
-        for step in session.observations
-        if step["tool"] == "search"
-        and (
-            (step["source"] == source and step["term"] == person)
-            or (len(session.observations) == 1 and not step["source"] and source in step["ids"])
-        )
-        for eid in step["ids"]
-    }
-    # A conflicting destination remains relevant even if the model omitted it.
-    ends = []
-    for eid, (start, _) in session.spans.items():
-        if start >= first[1] and (match := _action_match(task, person, item, session.quote(eid))):
-            ends.append((eid, start + match.start()))
-    if len(ends) != 1:
-        return []
-    eid, action_start = ends[0]
-    if eid not in targets or session.spans[eid] not in spans:
-        return []
-    if _conflict(session, person, item, transfer_end, action_start):
-        return []
-    return [first, session.spans[eid]]
-
-
-# V2 checks the complete observation set before inviting a selection.
 PASSIVE = re.compile(
     rf"(?P<item>{ITEM})(?:被|由)(?P<actor>{NAME})(?:{GIVE})了?"
     rf"(?P<recipient>{NAME})(?=[，。；！]|$)"
@@ -318,6 +248,13 @@ def assess(session, task):
         if match := _action_match(task, person, item, normalized):
             if start < boundary or not _chronological(session.quote(source), quote):
                 return ReviewResult("conflict")
+            # A destination found by a follow-up must depend on the transfer,
+            # not an unrelated sentence that happens to mention the recipient.
+            if not any(
+                not origin.dependencies or source in origin.dependencies
+                for origin in session.visible_origins(eid, session.scope.cursor)
+            ):
+                return ReviewResult("unverified")
             destinations.append((eid, start + match.start()))
         elif (
             person in quote

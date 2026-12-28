@@ -6,10 +6,12 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change, create_app
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.memory.events import recall, request
-from backend.rules import literal_links
+from backend.reading_agent.memory.extract import literal_links
 from backend.storage import Store
 from backend.text import sentences
 
@@ -67,9 +69,7 @@ def ask(db, key, question, *, anchor=None, model=None):
     if anchor:
         start = db.visible(key, revision).text.rindex(anchor)
         selected = Span(start, start + len(anchor))
-    result = asyncio.run(
-        ReadingAgent(db, model, version="v2").run(key, revision, selected, question)
-    )
+    result = asyncio.run(ReadingAgent(db, model).run(key, revision, selected, question))
     prefix = db.visible(key, revision).text
     for item in result["items"]:
         assert 0 <= item["start"] < item["end"] <= len(prefix)
@@ -80,7 +80,6 @@ def ask(db, key, question, *, anchor=None, model=None):
 
 def test_chapter_progress_restart_and_rewind(tmp_path, monkeypatch):
     monkeypatch.setenv("ENABLE_INFERENCE", "0")
-    monkeypatch.setenv("AGENT_VERSION", "v2")
     with TestClient(create_app(tmp_path, samples=False)) as client:
         key = client.post("/api/books", files={"file": ("海边.txt", STORY.encode())}).json()["id"]
         path = f"/api/books/{key}"
@@ -356,7 +355,7 @@ def test_active_and_passive_item_lookup(db, selection):
         rev = advance(db, key, cursor)
         complete(db)
         for q in ["青玉坠最近一次交给了谁？", "最近一次，谁接过了青玉坠？"]:
-            result = asyncio.run(ReadingAgent(db, version="v2").run(key, rev, selection, q))
+            result = asyncio.run(ReadingAgent(db).run(key, rev, selection, q))
             assert [[r["start"], r["end"]] for r in result["items"]] == [expected]
             assert result["steps"][0]["tool"] == "memory"
 
@@ -400,7 +399,7 @@ def test_alias_dependencies_selected_by_model_only(db, selection, ids, answer):
         complete(db)
         actor = Actor(ids)
         before = db.db.total_changes
-        result = asyncio.run(ReadingAgent(db, actor, version="v2").run(key, 1, selection, WHO))
+        result = asyncio.run(ReadingAgent(db, actor).run(key, 1, selection, WHO))
         assert db.db.total_changes == before
         assert actor.calls == ["understand", "plan", "select"]
         assert result["engine"] == "model" and result["fallback"] is None
@@ -418,7 +417,6 @@ def test_event_outcomes_do_not_hide_bad_records(db):
 
     def lookup(question):
         session = Session(ReadingAgent(db).tools(key, 1, Span(10, 13)), question)
-        session.v2 = True
         writes = db.db.total_changes
         step = session.execute(ToolAction(tool="memory"))
         assert db.db.total_changes == writes

@@ -1,16 +1,18 @@
-"""Check planner compatibility and joint evidence on small independent stories."""
+"""Check the workflow protocol and joint evidence on small independent stories."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.inference import Action
-from backend.joint import linked_answer
-from backend.main import Change
-from backend.planning import MAX_CHARS, MAX_QUOTES, Rejected, Session
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import EvidenceGroup, Rejected, Span, ToolAction
+from backend.reading_agent.evidence.checks.joint import linked_answer, prioritize_group
+from backend.reading_agent.evidence.coverage import review_candidates
+from backend.reading_agent.guardrails.budget import MAX_CHARS, MAX_QUOTES
+from backend.reading_agent.runtime.state import Session
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture
@@ -39,21 +41,21 @@ def story(tmp_path):
 
 def test_echo_uses_exact_original_position_and_deduplication(story):
     session, _ = story("陆桥在山下。\n陆桥在屋内。", "陆桥", "上次在哪？")
-    action = Action.model_validate_json('{"tool":"previous","source":null,"term":" 陆桥 "}')
+    action = ToolAction.model_validate_json('{"tool":"previous","source":null,"term":" 陆桥 "}')
     assert session.execute(action)["ids"] == []
     with pytest.raises(Rejected, match="duplicate"):
-        session.execute(Action(tool="previous"))
+        session.execute(ToolAction(tool="previous"))
 
 
 def test_followup_must_occur_in_the_specified_source(story):
     text = "时雨把信交给程安。\n程安见到了余青。"
     session, _ = story(text, "时雨", "时雨把信交给谁？")
-    session.execute(Action(tool="relations", term="时雨"))
-    valid = Action(tool="first", source=" e1 ", term=" 程安 ")
+    session.execute(ToolAction(tool="relations", term="时雨"))
+    valid = ToolAction(tool="first", source=" e1 ", term=" 程安 ")
     assert session.resolve(valid).term == "程安"
     for source, term in [("", "程安"), ("E8", "时雨"), ("E1", "余青"), ("E1", ""), ("E1", "程 安")]:
         with pytest.raises(Rejected, match="invalid_action"):
-            session.resolve(Action(tool="search", source=source, term=term))
+            session.resolve(ToolAction(tool="search", source=source, term=term))
 
 
 @pytest.mark.parametrize("take", ["all", "group", "first", "second", "none"])
@@ -62,13 +64,13 @@ def test_evidence_group_is_a_hint_not_permission_to_append(story, take):
     _, run = story("\n".join(lines), "浮云", "浮云的真名叫什么？")
     actions = iter([{"tool": "search", "term": "浮云"}, {"tool": "finish"}])
 
-    async def plan(data):
+    async def act(data):
         return next(actions)
 
-    async def choose(data):
+    async def reflect(data):
         assert len(data["joint_candidates"]) == 1
         ids = data["joint_candidates"]["G1"]
-        assert data["selectable_ids"] == ["G1"]
+        assert data["selectable_ids"] == ["G1", "E1", "E2"]
         assert [data["evidence"][i] for i in ids] == lines
         assert data["reading_order"] == ids
         selection = {"all": ids, "group": ["G1"], "first": ids[:1], "second": ids[1:], "none": []}[
@@ -79,9 +81,35 @@ def test_evidence_group_is_a_hint_not_permission_to_append(story, take):
             "items": [{"id": i, "kind": "QUOTE"} for i in selection],
         }
 
-    result = run(SimpleNamespace(ready=True, plan=plan, choose=choose))
+    result = run(WorkflowStub(act=act, reflect=reflect, steps=3))
     assert result["engine"] == "model" and result["fallback"] is None
     assert [i["text"] for i in result["items"]] == (lines if take in ("all", "group") else [])
+
+
+@pytest.mark.parametrize("term", [None, Span(0, 2)])
+@pytest.mark.parametrize("use_model", [False, True])
+@pytest.mark.parametrize("is_requirement", [True, False])
+def test_score_requirement_cannot_become_a_measurement(tmp_path, term, use_model, is_requirement):
+    lines = ["林川按下测试按钮。", "得分：九分才能过关。" if is_requirement else "得分：九分。"]
+    body = "\n".join(lines)
+    store = Store(tmp_path, "rules")
+    try:
+        key = store.add("成绩.txt", body.encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(body), confirm=True))
+
+        async def reflect(data):
+            assert not is_requirement
+            return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
+
+        model = WorkflowStub(reflect=reflect) if use_model else None
+        result = asyncio.run(ReadingAgent(store, model).run(key, 1, term, "林川测试得了几分？"))
+        assert result["fallback"] is None
+        assert result["engine"] == ("model" if use_model else "rules")
+        assert [i["text"] for i in result["items"]] == ([] if is_requirement else lines)
+        if is_requirement:
+            assert result["status"] == "INSUFFICIENT" and "select" not in result["tools"]
+    finally:
+        store.db.close()
 
 
 def test_group_uses_original_order_and_cannot_see_unread_reply(story):
@@ -89,12 +117,20 @@ def test_group_uses_original_order_and_cannot_see_unread_reply(story):
     text = a + "\n" + b
     q = "赵青测试得了几分？"
     session, _ = story(text, "赵青", q)
-    session.spans = {"E1": (len(a) + 1, len(text)), "E2": (0, len(a))}
+    session.register_evidence(
+        [(len(a) + 1, len(text)), (0, len(a))],
+        cursor=len(text),
+        count=2,
+        budget=len(text),
+        action=ToolAction(tool="search"),
+        text=text,
+    )
+    session.coverage = review_candidates(session)
     payload = session.payload()
     assert payload["joint_candidates"] == [["E2", "E1"]]
     assert payload["reading_order"] == ["E2", "E1"]
     before, _ = story(text, "赵青", q, cursor=len(a))
-    before.execute(Action(tool="search"))
+    before.execute(ToolAction(tool="search"))
     assert before.payload()["joint_candidates"] == []
     assert b not in str(before.payload())
 
@@ -153,15 +189,15 @@ def test_measurement_excludes_another_subject_or_unit(gap, reply):
 )
 def test_unproven_pairs_do_not_pass_as_joint_or_keyword_evidence(story, term, question, text):
     session, run = story(text, term, question)
-    session.execute(Action(tool="search"))
+    session.execute(ToolAction(tool="search"))
     assert session.payload()["joint_candidates"] == []
     assert run(None)["status"] == "INSUFFICIENT"
 
-    async def choose(data):
+    async def reflect(data):
         ids = data["evidence"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
 
-    result = run(SimpleNamespace(ready=True, choose=choose))
+    result = run(WorkflowStub(reflect=reflect))
     assert result["engine"] == "model" and result["status"] == "INSUFFICIENT"
 
 
@@ -173,41 +209,36 @@ def test_direct_measurement_is_still_evidence(story):
 def test_plain_search_preserves_followup_budget(story):
     text = "\n".join(f"秋水在第{i}天收到了来信。" for i in range(15))
     session, _ = story(text, "秋水", "秋水收到了什么？")
-    session.execute(Action(tool="search"))
+    session.execute(ToolAction(tool="search"))
     assert 0 < len(session.spans) <= MAX_QUOTES - 2
     assert session.chars <= MAX_CHARS * 3 // 4
     assert session.remaining > 0
 
 
-def test_repeated_root_search_enters_selection_once(story):
+def test_repeated_search_without_verified_group_stops_before_selection(story):
     _, run = story("余青是裁缝。", "余青", "余青是什么人？")
     actions = iter([{"tool": "search"}, {"tool": "search", "term": "余青"}])
 
-    async def plan(payload):
+    async def act(payload):
         return next(actions)
 
-    async def choose(payload):
-        return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
-
-    out = run(SimpleNamespace(ready=True, plan=plan, choose=choose))
+    out = run(WorkflowStub(act=act, steps=2))
     assert out["engine"] == "model" and out["fallback"] is None
     assert len(out["steps"]) == 1
-    assert out["tools"].count("search") == out["tools"].count("select") == 1
-    assert out["items"][0]["text"] == "余青是裁缝。"
+    assert out["tools"].count("search") == 1 and "select" not in out["tools"]
+    assert out["status"] == "INSUFFICIENT" and out["items"] == []
 
 
 def test_unknown_overlapping_and_oversized_groups_are_rejected(story):
     session, _ = story("星火是化名。", "星火", "星火是谁？")
     session.spans = {f"E{i + 1}": (i, i + 1) for i in range(4)}
-    groups = {"G1": ("E1", "E2")}
+    groups = {"G1": EvidenceGroup(("E1", "E2"))}
     for invalid in [["G2"], ["G1", "E1"], ["G1", "G1"], ["G1", "E3", "E4"]]:
         with pytest.raises(Rejected, match="invalid_selection"):
-            session.select_model(invalid, groups)
+            session.expand_selection(invalid, groups)
 
 
 def test_joint_ranking_preserves_one_low_ranked_partner(story):
-    from backend.joint import prioritize_group
-
     lines = ["陆桥按下测试按钮。"] + ["旁人在等待。"] * 6 + ["得分：九分。"]
     lines[0], lines[6] = lines[6], lines[0]
     text = "\n".join(lines)

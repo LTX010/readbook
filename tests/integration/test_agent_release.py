@@ -8,14 +8,13 @@ from scripts import release_scenarios as checks
 
 
 def test_queue_committed_before_independent_fact_read():
-    result = checks.scenario("v2", "silver", "rules")
+    result = checks.scenario("silver", "rules")
     assert result["passed"] and result["visible_facts"] >= 1
 
 
-@pytest.mark.parametrize("version", ["legacy", "v2"])
-def test_automatic_read_with_pending_analysis_restart_and_delete(version, monkeypatch):
+def test_automatic_read_with_pending_analysis_restart_and_delete(monkeypatch):
     monkeypatch.setenv("ENABLE_INFERENCE", "external")
-    result = checks.reader_cycle(version, "rules")
+    result = checks.reader_cycle("rules")
     assert result["passed"]
     assert [s["cursor"] for s in result["states"]] == [19, 19, 46, 19, 19, 46]
     for stage in result["states"]:
@@ -33,14 +32,14 @@ def test_missing_service_never_substitutes_rule_scores(tmp_path, monkeypatch):
 def test_missing_review_case_and_rules_force_hold(tmp_path, monkeypatch):
     calls = []
 
-    def record(version, *args, **kwargs):
-        calls.append(version)
+    def record(suite, *args, **kwargs):
+        calls.append(suite)
         return {"passed": True}
 
     monkeypatch.setattr(checks, "reader_cycle", record)
     monkeypatch.setattr(checks, "scenario", record)
     report = checks.release(tmp_path, tmp_path, engine="rules")
-    assert set(calls) == {"legacy", "v2"}
+    assert calls == ["seed", "station", "silver", "rules"]
     assert {"rules_only", "holdout_unverified", "model_extraction_unverified"} <= set(
         report["blockers"]
     )

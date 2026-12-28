@@ -61,7 +61,7 @@ export type Answer = ReadingScope & {
   status: "RAW_ONLY" | "EVIDENCE" | "INSUFFICIENT";
   engine: "rules" | "model";
   tools: string[];
-  steps?: {
+  steps: {
     tool: "search" | "person" | "relations" | "memory" | "first" | "previous";
     source: string;
     ids: string[];
@@ -76,7 +76,7 @@ export type Relation = Span & {
 };
 export type Analysis = Pick<ReadingScope, "book_id" | "revision"> & {
   profiles?: boolean;
-  agent_version?: "legacy" | "v2";
+  agent_version: "v2";
   model: boolean;
   external: boolean;
   model_state: "disabled" | "connecting" | "ready" | "unavailable";

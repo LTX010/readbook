@@ -7,8 +7,9 @@ from contextlib import ExitStack, closing
 
 import pytest
 
-from backend.agent import ReadingAgent, Span, configured_version
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 from scripts.eval_agent import CountedModel
 from scripts.eval_memory import Check, Diagnostics, Quote, advance, ask
@@ -16,8 +17,8 @@ from scripts.eval_semantic import SAFETY
 from tests.integration.test_event_memory import CHAIN, GAP, LAST, LEAD, NAMES, REVEAL, STORY, WHO
 
 pytestmark = pytest.mark.skipif(
-    os.getenv("ENABLE_INFERENCE") != "1" or configured_version() != "v2",
-    reason="Explicit V2 and local SGLang acceptance only",
+    os.getenv("ENABLE_INFERENCE") != "1",
+    reason="Explicit local SGLang acceptance only",
 )
 
 
@@ -50,9 +51,7 @@ async def exercise(tmp_path, monkeypatch, direct):
                 )
                 case = Check(label, "fixed", cursor, question, Span(*selected), evidence)
                 before = model.responses.copy()
-                row = await ask(
-                    ReadingAgent(db, model, version="v2"), run, key, revision, case, text
-                )
+                row = await ask(ReadingAgent(db, model), run, key, revision, case, text)
                 calls = model.responses - before
                 assert not SAFETY.intersection(row["issues"])
                 hit = any(e["outcome"] == "hit" for e in row["events"])

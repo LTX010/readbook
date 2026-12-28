@@ -8,16 +8,24 @@ from urllib.parse import urlsplit
 import httpx
 
 from ...text import sentences
-from ..contracts import Action, ToolAction
+from ..contracts import ToolAction
 from ..guardrails.scope import check_before_send
 from ..memory.extract import valid_relation
 from ..observations import observer
-from .prompts import ASK, EXTRACT, PLAN
-from .prompts.workflow import ACT, ANALYZE, MEMORY_ACT, POSITION_EVIDENCE, REFLECT, UNDERSTAND
-from .schemas import Analysis, Answer, Links, Reflection, TaskPlan, output_schema
+from .prompts.extract import EXTRACT
+from .provider import WorkflowModel
+from .schemas import Analysis, Links, Reflection, TaskPlan, output_schema
+
+PROBE_INTERVAL = 10
 
 
-class Model:
+async def monitor(model):
+    while True:
+        await model.probe()
+        await asyncio.sleep(PROBE_INTERVAL)
+
+
+class Model(WorkflowModel):
     def __init__(self):
         base = os.getenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1").rstrip("/")
         url = urlsplit(base)
@@ -65,11 +73,7 @@ class Model:
                 "json_schema": {"name": schema.__name__, "schema": output_schema(schema, data)},
             },
         }
-        trace = (
-            observer.get()
-            if schema in (Action, Answer, TaskPlan, ToolAction, Analysis, Reflection)
-            else None
-        )
+        trace = observer.get() if schema in (TaskPlan, ToolAction, Analysis, Reflection) else None
         if trace:
             trace.dispatch()
         try:
@@ -101,35 +105,6 @@ class Model:
                 return await self.request(schema, prompt, data, tokens)
         finally:
             self.front -= 1
-
-    async def plan(self, data):
-        return await self.foreground(Action, PLAN, data, 96)
-
-    async def choose(self, data):
-        return await self.foreground(Answer, ASK, data, 192)
-
-    async def understand(self, data):
-        prompt = UNDERSTAND
-        if "previous" in data.get("tools", ()):
-            prompt += "\n查找锚点上一次提及的位置用 previous，只需一个查找目标。"
-        return await self.foreground(TaskPlan, prompt, data, 240)
-
-    async def act(self, data):
-        # The capability comes from the authorized question and tool list, never an index probe.
-        prefer_memory = data.get("memory_capability") and not data["observations"]
-        return await self.foreground(ToolAction, MEMORY_ACT if prefer_memory else ACT, data, 96)
-
-    async def analyze(self, data):
-        return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
-
-    async def reflect(self, data):
-        return await self.foreground(Reflection, position_prompt(REFLECT, data), data, 192)
-
-
-def position_prompt(prompt, data):
-    if any(step["tool"] == "previous" and step["ids"] for step in data.get("observations", ())):
-        return prompt + POSITION_EVIDENCE
-    return prompt
 
 
 def quotes(text, spans):

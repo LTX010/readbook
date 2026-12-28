@@ -3,21 +3,12 @@
 from ..contracts import EvidenceGroup, ReviewResult
 from ..guardrails.budget import MAX_CITATIONS
 from ..memory.proof import review as review_events
-from .checks import comparison, grounding, handoff, numbered, numeric, reasoning, roles
+from .checks import comparison, grounding, handoff, numbered, numeric, reasoning
 from .checks.direct import review_direct
 from .checks.discourse import Proof
-from .checks.joint import linked_answer
+from .checks.joint import narrative_answer
 from .checks.role_chain import review_occupations
 from .checks.support import covers_questions, statements
-
-
-def role_request(question):
-    q = question.rstrip("？?")
-    incoming = roles.INCOMING.fullmatch(q)
-    owner = incoming["owner"] if incoming else None
-    if not owner and (match := roles.ASK_ROLE.fullmatch(q) or roles.ROLE_HEAD.match(q)):
-        owner = match[1]
-    return (owner, roles.parse(owner, q)) if owner else (None, None)
 
 
 def _path(session, quotes):
@@ -47,23 +38,16 @@ def _path(session, quotes):
             if term in quote and any(check(line) for line in statements(quote))
         ]
         return paths if len(paths) == 1 else []
-    bid = numeric.bid_answer(term, question, quotes, text)
-    if bid is not None:
-        return bid
-    measurement = numeric.adjacent_answer(term, question, quotes, text)
-    if measurement is not None:
-        return measurement
+    for resolver in (numeric.bid_answer, numeric.measurement_answer):
+        result = resolver(term, question, quotes, text)
+        if result is not None:
+            return result
     proof = reasoning.assess(question, quotes, text)
     if proof is not None:
         return proof
     if comparison.comparison(question):
         lines = [(s, line) for s, q in sorted(quotes.items()) for line in statements(q)]
         return comparison.assess(term, question, lines, {s: i for i, s in session.spans.items()})
-    owner, request = role_request(question)
-    if request:
-        if roles.chain(request, owner, quotes) is None:
-            return ReviewResult("conflict")
-        return roles.walk(request, owner, quotes)
     explicit = grounding.explicit_relation(question)
     if explicit:
         matches = [span for span, line in quotes.items() if explicit[1](line)]
@@ -73,7 +57,7 @@ def _path(session, quotes):
         return path
     # Unknown questions still use the B verifier. A recognized partial
     # question must never be mistaken for an unrecognized one.
-    path = linked_answer(term, question, quotes, text)
+    path = narrative_answer(term, question, quotes, text)
     if path is not None and len(path) > 1:
         return path
     return None

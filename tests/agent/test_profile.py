@@ -155,7 +155,7 @@ class Local:
     async def extract(self, *args):
         return []
 
-    async def request(self, schema, prompt, data, tokens):
+    async def foreground(self, schema, prompt, data, tokens):
         assert schema.__name__ == "ProfileSelection"
         self.calls.append(data)
         return data["eligible"]
@@ -174,8 +174,8 @@ class Local:
 )
 def test_bad_selection_starts_clean(tmp_path, failure, reason):
     class Broken(Local):
-        async def request(self, *args):
-            valid = await super().request(*args)
+        async def foreground(self, *args):
+            valid = await super().foreground(*args)
             if failure == "timeout":
                 raise TimeoutError
             if failure == "network":
@@ -229,11 +229,11 @@ def test_external_opt_in_and_abstain(tmp_path, monkeypatch):
     model = ExternalModel(base_url="http://127.0.0.1", api_key="test", model="fixture")
     calls = []
 
-    async def answer(schema, prompt, data):
+    async def answer(schema, prompt, data, tokens):
         calls.append(data)
         return EMPTY
 
-    monkeypatch.setattr(model, "_request", answer)
+    monkeypatch.setattr(model, "foreground", answer)
     with TestClient(create_app(tmp_path, model, False)) as c:
         path, data = prepare(c, ALIAS)
         assert card(c, path, data)["engine"] == "rules" and not calls
@@ -247,7 +247,7 @@ def test_rollback_while_selecting(tmp_path):
     started, release = threading.Event(), threading.Event()
 
     class Slow(Local):
-        async def request(self, *args):
+        async def foreground(self, *args):
             started.set()
             await asyncio.to_thread(release.wait, 4)
             return EMPTY
@@ -292,8 +292,8 @@ def test_field_limits_and_model_only_action(tmp_path):
     text = "第一章 河边\n闻溪把最后一袋干粮分给了孩子。\n第二章 山路\n闻溪决定留下。"
 
     class Reviewer(Local):
-        async def request(self, *args):
-            eligible = await super().request(*args)
+        async def foreground(self, *args):
+            eligible = await super().foreground(*args)
             return {
                 **EMPTY,
                 "highlights": [

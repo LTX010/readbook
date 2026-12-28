@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.portrait import PortraitSource
-from backend.reading_agent.contracts import Action, Rejected, ReviewResult, Span
+from backend.reading_agent.contracts import EvidenceGroup, Rejected, ReviewResult, Span, ToolAction
 from backend.reading_agent.evidence.pool import EvidencePool
 from backend.reading_agent.guardrails.actions import resolve
 from backend.reading_agent.guardrails.scope import ScopeGuard
@@ -18,7 +18,7 @@ from backend.text import Problem, Snapshot, TextIndex
 @pytest.mark.parametrize("tool", ["portrait", "extract", "progress", "events", "migrate"])
 def test_non_planner_capabilities_are_not_actions(tool):
     with pytest.raises(ValidationError):
-        Action(tool=tool)
+        ToolAction(tool=tool)
 
 
 def test_followup_requires_a_term_in_the_referenced_span():
@@ -28,18 +28,20 @@ def test_followup_requires_a_term_in_the_referenced_span():
     pool = EvidencePool()
     ids = pool.register_evidence([(0, 7), (0, 7)], cursor=len(text), count=1, budget=7)
     assert ids == {(0, 7): "E1"} and pool.chars == 7
-    action = Action(tool="first", source="e1", term="周柠")
+    action = ToolAction(tool="first", source="e1", term="周柠")
     assert resolve(tools, pool.spans, action).sel == Span(4, 6)
     with pytest.raises(Rejected):
-        resolve(tools, pool.spans, Action(tool="first", source="E1", term="车票"))
+        resolve(tools, pool.spans, ToolAction(tool="first", source="E1", term="车票"))
     with pytest.raises(Rejected):
         pool.select(["E1", "E1"])
 
 
 def test_review_does_not_repair_missing_model_choices():
-    groups = {"G1": ("E2", "E1")}
+    groups = {"G1": EvidenceGroup(("E2", "E1"))}
     assert review_selection(set(), groups) == ReviewResult("abstain")
-    assert review_selection({"E1"}, groups) == ReviewResult("incomplete_selection", ("E2",))
+    assert review_selection({"E1"}, groups) == ReviewResult(
+        "incomplete_selection", ("E2",), allowed_actions=("reselect",)
+    )
     assert review_selection({"E1", "E2"}, groups) == ReviewResult("complete")
 
 

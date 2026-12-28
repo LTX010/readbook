@@ -5,7 +5,8 @@ from contextlib import closing
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
+from backend.reading_agent.contracts import Span
 from backend.reading_agent.evidence.checks import numbered
 from backend.reading_agent.evidence.checks.role_chain import review_occupations
 from backend.storage import Store
@@ -176,9 +177,7 @@ def test_conflict_blocks_group_until_rollback(
         for cursor, expected in [(len(text), []), (len(visible), facts)]:
             rev = advance(store, key, cursor)
             model = SelectGroup(hops) if use_adapter else None
-            result = asyncio.run(
-                ReadingAgent(store, model, version="v2").run(key, rev, selection, question)
-            )
+            result = asyncio.run(ReadingAgent(store, model).run(key, rev, selection, question))
             assert result["fallback"] is None
             assert [item["text"] for item in result["items"]] == expected
             if model:
@@ -191,7 +190,7 @@ def test_public_seed_occupation_and_rollback_without_a_model(tmp_path, selection
     store = Store(tmp_path, "rules")
     with closing(store.db):
         key = store.add("seed.txt", story)["id"]
-        agent = ReadingAgent(store, version="v2")
+        agent = ReadingAgent(store)
         for case in cases:
             rev = advance(store, key, case["cursor"])
             answer = asyncio.run(agent.run(key, rev, selection, case["question"]))

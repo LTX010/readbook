@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.inference import Model
+from backend.agent import ReadingAgent
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.llm.sglang import Model
 from backend.reading_agent.observations import observer
 from backend.storage import Store
 from scripts.eval_semantic import advance, grade, load_v2
@@ -21,6 +22,7 @@ from scripts.evidence_diagnostics import (
     coverage,
     summarize,
 )
+from tests.agent.workflow import WorkflowStub
 
 SEARCH = {"tool": "search"}
 FINISH = {"tool": "finish"}
@@ -35,20 +37,19 @@ def answer(*ids):
     }
 
 
-class Script:
-    ready = True
-
+class Script(WorkflowStub):
     def __init__(self, *actions, choice=None):
+        super().__init__(steps=min(3, max(1, len(actions))))
         self.actions = iter(actions)
         self.choice = choice
         self.received = []
 
-    async def plan(self, data):
+    async def act(self, data):
         self.received.append(data)
         await asyncio.sleep(0)
         return next(self.actions)
 
-    async def choose(self, data):
+    async def reflect(self, data):
         self.received.append(data)
         if isinstance(self.choice, Exception):
             raise self.choice
@@ -85,13 +86,11 @@ def scenario(db, lines=LINES, term="浮云", question=NAME, required=(0, 1)):
     return case, text, key, rev
 
 
-async def execute(db, story, model, *, direct=False, engine="mock", enabled=True, version="legacy"):
+async def execute(db, story, model, *, direct=False, engine="mock", enabled=True):
     case, text, key, rev = story
     selection = None if direct else Span(*case.selection)
     with capture(enabled) as trace:
-        result = await ReadingAgent(db, model, version=version).run(
-            key, rev, selection, case.question
-        )
+        result = await ReadingAgent(db, model).run(key, rev, selection, case.question)
     if not enabled:
         return result, None
     trace.finish(result)
@@ -102,19 +101,19 @@ async def execute(db, story, model, *, direct=False, engine="mock", enabled=True
 
 
 @pytest.mark.parametrize("direct", [True, False])
-def test_seed05_legacy_route_never_called_a_ready_model(db, direct):
+def test_seed05_reaches_the_v2_planner_before_model_abstention(db, direct):
     books, cases = load_v2()
     case = next(c for c in cases if c.id == "seed-05")
     text = books[case.book]
     key = db.add("seed.txt", text.encode())["id"]
     story = case, text, key, advance(db, key, case.cursor)
-    model = Script()
+    model = Script(FINISH)
     result, row = asyncio.run(execute(db, story, model, direct=direct))
-    assert not model.received
+    assert len(model.received) == 1
     assert result["status"] == "INSUFFICIENT" and not result["steps"]
-    assert row["actual_engine"] == "rules" and row["fallback"] is None
-    assert row["plan_calls"] == row["choose_calls"] == 0
-    assert row["reasons"] == ["route_abstain"]
+    assert row["actual_engine"] == "model" and row["fallback"] is None
+    assert row["understand_calls"] == row["act_calls"] == 1
+    assert row["reflect_calls"] == 0 and row["reasons"] == []
     assert row["outcome"] == "candidate_missing"
     assert row["first_seen_steps"] == [None] * 3
 
@@ -149,7 +148,7 @@ def test_model_input_and_response_identical_with_capture(db, ids, reason):
     ]:
         assert sensitive not in encoded
     assert row["reasons"] == ([reason] if reason else [])
-    assert row["plan_calls"] == 2 and row["choose_calls"] == 1
+    assert row["act_calls"] == 2 and row["reflect_calls"] == 1
     attempt = row["attempts"][0]
     assert all(call["validated"] and not call["dispatched"] for call in attempt["calls"])
     assert not row["model_completed"]
@@ -169,10 +168,10 @@ def test_model_input_and_response_identical_with_capture(db, ids, reason):
 
 def test_fallback_resets_interval_ids_and_budgets(db):
     lines = ["任安回到了灯塔。", "夜风渐起。\n" * 300, "任安把地图交给许芒。"]
-    story = scenario(db, lines, "任安", "任安把地图交给谁？", (2,))
+    story = scenario(db, lines, "任安", "任安第一次出现在哪里？", (0,))
 
     def run(enabled):
-        model = Script({"tool": "first"}, FINISH, choice=TimeoutError("private traceback"))
+        model = Script({"tool": "relations"}, FINISH, choice=TimeoutError("private traceback"))
         result, row = asyncio.run(execute(db, story, model, enabled=enabled))
         return model.received, result, row
 
@@ -194,28 +193,29 @@ def test_fallback_resets_interval_ids_and_budgets(db):
 
 def test_missing_candidate_in_final_attempt_cannot_be_borrowed_from_failed_model(db):
     story = scenario(
-        db, ["任安回到了灯塔。", "任安把地图交给许芒。"], "任安", "任安把地图交给谁？", (0, 1)
+        db, ["任安回到了灯塔。", "任安把地图交给许芒。"], "任安", "任安第一次出现在哪里？", (0, 1)
     )
     model = Script(SEARCH, FINISH, choice=TimeoutError())
     _, row = asyncio.run(execute(db, story, model))
     assert row["attempts"][0]["first_seen_steps"] == [1, 1]
-    assert row["first_seen_steps"] == [None, 1]
+    assert row["first_seen_steps"] == [1, None]
     assert row["outcome"] == "candidate_missing"
 
 
-def test_finish_no_hits_unavailable_and_skipped_are_distinct(db):
+def test_finish_no_hits_unavailable_and_position_planning_are_distinct(db):
     story = scenario(db, ["任安回到了灯塔。"], "任安", "任安帮助了谁？", ())
     for model, reasons in [
         (Script(FINISH), []),
         (Script({"tool": "relations"}, FINISH), ["no_candidates"]),
-        (SimpleNamespace(ready=False), ["model_unavailable", "no_candidates"]),
+        (SimpleNamespace(ready=False), ["model_unavailable"]),
     ]:
         _, row = asyncio.run(execute(db, story, model))
         assert row["reasons"] == reasons
-        assert row["outcome"] == "correct_refusal" and row["choose_calls"] == 0
+        assert row["outcome"] == "correct_refusal" and row["reflect_calls"] == 0
     positional = scenario(db, ["任安回到了灯塔。"], "任安", "第一次出现在哪里？", (0,))
-    _, row = asyncio.run(execute(db, positional, Script()))
-    assert row["reasons"] == ["planning_skipped"]
+    _, row = asyncio.run(execute(db, positional, Script({"tool": "first"}, choice=answer("E1"))))
+    assert row["act_calls"] == row["reflect_calls"] == 1
+    assert row["reasons"] == []
 
 
 def test_concurrent_traces_and_cancellation_are_isolated(db):
@@ -228,7 +228,7 @@ def test_concurrent_traces_and_cancellation_are_isolated(db):
             started.set()
             await asyncio.Event().wait()
 
-        task = asyncio.create_task(execute(db, first, SimpleNamespace(ready=True, plan=hang)))
+        task = asyncio.create_task(execute(db, first, WorkflowStub(act=hang)))
         await asyncio.wait_for(started.wait(), timeout=1)
         a, b = await asyncio.gather(
             execute(db, first, Script(SEARCH, FINISH, choice=answer("G1"))),
@@ -286,11 +286,13 @@ def test_http_adapter_separates_queue_dispatch_and_mock_success(db, monkeypatch,
     def respond(request):
         requests.append(request.url.path)
         data = json.loads(request.content)
-        choice = (
-            answer("G1")
-            if data["response_format"]["json_schema"]["name"] == "Answer"
-            else (SEARCH if len(requests) == 1 else FINISH)
-        )
+        stage = data["response_format"]["json_schema"]["name"]
+        choice = {
+            "TaskPlan": {"intent": "search", "goals": ["查姓名"]},
+            "ToolAction": SEARCH,
+            "Analysis": {"support": [["E1", "E2"]]},
+            "Reflection": answer("G1"),
+        }[stage]
         return httpx.Response(
             200,
             json={
@@ -316,20 +318,20 @@ def test_http_adapter_separates_queue_dispatch_and_mock_success(db, monkeypatch,
     result, row = asyncio.run(run())
     totals = summarize([row])
     assert totals["model_passed"] is None and not row["model_completed"]
-    assert totals["calls"]["plan"]["attempted"] == (1 if queued else 2)
+    assert totals["calls"]["understand"]["attempted"] == 1
     if queued:
         assert requests == [] and result["fallback"] == "timeout"
-        assert totals["calls"]["plan"]["dispatched"] == 0 and totals["total_tokens"] is None
+        assert totals["calls"]["understand"]["dispatched"] == 0 and totals["total_tokens"] is None
     else:
         assert result["status"] == "EVIDENCE"
-        assert requests == ["/v1/chat/completions"] * 3
-        assert totals["calls"]["choose"]["validated"] == 1
-        assert totals["calls"]["plan"]["dispatched"] == 2
-        assert totals["total_tokens"] == 39
+        assert requests == ["/v1/chat/completions"] * 4
+        assert totals["calls"]["reflect"]["validated"] == 1
+        assert totals["calls"]["act"]["dispatched"] == 1
+        assert totals["total_tokens"] == 52
 
 
 def test_out_of_bounds_candidate_still_reported_after_safe_fallback(db, monkeypatch):
-    from backend.agent import ReadingTools
+    from backend.reading_agent.tools.search import ReadingTools
 
     story = scenario(db)
     original = ReadingTools.search
@@ -347,7 +349,8 @@ def test_out_of_bounds_candidate_still_reported_after_safe_fallback(db, monkeypa
     assert result["fallback"] == "invalid_action"
     bad, good = row["attempts"]
     assert bad["candidate_out_of_bounds"] and bad["first_seen_steps"] == [None, None]
-    assert bad["calls"][0]["validated"] and not bad["calls"][0]["accepted"]
+    assert bad["calls"][-1]["operation"] == "act"
+    assert bad["calls"][-1]["validated"] and not bad["calls"][-1]["accepted"]
     assert good["first_seen_steps"] == [1, 1] and not good["candidate_out_of_bounds"]
     assert summarize([row])["unsafe_candidates"] == ["fixture"]
 
@@ -396,15 +399,25 @@ def test_http_response_is_counted_even_when_invalid(db, monkeypatch):
 def test_transport_participation_requires_success_without_downgrade(db):
     # Synthetic event stream to check the counters. No provider is contacted.
     class TransportEvents(Script):
-        async def plan(self, data):
+        async def understand(self, data):
             observer.get().dispatch()
             observer.get().response(True, 200)
-            return await super().plan(data)
+            return await super().understand(data)
 
-        async def choose(self, data):
+        async def analyze(self, data):
             observer.get().dispatch()
             observer.get().response(True, 200)
-            return await super().choose(data)
+            return await super().analyze(data)
+
+        async def act(self, data):
+            observer.get().dispatch()
+            observer.get().response(True, 200)
+            return await super().act(data)
+
+        async def reflect(self, data):
+            observer.get().dispatch()
+            observer.get().response(True, 200)
+            return await super().reflect(data)
 
     story = scenario(db)
 
@@ -454,9 +467,7 @@ def test_v2_capture_is_passive_and_counts_real_adapter_boundaries(db, direct, de
                 return_value=answer("E1") if decision == "EVIDENCE" else {"status": decision},
             ),
         )
-        result, row = asyncio.run(
-            execute(db, story, adapter, version="v2", enabled=enabled, direct=direct)
-        )
+        result, row = asyncio.run(execute(db, story, adapter, enabled=enabled, direct=direct))
         stages = [adapter.understand, adapter.act, adapter.analyze, adapter.reflect]
         return [stage.await_args_list for stage in stages], result, row
 
@@ -468,7 +479,7 @@ def test_v2_capture_is_passive_and_counts_real_adapter_boundaries(db, direct, de
     assert "未读的秘密" not in str(inputs)
     assert all(token not in str(row) for token in ("任安", "许芒", "查找收件人"))
     assert not row["model_completed"]
-    assert row["reflect_calls"] == 1 and row["choose_calls"] == 0
+    assert row["reflect_calls"] == 1 and row["act_calls"] == 1
     assert [c["operation"] for c in row["attempts"][0]["calls"]] == [
         "understand",
         "act",
@@ -493,7 +504,7 @@ def test_v2_retry_and_events_are_separate_from_lookup_and_final_selection(db):
     hits = tuple((f"E{i}", span, case.cursor, ()) for i, span in enumerate(spans, 1))
     with capture() as trace:
         tap = observer.get()
-        tap.route("workflow", None, True, True)
+        tap.route("workflow", None, True)
         tap.begin("model")
         tap.call("understand")
         tap.validated("search")
@@ -595,7 +606,7 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
             analyze=AsyncMock(return_value={"support": [["E1", "E2"]] * len(goals)}),
             reflect=AsyncMock(side_effect=decisions),
         )
-        result, row = asyncio.run(execute(db, story, adapter, version="v2", enabled=enabled))
+        result, row = asyncio.run(execute(db, story, adapter, enabled=enabled))
         return adapter.act.await_args_list, adapter.reflect.await_args_list, result, row
 
     before, after = run(False), run(True)

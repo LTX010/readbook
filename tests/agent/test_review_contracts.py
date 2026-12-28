@@ -2,7 +2,7 @@
 
 import pytest
 
-from backend.reading_agent.contracts import Action, EvidenceGroup, Origin, Rejected, Span
+from backend.reading_agent.contracts import EvidenceGroup, Origin, Rejected, Span, ToolAction
 from backend.reading_agent.evidence.citations import citations
 from backend.reading_agent.evidence.coverage import review_candidates
 from backend.reading_agent.evidence.pool import EvidencePool
@@ -25,7 +25,7 @@ def register(pool, *spans, source="", edges=()):
         count=MAX_QUOTES,
         budget=MAX_CHARS,
         edges=edges,
-        action=Action(tool="search", source=source),
+        action=ToolAction(tool="search", source=source),
     )
 
 
@@ -33,7 +33,6 @@ def session_for(text):
     scope = Snapshot("story", 7, len(text))
     tools = ReadingTools(TextIndex(text, [0]).prefix(scope), Span(0, 2), None)
     session = Session(tools, "这个人做了什么？")
-    session.v2 = True
     return session
 
 
@@ -105,11 +104,11 @@ def test_shared_member_does_not_complete_or_uniquely_identify_a_group():
 def test_shared_step_quote_character_and_display_limits():
     session = session_for("向晨在甲板上等人。")
     for tool in ("first", "previous", "search", "relations"):
-        session.execute(Action(tool=tool))
+        session.execute(ToolAction(tool=tool))
     assert len(session.observations) == MAX_STEPS == 4
     assert session.remaining == 0
     with pytest.raises(Rejected, match="budget"):
-        session.execute(Action(tool="search"))
+        session.execute(ToolAction(tool="search"))
     text = "铜铃" * 1200
     session = session_for(text)
     register(session, (0, 2200), (2200, 2201))
@@ -144,6 +143,6 @@ def test_conflicting_event_is_not_a_search_miss(monkeypatch):
     monkeypatch.setattr(
         "backend.reading_agent.runtime.state.lookup", lambda *a, **k: ([], Conflicting())
     )
-    step = session.execute(Action(tool="relations"))
+    step = session.execute(ToolAction(tool="relations"))
     assert step["outcome"] == "conflict" and not step["ids"]
     assert review_candidates(session).code == "conflict"

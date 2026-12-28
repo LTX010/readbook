@@ -41,32 +41,12 @@ def test_dependencies_are_acyclic_and_inner_components_do_not_import_the_app():
     assert "runtime" in tuple(graph.static_order())
 
 
-def test_legacy_imports_reuse_the_canonical_implementations():
-    from backend import (
-        agent,
-        comparison,
-        external,
-        handoff,
-        inference,
-        joins,
-        joint,
-        planning,
-        rules,
-    )
-    from backend.reading_agent import contracts, language
-    from backend.reading_agent.evidence.checks import comparison as time_checks
-    from backend.reading_agent.evidence.checks import handoff as handoffs
-    from backend.reading_agent.evidence.checks import joins as joins_impl
-    from backend.reading_agent.evidence.checks import joint as joint_impl
-    from backend.reading_agent.llm import external as external_impl
-    from backend.reading_agent.runtime.state import Session
+def test_local_and_external_adapters_share_the_stage_contract():
+    from backend.reading_agent.llm.external import ExternalModel
+    from backend.reading_agent.llm.provider import WorkflowModel
+    from backend.reading_agent.llm.sglang import Model
 
-    assert planning.Session is Session
-    assert agent.Span is contracts.Span
-    assert inference.Action is contracts.Action
-    assert comparison.compare_times is time_checks.compare_times
-    assert handoff.evidence is handoffs.evidence
-    assert joins.joined_evidence is joins_impl.joined_evidence
-    assert joint.linked_answer is joint_impl.linked_answer
-    assert rules.label is language.label
-    assert external.ExternalModel is external_impl.ExternalModel
+    for stage in ("understand", "act", "analyze", "reflect"):
+        assert (
+            getattr(Model, stage) is getattr(ExternalModel, stage) is getattr(WorkflowModel, stage)
+        )

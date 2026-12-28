@@ -24,10 +24,7 @@ class ProtocolFixture:
         trace.response(True, 200)
         return payload
 
-    async def plan(self, data):
-        return self.respond({"tool": "finish" if data["observations"] else "search"})
-
-    async def choose(self, data):
+    async def reflect(self, data):
         if not data["evidence"]:
             return self.respond({"status": "INSUFFICIENT", "items": []})
         return self.respond({"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]})
@@ -40,8 +37,6 @@ class ProtocolFixture:
 
     async def analyze(self, data):
         return self.respond({"support": [list(data["evidence"])]})
-
-    reflect = choose
 
 
 @pytest.fixture(scope="module")
@@ -57,8 +52,7 @@ def matrix(tmp_path_factory):
         }
         patch.setattr(diagnostics, "candidate_metadata", lambda root, suite: metadata[suite])
         statuses = []
-        for name, (version, suite, engine, entry) in GROUPS.items():
-            patch.setenv("AGENT_VERSION", version)
+        for name, (suite, engine, entry) in GROUPS.items():
             direct = entry == "direct"
             model = ProtocolFixture() if engine == "sglang" else None
             trace = diagnostics.Diagnostics(suite, direct, engine)
@@ -85,12 +79,12 @@ def matrix(tmp_path_factory):
         yield root
 
 
-def test_matrix_regrades_both_versions_and_entries(matrix):
+def test_matrix_regrades_both_suites_and_entries(matrix):
     result = validate_matrix(matrix)
     assert set(result["groups"]) == set(GROUPS), " ".join(result["blockers"])
-    assert len(result["comparisons"]["versions"]) == len(result["comparisons"]["entries"]) == 8
+    assert len(GROUPS) == 8 and len(result["comparisons"]["entries"]) == 4
     for name, group in result["groups"].items():
-        _, suite, engine, _ = GROUPS[name]
+        suite, engine, _ = GROUPS[name]
         assert group["overall"]["total"] == (45 if suite == "v1" else 150)
         if engine == "rules":
             assert group["prefix_checks"]["passed"] == (18 if suite == "v1" else 150)
@@ -99,10 +93,7 @@ def test_matrix_regrades_both_versions_and_entries(matrix):
             assert group["prefix_checks"] is None
             assert group["model_completed"] == group["model_subset"]["total"] > 0
             assert group["latency_ms"]["total"]["n"] == group["overall"]["total"]
-    pair = result["comparisons"]["versions"]["v2-rules-selected"]
-    assert pair["historical_passed"] == 106
-    assert pair["legacy_delta"] == 0
-    entry = result["comparisons"]["entries"]["legacy-v2-rules"]
+    entry = result["comparisons"]["entries"]["v2-v2-rules"]
     assert (
         sum(len(entry[k]) for k in ("both_passed", "both_failed", "selected_only", "direct_only"))
         == 150
@@ -122,18 +113,18 @@ def test_incomplete_or_invalid_manifest(tmp_path):
     missing = validate_matrix(tmp_path)
     assert len(missing["groups"]) == 0 and "missing_or_invalid_exit_codes" in missing["blockers"]
     (tmp_path / "exit-codes.tsv").write_text(
-        "legacy-v1-rules-direct\t1\nlegacy-v1-rules-direct\t0\n"
-        "legacy-v2-sglang-direct\t2\n/private/path\t0\n"
+        "v2-v1-rules-direct\t1\nv2-v1-rules-direct\t0\nv2-v2-sglang-direct\t2\n/private/path\t0\n"
     )
     result = validate_matrix(tmp_path)
-    assert "legacy-v1-rules-direct:duplicate_exit" in result["blockers"]
-    assert "legacy-v1-rules-direct:exit_1" in result["blockers"]
-    assert "legacy-v2-sglang-direct:exit_2" in result["blockers"]
+    assert "v2-v1-rules-direct:duplicate_exit" in result["blockers"]
+    assert "v2-v1-rules-direct:exit_1" in result["blockers"]
+    assert "v2-v2-sglang-direct:exit_2" in result["blockers"]
     assert "v2-v2-rules-selected:missing_exit" in result["blockers"]
     assert "/private" not in str(result)
 
 
-def test_tampered_pairs_are_blocked(matrix, tmp_path):
+@pytest.mark.parametrize("round_index", [0, 1])
+def test_tampered_pairs_are_blocked(matrix, tmp_path, round_index):
     defects = {}
 
     def corrupt(name, reason, edit, *, sidecar=True):
@@ -145,94 +136,92 @@ def test_tampered_pairs_are_blocked(matrix, tmp_path):
                 edit(data)
             benchmark.write_report(tmp_path / path, data)
 
-    corrupt("legacy-v1-rules-selected", "wrong_version", lambda d: d.update(agent_version="v2"))
-    corrupt("legacy-v2-rules-selected", "wrong_dataset", lambda d: d.update(dataset="stale"))
-    corrupt("legacy-v1-sglang-selected", "wrong_model", lambda d: d.update(model_key="unrelated"))
-    corrupt(
-        "legacy-v1-rules-direct",
-        "wrong_summary",
-        lambda d: d["summary"]["overall"].update(passed=45),
-        sidecar=False,
-    )
-    corrupt("legacy-v2-rules-direct", "missing_or_duplicate_case", lambda d: d["replays"].pop())
-    corrupt("v2-v1-rules-selected", "run_id_mismatch", lambda d: d.update(run_id="0" * 32))
-    corrupt(
-        "v2-v1-rules-direct",
-        "wrong_grade",
-        lambda d: next(r for r in d["results"] if r["issues"]).update(issues=[]),
-        sidecar=False,
-    )
-    corrupt(
-        "v2-v2-rules-direct",
-        "changed_annotation",
-        lambda d: d["results"][0]["case"].update(question="private"),
-        sidecar=False,
-    )
-    corrupt("v2-v2-rules-selected", "wrong_commit", lambda d: d.update(commit="0" * 40))
-
     def clear_network(d):
         call = next(
             c for r in d["results"] for a in r["attempts"] for c in a["calls"] if c["accepted"]
         )
         call["network_response"] = False
 
-    corrupt("v2-v1-sglang-direct", "unverified_model_response", clear_network)
-    corrupt(
-        "v2-v2-sglang-direct", "wrong_diagnostic_summary", lambda d: d["summary"].update(passed=150)
-    )
+    if round_index == 0:
+        corrupt("v2-v1-rules-selected", "wrong_version", lambda d: d.update(agent_version="stale"))
+        corrupt("v2-v2-rules-selected", "wrong_dataset", lambda d: d.update(dataset="stale"))
+        corrupt("v2-v1-sglang-selected", "wrong_model", lambda d: d.update(model_key="unrelated"))
+        corrupt(
+            "v2-v1-rules-direct",
+            "wrong_summary",
+            lambda d: d["summary"]["overall"].update(passed=46),
+            sidecar=False,
+        )
+        corrupt("v2-v2-rules-direct", "missing_or_duplicate_case", lambda d: d["replays"].pop())
+    else:
+        corrupt("v2-v1-rules-selected", "run_id_mismatch", lambda d: d.update(run_id="0" * 32))
+        corrupt(
+            "v2-v1-rules-direct",
+            "wrong_grade",
+            lambda d: next(r for r in d["results"] if r["issues"]).update(issues=[]),
+            sidecar=False,
+        )
+        corrupt(
+            "v2-v2-rules-direct",
+            "changed_annotation",
+            lambda d: d["results"][0]["case"].update(question="private"),
+            sidecar=False,
+        )
+        corrupt("v2-v2-rules-selected", "wrong_commit", lambda d: d.update(commit="0" * 40))
+        corrupt("v2-v1-sglang-direct", "unverified_model_response", clear_network)
+        corrupt(
+            "v2-v2-sglang-selected",
+            "wrong_diagnostic_summary",
+            lambda d: d["summary"].update(passed=150),
+        )
     (tmp_path / "exit-codes.tsv").write_bytes((matrix / "exit-codes.tsv").read_bytes())
     (tmp_path / "extra.diagnostics.json").write_text("{}")
-    (tmp_path / "legacy-v2-sglang-direct.diagnostics.json").write_text("{}")
-    (tmp_path / "legacy-v2-sglang-direct.json").write_text('{"suite":1,"suite":2}')
+    (tmp_path / "v2-v2-sglang-direct.diagnostics.json").write_text("{}")
+    (tmp_path / "v2-v2-sglang-direct.json").write_text('{"suite":1,"suite":2}')
     result = validate_matrix(tmp_path)
     assert "unexpected_matrix_report" in result["blockers"]
-    assert "legacy-v2-sglang-direct:duplicate_json_key" in result["blockers"]
+    assert "v2-v2-sglang-direct:duplicate_json_key" in result["blockers"]
     for name, reason in defects.items():
         assert f"{name}:{reason}" in result["blockers"]
         assert name not in result["groups"]
     assert "private" not in str(result)
 
 
-def test_mixed_deployment_features_and_duplicate_run_are_not_paired(matrix, tmp_path):
-    names = [
-        "legacy-v1-sglang-selected",
-        "legacy-v1-sglang-direct",
-        "legacy-v2-sglang-selected",
-        "legacy-v2-sglang-direct",
-        "v2-v1-sglang-selected",
-        "v2-v2-sglang-selected",
-    ]
-    original = json.loads((matrix / f"{names[0]}.diagnostics.json").read_text())
-    for name in names:
-        report = json.loads((matrix / f"{name}.json").read_text())
-        traces = json.loads((matrix / f"{name}.diagnostics.json").read_text())
-        if name == names[1]:
-            traces["deployment"]["hardware"] = None
-        elif name == names[2]:
-            traces["features"]["review_search"] = not original["features"]["review_search"]
-        elif name == names[3]:
-            report["diagnostic_run_id"] = traces["run_id"] = original["run_id"]
-        elif name == names[4]:
-            traces["deployment"]["quantization"] = "1" * 64
-        elif name == names[5]:
-            traces["budget"]["steps"] += 1
-        benchmark.write_report(tmp_path / f"{name}.json", report)
-        benchmark.write_report(tmp_path / f"{name}.diagnostics.json", traces)
+@pytest.mark.parametrize(
+    "defect",
+    ["unknown_hardware", "mixed_features", "duplicate_run_id", "wrong_deployment", "wrong_budget"],
+)
+def test_mixed_deployment_features_and_duplicate_run_are_not_paired(matrix, tmp_path, defect):
+    first, other = "v2-v1-sglang-selected", "v2-v1-sglang-direct"
+    for suffix in (".json", ".diagnostics.json"):
+        src = matrix / (first + suffix)
+        (tmp_path / src.name).write_bytes(src.read_bytes())
+    report = json.loads((matrix / f"{other}.json").read_text())
+    traces = json.loads((matrix / f"{other}.diagnostics.json").read_text())
+    if defect == "unknown_hardware":
+        traces["deployment"]["hardware"] = None
+    elif defect == "mixed_features":
+        traces["features"]["review_search"] = not traces["features"]["review_search"]
+    elif defect == "duplicate_run_id":
+        original = json.loads((matrix / f"{first}.json").read_text())
+        report["diagnostic_run_id"] = traces["run_id"] = original["diagnostic_run_id"]
+    elif defect == "wrong_deployment":
+        traces["deployment"]["quantization"] = "1" * 64
+    elif defect == "wrong_budget":
+        traces["budget"]["steps"] += 1
+    benchmark.write_report(tmp_path / f"{other}.json", report)
+    benchmark.write_report(tmp_path / f"{other}.diagnostics.json", traces)
     (tmp_path / "exit-codes.tsv").write_bytes((matrix / "exit-codes.tsv").read_bytes())
     result = validate_matrix(tmp_path)
-    assert f"{names[1]}:unknown_hardware" in result["blockers"]
-    assert f"{names[2]}:mixed_features" in result["blockers"]
-    assert f"{names[3]}:duplicate_run_id" in result["blockers"]
-    assert f"{names[4]}:wrong_deployment" in result["blockers"]
-    assert f"{names[5]}:wrong_budget" in result["blockers"]
-    assert not result["comparisons"]["entries"] and not result["comparisons"]["versions"]
+    assert f"{other}:{defect}" in result["blockers"]
+    assert not result["comparisons"]["entries"]
 
 
 def test_no_model_success_from_renamed_rules(matrix, tmp_path):
     from hashlib import sha256
 
-    name = "legacy-v1-sglang-direct"
-    rules = "legacy-v1-rules-direct"
+    name = "v2-v1-sglang-direct"
+    rules = "v2-v1-rules-direct"
     model = json.loads((matrix / f"{name}.json").read_text())["model"]
     report = json.loads((matrix / f"{rules}.json").read_text())
     detail = json.loads((matrix / f"{rules}.diagnostics.json").read_text())
