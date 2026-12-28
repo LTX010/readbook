@@ -6,7 +6,8 @@ from ...language import DENY, VERBS, label
 from . import claims, ownership, records, speech
 from .discourse import Proof, name_reply, named, namesakes, reliable, stored_delivery, two_pronouns
 from .joins import ALIAS, TRANSFER, alias_evidence, item_path, normalize_item
-from .references import NAME, unique
+from .references import NAME, ambiguous_name, unique
+from .support import statements
 
 
 def sender(q, quotes):
@@ -238,6 +239,49 @@ def reported_transfer(q, quotes, text):
     )
 
 
+def beneficiary_followup(q, quotes):
+    """Bind a beneficiary and a yes/no follow-up to the same actor and event."""
+    request = re.fullmatch(
+        rf"({NAME})(给|为|替|帮|向)谁(\w{{1,4}}?)[过了](\w{{1,12}})[，,]"
+        r"(\w{1,4}?)[了过](\w{1,12})吗",
+        q,
+    )
+    if not request:
+        return None
+    actor, prep, action, item, follow, obj = request.groups()
+    if not named(actor):
+        return Proof(())
+    first = re.compile(rf"{actor}{prep}({NAME}){action}[了过]?{item}")
+    second = re.compile(
+        rf"(?:却|但|还|也|随后|又)?(?:{actor})?(没(?:有)?|并未|未|不曾|从未)?{follow}[了过]?{obj}"
+    )
+    recipients, answers = set(), []
+    for span, quote in quotes.items():
+        for sentence in statements(quote):
+            clauses = re.split("[，,]", sentence.rstrip("。！"), maxsplit=1)
+            who = first.fullmatch(clauses[0])
+            if not who or not reliable(clauses[0]):
+                continue
+            recipient = who[1]
+            if (
+                not named(recipient)
+                or recipient == actor
+                or re.search(".{2}[和与或].{2}|[将未要欲想拟]$", recipient)
+            ):
+                return Proof(())
+            recipients.add(recipient)
+            # Negation answers the second question. It cannot establish the
+            # first act, or license substituting another speaker or object.
+            if len(clauses) == 2 and (answer := second.fullmatch(clauses[1])):
+                answers.append((bool(answer[1]), Proof((span,))))
+    if len(recipients) != 1:
+        return Proof(())
+    recipient = recipients.pop()
+    if any(ambiguous_name(name, line) for name in (actor, recipient) for line in quotes.values()):
+        return Proof(())
+    return Proof.for_value(answers)
+
+
 def assess(question, quotes, text) -> Proof | None:
     """Delegate unknown requests. An empty proof vetoes weaker keyword matches."""
     q = question.strip().rstrip("？?")
@@ -260,6 +304,7 @@ def assess(question, quotes, text) -> Proof | None:
         lambda: stored_delivery(q, quotes),
         lambda: implied_alias(q, quotes),
         lambda: reported_transfer(q, quotes, text),
+        lambda: beneficiary_followup(q, quotes),
         lambda: sender(q, quotes),
         lambda: transfer_chain(q, quotes),
         lambda: instructor(q, quotes),

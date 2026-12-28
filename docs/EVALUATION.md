@@ -90,6 +90,8 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 ENABLE_INFERENCE=0 python -m pytest -q -rs --tb=short tests/agent/test_review_contracts.py tests/regression/test_review_evidence.py tests/integration/test_review_workflow.py
 ```
 
+[#54](https://github.com/LTX010/readbook/pull/54) 首轮返工另加 33 项跨分句核验回归，在 [070bfc3](https://github.com/LTX010/readbook/commit/070bfc3288855f5d1e6c9ff016c52311bc4b7e7d) 上 15 项失败，修复后上述三个文件共 462 项通过。本地按双入口命令只运行 `--engine rules`。V2 划选从 133/150 恢复至 135/150，直接提问从 118/150 恢复至 120/150，每入口未读后文替换 150/150。V1 划选 45/45、直接提问 42/45。两套题集各入口逐题判分、状态和引文均与 `003ffa8` 一致。独立复测和真实模型仍待验证。
+
 先按上节运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
 
 下面沿用 8 组对照里的默认配置作为补查开、重选关组。每份报告只计分一次。文件名中的两位数字依次表示补查和重选。

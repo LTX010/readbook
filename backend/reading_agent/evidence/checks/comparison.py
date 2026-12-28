@@ -3,7 +3,7 @@
 import re
 
 from ...contracts import ReviewResult
-from ...language import UNCERTAIN, label
+from ...language import DENY, UNCERTAIN, label
 
 TIME = re.compile(
     r"(?:[01]?\d|2[0-3])[:：][0-5]\d|"
@@ -13,6 +13,7 @@ STAMP = re.compile(
     rf"(?:凌晨|清晨|上午|中午|下午|晚上)?(?:{TIME.pattern})"
     r"(?:半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}分?)?"
 )
+TIME_COMPLEMENT = re.compile(rf"(?:时间|时刻|钟点)(?:是|为|在|[：:])\s*{STAMP.pattern}整?[。；！]?")
 UNCONFIRMED = re.compile(
     "并非|并未|没有|未曾|不是|并不|从未|[未没][在于到]|如果|假如|打算|计划|预计|已撤回|尚未|未能|未获证实|传闻|传说|据称|据传|可能|怀疑|未必"
 )
@@ -92,12 +93,23 @@ def _matches(event, text, stamp=TIME):
 
 
 def _timed_event(parts, line):
-    # A timestamp attached to another action in the same sentence is not
-    # evidence for this one. Apply the same test to leads and complete pairs.
-    return any(
-        TIME.search(clause) and all(_matches(part, clause, STAMP) for part in parts)
-        for clause in re.split("[，,]", line)
-    )
+    # A bare clock attribute can finish the preceding clause. Never associate
+    # another event's timestamp merely because it occurs in the same sentence.
+    clauses = re.split("[，,]", line)
+    for index, clause in enumerate(clauses):
+        if not all(_matches(part, clause, STAMP) for part in parts):
+            continue
+        if TIME.search(clause):
+            return True
+        if (
+            index + 1 < len(clauses)
+            and TIME_COMPLEMENT.fullmatch(clauses[index + 1])
+            and _event_text(clause).endswith(tuple(parts))
+            and not DENY.search(clause)
+            and "未" not in clause
+        ):
+            return True
+    return False
 
 
 def _related(claim, record, event):

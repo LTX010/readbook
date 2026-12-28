@@ -1223,3 +1223,83 @@ def test_registered_and_displayed_kinds_agree_with_attribution(line, kind):
     session, spans = observed("何云说了什么？", [line], "何云")
     assert session.evidence["E1"].kind == kind
     assert session.tools.verify(spans)[0]["kind"] == kind
+
+
+@pytest.mark.parametrize("suffix", ["时间为09:15。", "时刻是九点一刻。", "时间：上午九点十五分。"])
+def test_explicit_clock_complement_belongs_to_the_preceding_action(suffix):
+    lines = ["柜员寄出蓝色包裹，" + suffix, "邮局记录显示蓝色包裹于九点半寄出。"]
+    q = "包裹的寄出时间和邮局记录相符吗？"
+    require(q, lines, [0, 1], "蓝色包裹")
+    other = lines[0].split("，")[0] + "，时间为十点。"
+    session, spans = observed(q, [*lines, other], "蓝色包裹")
+    assert review_candidates(session).code == "conflict"
+    assert not verify_group(session, spans[:2])
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "柜员寄出蓝色包裹，签收时间为九点。",
+        "柜员寄出蓝色包裹，九点开门。",
+        "柜员寄出蓝色包裹，又登记了信件，时间为九点。",
+        "柜员寄出蓝色包裹后退回了柜台，时间为九点。",
+        "柜员寄出蓝色包裹。时间为九点。",
+        "柜员未寄出蓝色包裹，时间为九点。",
+        "柜员寄出蓝色包裹，时间为九点或十点。",
+        "柜员打算寄出蓝色包裹，时间为九点。",
+    ],
+)
+def test_clock_complement_cannot_borrow_another_action(first):
+    q = "包裹的寄出时间和邮局记录相符吗？"
+    lines = [first, "邮局记录显示蓝色包裹于九点半寄出。"]
+    session, _ = observed(q, lines, "蓝色包裹")
+    assert review_candidates(session).code in {"unverified", "conflict"}
+
+
+@pytest.mark.parametrize(
+    "q,line",
+    [
+        ("罗师傅给谁修理过车轮，收了工钱吗？", "罗师傅给顾林修理了车轮，却没收工钱。"),
+        ("邱宁为谁清洗过地毯，开了票据吗？", "邱宁为叶云清洗了地毯，还开了票据。"),
+        ("左明替谁整理了书架，领了奖品吗？", "左明替白舟整理了书架，但没有领奖品。"),
+    ],
+)
+def test_followup_can_affirm_or_deny_the_second_action(q, line):
+    require(q, [line], [0])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "罗师傅给顾林修理了车轮。",
+        "罗师傅给顾林修理了车轮，却没收材料费。",
+        "罗师傅给顾林修理了车轮，顾林却没收工钱。",
+        "顾林给罗师傅修理了车轮，却没收工钱。",
+        "罗师傅没给顾林修理车轮，却收了工钱。",
+        "罗师傅给顾林修理了车轮，可能没收工钱。",
+        "罗师傅给顾林修理了车轮，打算收工钱。",
+        "罗师傅给顾林修理了车轮，工钱由别人收了。",
+        "罗师傅给顾林修理了车轮。另一位师傅收了工钱。",
+        "罗师傅给顾林和姜云修理了车轮，却没收工钱。",
+        "罗师傅给顾林修理了车轮，却没收工钱。罗师傅给顾林修理了车轮，收了工钱。",
+    ],
+)
+def test_followup_needs_both_predicates_and_the_same_actor(line):
+    session, _ = observed("罗师傅给谁修理过车轮，收了工钱吗？", [line], "罗师傅")
+    assert review_candidates(session).code == "unverified"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "罗师傅给顾林修理了车轮，收了工钱。",
+        "罗师傅给陈丽修理了车轮。",
+        "另一位罗师傅住在北边。",
+        "另一位顾林住在楼下。",
+    ],
+)
+def test_competing_followup_or_recipient_blocks_the_selected_answer(other):
+    lines = ["罗师傅给顾林修理了车轮，却没收工钱。", other]
+    session, spans = observed("罗师傅给谁修理过车轮，收了工钱吗？", lines, "罗师傅")
+    assert review_candidates(session).code in {"unverified", "conflict"}
+    assert not verify_group(session, spans[:1])

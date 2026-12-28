@@ -547,3 +547,37 @@ def test_silver_key_api_review_and_rewind(tmp_path, monkeypatch, selected):
                 if model:
                     assert model.stages.count("review_search") == int(repair)
                     assert len(model.selections) == 1 + (mode == "reselect")
+
+
+@pytest.mark.parametrize("highlight", [False, True])
+@pytest.mark.parametrize(
+    "anchor,question,lines,wrong",
+    [
+        (
+            "通告",
+            "通告的发出时间与值班记录一致吗？",
+            ["文员发出通告，时间为08:20。", "值班记录显示通告于八点二十分发出。"],
+            "文员发出通告，开会时间为08:20。",
+        ),
+        (
+            "姜叔",
+            "姜叔给谁修补过雨伞，收了酬金吗？",
+            ["姜叔给陶平修补了雨伞，却没收酬金。"],
+            "姜叔给陶平修补了雨伞，陶平收了酬金。",
+        ),
+    ],
+)
+def test_same_event_across_clauses_at_both_entries(ask, highlight, anchor, question, lines, wrong):
+    selected = anchor if highlight else False
+    for first, expected in [(lines[0], lines), (wrong, [])]:
+        text = "\n".join([first, *lines[1:]])
+        model = Model(answer("G1"), actions=[SEARCH, END], anchor=anchor)
+        for adapter in (None, model):
+            result = ask(adapter, text=text, q=question, selected=selected)
+            assert result["fallback"] is None
+            assert [item["text"] for item in result["items"]] == expected
+            assert all(text[i["start"] : i["end"]] == i["text"] for i in result["items"])
+        assert len(model.selections) == int(bool(expected))
+        assert "review_search" not in model.stages
+    early = ask(text="\n".join(lines), q=question, selected=selected, cursor=lines[0].index("，"))
+    assert not early["items"]
