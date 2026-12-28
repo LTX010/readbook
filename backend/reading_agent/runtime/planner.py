@@ -3,7 +3,8 @@
 import re
 
 from ..contracts import Rejected, Span, ToolAction
-from ..evidence.checks import direct, handoff, numbered, roles
+from ..evidence.checks import direct, grounding, handoff, numbered, roles
+from ..evidence.checks.joins import secondary_clue
 from ..evidence.checks.references import certain
 from ..evidence.checks.relations import relation_filter
 from ..evidence.checks.role_chain import review_occupations
@@ -45,6 +46,30 @@ def previous_lookup(question, anchor):
     )
 
 
+def minimum_goals(session):
+    """Count dependencies in the question only, without inspecting the lookup results."""
+    if (
+        session.requires_third
+        or review_occupations(session.question, {}) is not None
+        or grounding.referred_object(session.cleaned_question, {}) is not None
+    ):
+        return 3
+    _, role = session.role
+    if role:
+        return len(role.roles) + int(role.verb != "identity")
+    if (
+        session.handoff
+        or handoff.passive_request(session.question)
+        or numbered.reference(session.question)
+        or (
+            direct.ROLE_HEAD.match(session.cleaned_question)
+            and len(question_parts(session.question)) > 1
+        )
+    ):
+        return 2
+    return 1
+
+
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):
     """A model may propose an anchor, but only the prefix can grant it."""
     tools = session.tools
@@ -65,11 +90,9 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
         "tools": offered,
         "remaining": session.remaining,
     }
-    # Two relations and an attribute can be phrased as only two questions.
-    # The existing coverage contract needs three facts. The model determines
-    # their wording and how to find them, and can still finish early.
-    if review_occupations(session.question, {}) is not None:
-        payload["minimum_goals"] = 3
+    # Leave the facts, tool choices and early stopping decision to the model.
+    if (count := minimum_goals(session)) > 1:
+        payload["minimum_goals"] = count
     raw = await model.understand(payload)
     session.checkpoint(guard)
     plan = TaskPlan.model_validate(raw)
@@ -133,6 +156,42 @@ def followup_terms(session):
     return {eid: sorted(terms) for eid, terms in (preferred or options).items()}
 
 
+def sourced_terms(session):
+    """Keep the source even when the first lookup had no person as its anchor."""
+    step = session.observations[-1]
+    if not step["ids"] or step["tool"] not in {"search", "person", "relations"}:
+        return {}
+    seen = {s["term"] for s in session.observations}
+    terms = {}
+
+    if task := session.handoff or handoff.passive_request(session.question):
+        for eid, recipient, _, _ in handoff.origins(session, task):
+            if eid in step["ids"] and recipient not in seen:
+                terms.setdefault(eid, set()).add(recipient)
+    elif session.requires_third and step["source"]:
+        for eid in step["ids"]:
+            word = secondary_clue(session.followup[2], step["term"], session.quote(eid))
+            if word and word not in seen and len(word) <= 24:
+                terms.setdefault(eid, set()).add(word)
+    elif not step["source"] and (role := direct.ROLE_HEAD.match(session.cleaned_question)):
+        for eid in step["ids"]:
+            for name in roles.bindings(step["term"], role[2], session.quote(eid)):
+                if name not in seen:
+                    terms.setdefault(eid, set()).add(name)
+    elif step["source"] and grounding.referred_object(session.cleaned_question, {}) is not None:
+        # A follow-up can explicitly name the object found in the preceding passage.
+        tail = question_parts(session.question)[-1]
+        for eid in step["ids"]:
+            line = session.quote(eid)
+            if step["term"] not in line or not certain(line) or DENY.search(line):
+                continue
+            for size in range(min(24, len(tail)), 1, -1):
+                if tail[:size] in line and tail[:size] not in seen:
+                    terms.setdefault(eid, set()).add(tail[:size])
+                    break
+    return {eid: sorted(words) for eid, words in terms.items()} or followup_terms(session)
+
+
 async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: int, *, source=None):
     """Ask for exactly one action. Goals never authorize arbitrary terms."""
     session.tools.calls.append("replan" if source is not None else "plan")
@@ -187,7 +246,7 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         source is None
         and session.observations
         and len(session.plan.goals) > 1
-        and (terms := followup_terms(session))
+        and (terms := sourced_terms(session))
     ):
         payload["followup_terms"] = terms
     if trace := observer.get():

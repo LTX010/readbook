@@ -55,7 +55,7 @@ def test_search_hops_and_explicit_group_choice_after_rewind(
             assert lines[-1] not in str(data)
         if stage == "TaskPlan":
             bounds = schema["properties"]["goals"]
-            assert bounds["minItems"] == (3 if lines == FIELD else 1)
+            assert bounds["minItems"] == len(goals)
             assert bounds["maxItems"] == 3
             return {"anchor": data["anchor"], "intent": "search", "goals": goals}
         if stage == "ToolAction":
@@ -194,3 +194,94 @@ def test_group_is_not_an_automatic_answer(tmp_path, outcome):
     assert ("Reflection" in calls) == (outcome not in {"finish", "denied"})
     assert result["engine"] == "model" and result["fallback"] is None
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize(
+    "question,lines,targets,anchor",
+    [
+        (
+            "林岸把航图封进几号木箱，后来这个木箱被送到哪里？",
+            ["林岸把航图封进十七号木箱。", "十七号木箱被送到了海事馆。"],
+            ["十七号木箱"],
+            "林岸",
+        ),
+        (
+            "接过周杉手册的人把它放在哪里？",
+            ["手册由周杉交给梁予。", "梁予把手册放进了储物柜。"],
+            ["梁予"],
+            "周杉",
+        ),
+        (
+            "齐星把灯笼交给谁，对方以什么化名发表诗集？",
+            ["齐星把灯笼交给靳池。", "靳池的化名是苍羽。", "苍羽发表了诗集。"],
+            ["靳池", "苍羽"],
+            "齐星",
+        ),
+        (
+            "程羽的老师从背包里发现了什么，徽章正面还有什么？",
+            ["程羽的老师是白梨。", "白梨从背包里发现了一枚徽章。", "徽章正面还刻着白鹤。"],
+            ["白梨", "徽章"],
+            "程羽",
+        ),
+    ],
+)
+def test_shortest_plan_and_first_legal_search_keep_source_across_chapters(
+    tmp_path, selected, question, lines, targets, anchor
+):
+    """A decoder choosing the first search must not repeat the root when a clue exists."""
+
+    def reply(stage, schema, data):
+        if not full:
+            assert lines[-1] not in str(data)
+        if stage == "TaskPlan":
+            bounds = schema["properties"]["goals"]
+            goals = [f"目标{i}" for i in range(bounds["minItems"])]
+            if "几号" in question:
+                assert bounds["maxItems"] == 2
+            return {"anchor": data["anchor"], "intent": "search", "goals": goals}
+        if stage == "ToolAction":
+            if not data["observations"]:
+                return {"tool": "search"}
+            root, *hops = schema["anyOf"]
+            if "search" in root["properties"]["tool"]["enum"]:
+                return {"tool": "search"}
+            assert root["properties"]["tool"]["enum"] == ["finish"]
+            if data.get("review"):
+                return {"tool": "finish"}
+            fields = next(
+                h["properties"] for h in hops if "search" in h["properties"]["tool"]["enum"]
+            )
+            (eid,) = fields["source"]["enum"]
+            (term,) = fields["term"]["enum"]
+            assert eid in data["observations"][-1]["ids"] and term in data["evidence"][eid]
+            trail.append(term)
+            return {"tool": "search", "source": eid, "term": term}
+        if stage == "Analysis":
+            ids = schema["properties"]["support"]["items"]["items"]["enum"]
+            return {"support": [ids for _ in data["goals"]]}
+        assert stage == "Reflection"
+        if len(data["evidence"]) < len(data["goals"]):
+            return {"status": "INSUFFICIENT"}
+        ids = list(data.get("joint_candidates", {})) or list(data["evidence"])
+        return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
+
+    text = "\n第二章 途中\n".join(lines)
+    start = text.index(anchor)
+    selection = Span(start, start + len(anchor)) if selected else None
+    store = Store(tmp_path, "test")
+    with closing(store.db):
+        book = store.add("途中.txt", text.encode())
+        for full, cursor in [(True, len(text)), (False, text.index(lines[-1]))]:
+            book = store.progress(
+                book["id"], Change(revision=book["revision"], cursor=cursor, confirm=True)
+            )
+            trail = []
+            result = asyncio.run(ask(store, book, question, selection, reply))
+            assert trail == targets
+            assert result["engine"] == "model" and result["fallback"] is None
+            assert len(result["steps"]) == len(lines)
+            assert result["status"] == ("EVIDENCE" if full else "INSUFFICIENT")
+            assert [item["text"] for item in result["items"]] == (lines if full else [])
+            if full:
+                assert result["tools"].count("select") == 1

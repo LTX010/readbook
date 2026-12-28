@@ -4,7 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.reading_agent.llm.schemas import Analysis, Reflection, action_schema, output_schema
+from backend.reading_agent.llm.schemas import (
+    Analysis,
+    Reflection,
+    TaskPlan,
+    action_schema,
+    output_schema,
+)
 from backend.reading_agent.runtime import planner
 
 
@@ -78,3 +84,55 @@ def test_only_sourced_groups_narrow_analysis_and_first_selection(source):
     payload["review"] = {"code": "incomplete_selection"}
     choices = output_schema(Reflection, payload)["$defs"]["Choice"]["properties"]["id"]
     assert choices["enum"] == [*evidence, "G1"]
+
+
+@pytest.mark.parametrize(
+    "question,maximum",
+    [
+        ("修好旧钟的是哪位？", 1),
+        ("谁把水壶借给了白林？", 1),
+        ("许洛修好旧钟了吗？", 1),
+        ("许洛修好旧钟了吗，钟表后来送去了哪里？", 3),
+        ("白林把水壶借给谁，对方又交给了谁？", 3),
+    ],
+)
+def test_one_question_does_not_force_a_chain_or_collapse_other_followups(question, maximum):
+    plan = output_schema(TaskPlan, {"question": question})["properties"]["goals"]
+    assert (plan["minItems"], plan["maxItems"]) == (1, maximum)
+
+
+def test_actor_choice_needs_explicit_support_and_can_still_abstain():
+    data = {
+        "question": "修好旧钟的是哪位？",
+        "goals": ["维修者"],
+        "evidence": {"E1": "任松捡到旧钟。", "E2": "唐云修好了旧钟。"},
+        "can_replan": False,
+    }
+    ids = output_schema(Analysis, data)["properties"]["support"]["items"]
+    assert ids["maxItems"] == 1 and ids["items"]["enum"] == ["E1", "E2"]
+    data["support"] = [["E2"]]
+    decision = output_schema(Reflection, data)
+    assert decision["$defs"]["Choice"]["properties"]["id"]["enum"] == ["E2"]
+    assert decision["anyOf"][0]["properties"]["items"]["maxItems"] == 1
+    data["support"] = [[]]
+    (abstain,) = output_schema(Reflection, data)["anyOf"]
+    assert set(abstain["properties"]["status"]["enum"]) == {"INSUFFICIENT", "CONFLICT"}
+
+
+def test_review_only_offers_the_recipient_in_the_authorized_source():
+    data = {
+        "anchor": "夏云",
+        "tools": ["search"],
+        "evidence": {"E1": "夏云把油灯交给朱宏。", "E2": "星图由夏云递给卫谦。"},
+        "followup_terms": {"E1": ["朱宏"]},
+        "replan_source": "E2",
+        "review": {"missing_facts": ["recipient_action"]},
+    }
+    root, hop = action_schema(data)["anyOf"]
+    assert root["properties"]["tool"]["enum"] == ["finish"]
+    assert hop["properties"]["source"]["enum"] == ["E2"]
+    assert hop["properties"]["term"]["enum"] == ["卫谦"]
+    data["review"] = {"missing_facts": ["time_source"]}
+    _, other = action_schema(data)["anyOf"]
+    assert other["properties"]["source"]["enum"] == ["E2"]
+    assert "enum" not in other["properties"]["term"]
