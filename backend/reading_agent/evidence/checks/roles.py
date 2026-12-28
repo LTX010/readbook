@@ -7,7 +7,7 @@ from ...contracts import ReviewResult
 from ...language import DENY, VERBS, label
 from .discourse import NAME_FIELD
 from .joins import ALIAS, TRANSFER, normalize_item, owns_alias
-from .references import NAME, ROLE, TITLES, certain, role_terms, unique
+from .references import NAME, ROLE, TITLES, ambiguous_name, certain, role_terms, unique
 
 GIVE = VERBS["GIVE"]
 ITEM = r"[\w·]{1,12}?"
@@ -148,26 +148,30 @@ def people(who, role, line):
                 yield m[1]
 
 
-def action(request, endpoint, line):
+def _participants(request, endpoint, line):
     if request.verb == "identity" or not certain(line) or DENY.search(line):
-        return False
-
-    def matches(left, right):
-        actor, person = (right, left) if request.incoming else (left, right)
-        return actor == endpoint and named(person) and person != actor
-
+        return
     if not request.item:
         verb = {"帮助": "帮助[过了]?|帮[了过]", "救了": "救[了过]"}.get(
             request.verb, request.verb + "过?了?"
         )
         pattern = rf"(?:^|[，。；])({NAME})(?:曾经|曾|以前)?(?:{verb})({NAME})(?=[，。；！]|$)"
-        return any(matches(*pair) for pair in re.findall(pattern, line))
-    return any(
-        matches(edge["actor"], edge["recipient"])
-        and normalize_item(edge["item"]) == request.item
-        and request.verb in ("给", transfer_verb(line, edge))
-        for edge in TRANSFER.finditer(line)
-    )
+        pairs = re.findall(pattern, line)
+    else:
+        pairs = (
+            (edge["actor"], edge["recipient"])
+            for edge in TRANSFER.finditer(line)
+            if normalize_item(edge["item"]) == request.item
+            and request.verb in ("给", transfer_verb(line, edge))
+        )
+    for left, right in pairs:
+        actor, person = (right, left) if request.incoming else (left, right)
+        if actor == endpoint and named(person) and person != actor:
+            yield person
+
+
+def action(request, endpoint, line):
+    return any(_participants(request, endpoint, line))
 
 
 def chain(request, term, quotes):
@@ -194,19 +198,30 @@ def chain(request, term, quotes):
 
 
 def walk(request, term, quotes):
+    owner = term
     result = chain(request, term, quotes)
     if result is None:
         return ReviewResult("conflict")
     if result[2]:
         return []
     path, term, _ = result
+    if any(ambiguous_name(name, line) for name in (owner, term) for line in quotes.values()):
+        return ReviewResult("conflict")
     if request.verb == "identity":
         # A title can link two explicit occurrences of "王老师" but cannot
         # supply a person's name. A declared pen name is a separate fact.
         if TITLE.search(term) and not re.fullmatch(LABEL, request.roles[-1]):
             return []
         return sorted(set(path))
-    return unique((*path, span) for span, line in quotes.items() if action(request, term, line))
+    # A single paragraph may contain competing recipients at identical offsets.
+    answers = [
+        (span, person)
+        for span, line in quotes.items()
+        for person in _participants(request, term, line)
+    ]
+    if len({person for _, person in answers}) > 1:
+        return ReviewResult("conflict")
+    return unique((*path, span) for span, _ in answers)
 
 
 def transfer_verb(line, edge):

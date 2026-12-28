@@ -5,8 +5,9 @@ from dataclasses import dataclass
 
 from ...contracts import ReviewResult
 from ...language import DENY, UNCERTAIN, VERBS, label
-from .comparison import STAMP
+from .comparison import STAMP, minutes
 from .joins import TRANSFER, normalize_item
+from .references import ambiguous_name
 
 GIVE = VERBS["GIVE"]
 NAME = r"[\w·]{2,6}?"
@@ -109,16 +110,22 @@ def _action_match(task, person, item, quote):
     return re.search(predicate, quote)
 
 
-def _conflict(session, person, item, transfer_end, action_start):
+def _conflict(session, task, person, item, transfer_end, action_start):
     # Only inspect observed passages. No extra book text or hidden suffix is
     # available to disambiguate a namesake or establish uninterrupted custody.
     name = re.escape(person)
-    ambiguity = re.compile(rf"(?:同名的?|另一个|两位|两个){name}|{name}(?:有同名|是同名)")
+    giver = task.giver or task.joined.removesuffix(item)
+    actor, obj = re.escape(giver), re.escape(item)
+    denial = r"(?:并未|没有|从未|未曾|不曾|否认|没)"
+    denied = re.compile(
+        rf"(?:{actor}{denial}[把将]{obj}|{obj}{denial}(?:被|由){actor})"
+        rf"(?:{task.verb or GIVE})了?{name}(?=[，。；！]|$)"
+    )
     when = r"(?:随后|后来|接着|然后|之后)?"
     next_giver = re.compile(rf"{when}{name}{when}[又再]?")
     for eid, span in session.spans.items():
         quote = session.quote(eid)
-        if ambiguity.search(quote):
+        if ambiguous_name(person, quote) or ambiguous_name(giver, quote) or denied.search(quote):
             return True
         # The handoff or the action can share its paragraph with another transfer.
         for other in TRANSFER.finditer(quote):
@@ -167,32 +174,6 @@ def unresolved_destination(question):
     )
 
 
-def _hour(stamp):
-    match = re.fullmatch(
-        r"(凌晨|清晨|上午|中午|下午|晚上)?([零〇一二两三四五六七八九十\d]+)(?:[点时]|[:：]\d\d)",
-        stamp,
-    )
-    if not match:
-        return None
-    day, hour = match.groups()
-    if hour.isdecimal():
-        value = int(hour)
-    else:
-        digits = "零一二三四五六七八九"
-        hours = [
-            *digits,
-            "十",
-            *("十" + d for d in digits[1:]),
-            "二十",
-            *("二十" + d for d in digits[1:4]),
-        ]
-        hour = hour.replace("两", "二").replace("〇", "零")
-        if hour not in hours:
-            return None
-        value = hours.index(hour)
-    return value + 12 if day in {"中午", "下午", "晚上"} and value < 12 else value
-
-
 def _chronological(first, second):
     if EARLIER.search(second):
         return False
@@ -203,11 +184,11 @@ def _chronological(first, second):
         return True
     if len(before) != 1 or len(after) != 1:
         return False
-    a, b = _hour(before[0]), _hour(after[0])
+    a, b = minutes(before[0]), minutes(after[0])
     return a is not None and b is not None and a < b
 
 
-def origins(session, task):
+def _transfers_for_request(session, task):
     for eid in session.spans:
         quote = session.quote(eid)
         if label(quote) != "QUOTE" or DENY.search(quote) or UNCERTAIN.search(quote):
@@ -222,22 +203,26 @@ def origins(session, task):
                 continue
             if person in {actor, "某人", "对方", "别人", "他人", "自己"}:
                 continue
-            if session.tools.term and session.tools.term not in (
-                actor,
-                item,
-                person,
-                match["recipient"],
-            ):
-                continue
-            yield eid, person, item, session.spans[eid][0] + match.end()
+            anchors = (actor, item, person, match["recipient"])
+            yield (eid, person, item, session.spans[eid][0] + match.end()), anchors
+
+
+def origins(session, task):
+    for origin, anchors in _transfers_for_request(session, task):
+        if not session.tools.term or session.tools.term in anchors:
+            yield origin
 
 
 def assess(session, task):
     """Return a path, a blocking conflict, or a reliable lead for one search."""
-    matches = list(origins(session, task))
+    # A selected recipient can anchor retrieval, but cannot remove a
+    # competing recipient from the observed evidence.
+    matches = list(_transfers_for_request(session, task))
     if len(matches) != 1:
         return ReviewResult("conflict" if matches else "unverified")
-    source, person, item, boundary = matches[0]
+    (source, person, item, boundary), anchors = matches[0]
+    if session.tools.term and session.tools.term not in anchors:
+        return ReviewResult("unverified")
     name, obj = re.escape(person), re.escape(item)
     passive = re.compile(rf"{obj}(?:被|由){name}(?={task.action})")
     destinations = []
@@ -246,6 +231,8 @@ def assess(session, task):
         normalized = passive.sub(person + "把" + item, quote)
         normalized = WHEN.sub("", normalized)
         if match := _action_match(task, person, item, normalized):
+            if task.action != "repay" and re.search("或|还是|也许|不详|另一个", match[1]):
+                return ReviewResult("conflict")
             if start < boundary or not _chronological(session.quote(source), quote):
                 return ReviewResult("conflict")
             # A destination found by a follow-up must depend on the transfer,
@@ -262,13 +249,13 @@ def assess(session, task):
             and task.action in quote
             and (
                 EARLIER.search(quote)
-                or re.search("之前|早已|已经转交|从未|否认|未曾|没有把", quote)
+                or re.search("之前|早已|已经转交|从未|否认|未曾|并未|没有[把将]", quote)
                 or quote.count(task.action) > 1
             )
         ):
             return ReviewResult("conflict")
     until = destinations[0][1] if destinations else session.tools.prefix.scope.cursor
-    if len(destinations) > 1 or _conflict(session, person, item, boundary, until):
+    if len(destinations) > 1 or _conflict(session, task, person, item, boundary, until):
         return ReviewResult("conflict")
     for eid, (start, _) in session.spans.items():
         for match, actor, goods, _, _ in transfers(session.quote(eid)):

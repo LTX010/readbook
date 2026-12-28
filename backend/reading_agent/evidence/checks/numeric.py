@@ -2,7 +2,7 @@
 
 import re
 
-from ...language import DENY, label
+from ...language import DENY, UNCERTAIN, label
 from .joins import NUM, nearby
 
 AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块钱?|万|亿|两(?:银子)?|钱|[金银]币?|币)")
@@ -78,7 +78,8 @@ def minimum_check(question):
     named = re.match(r"^([\w·]{2,6}?)(?:在(?:测验|测试)(?:时|中)?)?(?:曾经|曾)?说", question)
     if named:
         speaker = re.compile(
-            rf"(?:^|[，,：:“”「」]){re.escape(named[1])}([\w·]{{0,10}}?)(?:{SPEECH.pattern})"
+            rf"(?:^|[，,：:“”「」]){re.escape(named[1])}"
+            rf"((?:曾经|曾|郑重地?|低声|轻声|明确|反复|当场|公开){{0,2}})(?:{SPEECH.pattern})"
         )
 
     def supported(sentence):
@@ -173,7 +174,7 @@ def preceding_price(quotes, text, anchor):
     return price
 
 
-def bid_answer(term, question, quotes, text):
+def bid_answer(term, question, quotes, text, *, review=False):
     """A price and its speaker may be separated by a short audience reaction."""
     if not is_bid_question(question):
         return None
@@ -188,6 +189,10 @@ def bid_answer(term, question, quotes, text):
         binding = amount or speaker.search(statement)
         if not binding:
             continue
+        if review and (
+            UNCERTAIN.search(statement) or "预计" in statement or len(direct.findall(statement)) > 1
+        ):
+            return []
         # An aside about the bidder's remaining money can contain a negation.
         claim = statement[: binding.end()]
         if DENY.search(claim) or re.search(rf"未(?:{BID.pattern})|起拍价|假如|假设", claim):
@@ -201,7 +206,19 @@ def bid_answer(term, question, quotes, text):
     path = candidates[0]
     person, lot = bid_parties(term, question)
     for span, line in quotes.items():
-        if span <= path[-1] or not DISPUTED.search(line):
+        if span <= path[-1]:
+            continue
+        if (
+            review
+            and lot
+            and re.search(
+                rf"(?:^|[，,。；]){person}(?:并未|从未|未曾|没(?:有)?|不曾)"
+                rf"(?:为|给|对){re.escape(lot)}(?:{BID.pattern})",
+                line,
+            )
+        ):
+            return []
+        if not DISPUTED.search(line):
             continue
         same = re.search(person, line) and (not lot or lot in line)
         adjacent = not text[path[-1][1] : span[0]].strip()
@@ -212,15 +229,20 @@ def bid_answer(term, question, quotes, text):
     return list(path)
 
 
-def measurement_answer(term, question, quotes, text):
+def measurement_answer(term, question, quotes, text, *, review=False):
     """A reply may omit the referent. Never add a span omitted by the model."""
     measurement = MEASUREMENT.search(question) and not MINIMUM.search(question)
-    unit = re.search(r"(?:几|多少)(分钟|\w)", question) if measurement else None
+    units = r"分钟|小时|公里|公斤|\w" if review else r"分钟|\w"
+    unit = re.search(rf"(?:几|多少)({units})", question) if measurement else None
     if not unit:
         return None
     owner = re.match(r"^([\w·]{2,6}?)(?:的|在)?(?:测得|测出|测试|测验|测量)", question)
     if owner:
         term = owner[1]
+    reading = re.compile(
+        rf"(?:^|[，。；]){re.escape(term)}(?:的|在测试中|测试|测验|测试时|这次|此次|最后|最终)*"
+        rf"(?:测[得出]|测试|测验|成绩|得分|读数|得)[了是为：:\s]*{reading_pattern(unit[1])}"
+    )
     candidates = []
     for anchor, statement in quotes.items():
         if term not in statement:
@@ -235,11 +257,13 @@ def measurement_answer(term, question, quotes, text):
             continue
         # Mask requirements for matching only. Keep the original quotation intact.
         observed = requirement_pattern(unit[1]).sub("，", statement)
-        if re.search(
-            rf"(?:^|[，。；]){re.escape(term)}(?:的|在测试中|测试|测验|测试时|这次|此次|最后|最终)*"
-            rf"(?:测[得出]|测试|测验|成绩|得分|读数|得)[了是为：:\s]*{reading_pattern(unit[1])}",
-            observed,
+        if review and (
+            UNCERTAIN.search(statement) or DISPUTED.search(statement) or "预计" in statement
         ):
+            continue
+        if reading.search(observed):
+            if review and len(reading.findall(observed)) > 1:
+                return []
             candidates.append((anchor,))
             continue
         for span, reply in quotes.items():

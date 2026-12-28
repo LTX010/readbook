@@ -84,6 +84,18 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 复核补查、重选和长期记忆
 
+阶段 C [#46](https://github.com/LTX010/readbook/issues/46) 的固定候选、双入口和故障注入可离线复现。把下列三个测试文件放到 [003ffa8](https://github.com/LTX010/readbook/commit/003ffa86c21a64bbc2121560fdcc4c15530aab47) 的隔离副本，在相同环境运行。58 项新增用例在基底上 16 项通过、42 项失败，修复后 58 项通过。含原有回归共 429 项通过。银钥匙样例经 HTTP 在读点 31、11、31 回放，核对查找与选证次数、引文位置和语气。以上仅为规则和可控模型结果，冻结集双入口、未读替换及真实 SGLang 四组对照由独立评测补验。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q -rs --tb=short tests/agent/test_review_contracts.py tests/regression/test_review_evidence.py tests/integration/test_review_workflow.py
+```
+
+[#54](https://github.com/LTX010/readbook/pull/54) 首轮返工另加 33 项跨分句核验回归，在 [070bfc3](https://github.com/LTX010/readbook/commit/070bfc3288855f5d1e6c9ff016c52311bc4b7e7d) 上 15 项失败，修复后上述三个文件共 462 项通过。本地按双入口命令只运行 `--engine rules`。V2 划选从 133/150 恢复至 135/150，直接提问从 118/150 恢复至 120/150，每入口未读后文替换 150/150。V1 划选 45/45、直接提问 42/45。两套题集各入口逐题判分、状态和引文均与 `003ffa8` 一致。独立复测和真实模型仍待验证。
+
+第二轮用独立样例复测物品归属。运行上面的专项命令并追加 `-k inscription`。在 [80a9946](https://github.com/LTX010/readbook/commit/80a9946542ff09c35fddb79a9caaf887d300fe17) 的隔离副本中，87 项新增测试有 85 项失败。修复后全部通过，三个专项文件共 549 项通过。双入口规则逐题判分、状态、引文和后文替换结果与首轮一致。
+
+集成测试 `test_inscription_selection_and_rewind` 按完整、回退、再读的顺序重放同一本临时书，分别直接提问、划选人名和划选物品。受控模型只规划一次搜索，按原文位置选动作句、标记句、两句或整组。回退到只有动作句时，两种引擎都应拒答。完整读点只选一句仍应拒答，齐选和规则应返回两句。重选另测。这些用例只验证已观察候选的核验行为，真实 SGLang 和独立回归仍待复测。
+
 先按上节运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
 
 下面沿用 8 组对照里的默认配置作为补查开、重选关组。每份报告只计分一次。文件名中的两位数字依次表示补查和重选。
