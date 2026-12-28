@@ -4,6 +4,7 @@ import pytest
 
 from backend.reading_agent.contracts import Span
 from backend.reading_agent.evidence.coverage import review_candidates, verify_group
+from backend.reading_agent.evidence.verify import verify_selection
 from backend.reading_agent.runtime.state import Session
 from backend.reading_agent.tools.search import ReadingTools
 from backend.text import Snapshot, TextIndex
@@ -1043,3 +1044,182 @@ def test_bid_needs_amount_speaker_and_item(line):
 def test_a_bid_can_be_contradicted_after_the_amount(prefix, tail, accepted):
     session, spans = observed("黎东为古琴出价多少？", (prefix + tail).splitlines(), "古琴")
     assert verify_group(session, spans) == (spans if accepted else [])
+
+
+TRANSFER = "闻笛把铜镜交给顾恒。"
+DESTINATION = "顾恒把铜镜藏进书柜。"
+WHERE = "闻笛把铜镜交给谁，接手者把它藏在哪里？"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "顾恒并未把铜镜藏进书柜。",
+        "闻笛没有把铜镜交给顾恒。",
+        "村里还有另一位闻笛。",
+        "同行的两人都叫顾恒。",
+        "顾恒又将铜镜转交给邵云。",
+    ],
+)
+def test_omitted_custody_conflict_is_terminal(other):
+    session, spans = observed(WHERE, [TRANSFER, other, DESTINATION], "闻笛")
+    assert review_candidates(session).code == "conflict"
+    assert not verify_group(session, [spans[0], spans[2]])
+
+
+def test_selected_recipient_does_not_filter_a_competing_transfer():
+    session, spans = observed(WHERE, [TRANSFER, DESTINATION, "闻笛把铜镜交给严鸣。"], "顾恒")
+    assert review_candidates(session).code == "conflict"
+    assert not verify_group(session, spans[:2])
+
+
+@pytest.mark.parametrize("place", ["书柜或地窖", "书柜还是地窖", "未知的地方", "某个柜子"])
+def test_destination_must_be_identifiable(place):
+    candidate = DESTINATION.replace("书柜", place)
+    session, _ = observed(WHERE, [TRANSFER, candidate], "闻笛")
+    assert review_candidates(session).code != "ready"
+    if "地窖" in place:
+        session, spans = observed(WHERE, [TRANSFER, candidate, DESTINATION], "闻笛")
+        assert review_candidates(session).code == "conflict"
+        assert not verify_group(session, [spans[0], spans[2]])
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [("08:10", "08:45"), ("上午八点一刻", "上午八点半"), ("下午三点十分", "15:25")],
+)
+def test_handoff_compares_full_readings(first, second):
+    lines = [first + "，" + TRANSFER, second + "，" + DESTINATION]
+    require(WHERE, lines, [0, 1], "闻笛")
+    for before in (first, second):
+        session, _ = observed(WHERE, [second + "，" + TRANSFER, before + "，" + DESTINATION])
+        assert review_candidates(session).code == "conflict"
+
+
+ARRIVAL = "船票和港务日志记载的靠岸时间相符吗？"
+TIMES = ["船票上写着八点靠岸。", "港务日志记载九点靠岸。"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "港务日志记载九点离港，靠岸时有雾。",
+        "港务日志没有记载靠岸时间，船票写着八点靠岸。",
+        "港务日志记载未在九点靠岸。",
+        "港务日志记载九点靠岸的说法已被证伪。",
+    ],
+)
+def test_time_needs_an_affirmative_reading_of_the_same_event(other):
+    session, _ = observed(ARRIVAL, [TIMES[0], other], "船票")
+    assert review_candidates(session).code == "missing_fact"
+    assert review_candidates(session).source_ids == ("E2",)
+
+
+@pytest.mark.parametrize(
+    "question,lines,term",
+    [
+        (ARRIVAL + "谁修改了船票？", TIMES, "船票"),
+        ("孟谦为铜镜出价多少，后来谁买走了铜镜？", ["孟谦为铜镜出价五十元。"], "孟谦"),
+        ("孟谦测得几分，谁负责记录？", ["孟谦测得九分。"], "孟谦"),
+        ("孟谦测得几分以及谁负责记录？", ["孟谦测得九分。"], "孟谦"),
+        (
+            "孟谦的老师把书借给谁？",
+            ["温林是孟谦的老师。", "另一个温林来了。", "温林把书借给李杰。"],
+            "孟谦",
+        ),
+        (
+            "孟谦的老师把书借给谁？",
+            ["温林是孟谦的老师。", "温林把书借给李杰。温林把书借给张恒。"],
+            "孟谦",
+        ),
+    ],
+)
+def test_specialist_must_verify_the_entire_request(question, lines, term):
+    session, _ = observed(question, lines, term)
+    assert review_candidates(session).code in {"unverified", "conflict"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["孟谦测得几分，孟谦说最低几分才能留队？", "孟谦说最低几分才能留队？孟谦测得几分？"],
+)
+def test_measurement_and_requirement_are_independently_required(question):
+    lines = ["孟谦测得四分。", "孟谦说最低六分才能留队。"]
+    require(question, lines, [0, 1], "孟谦")
+    for distractor in ("孟谦测得四分钟。", "季雪测得四分。", "孟谦打算测得四分。"):
+        session, _ = observed(question, [distractor, lines[1]], "孟谦")
+        assert review_candidates(session).code == "unverified"
+
+
+@pytest.mark.parametrize(
+    "tail,valid",
+    [
+        ("孟谦否认了这次出价。", False),
+        ("孟谦并未为铜镜出价。", False),
+        ("孟谦没有为玉碗出价。", True),
+        ("孟谦否认了为玉碗出价的传闻。", True),
+        ("孟谦说他手头没有多少钱。", True),
+    ],
+)
+def test_bid_denial_must_target_the_observed_offer(tail, valid):
+    session, spans = observed("孟谦为铜镜出价多少？", ["孟谦为铜镜出价五十元。", tail], "铜镜")
+    assert bool(verify_group(session, spans[:1])) == valid
+
+
+@pytest.mark.parametrize("context", [True, False])
+def test_creator_reply_needs_the_observed_and_selected_question(context):
+    q = "画册是谁画的？"
+    lines = ["“画册是谁画的？”", "“这是程雨画的。”"]
+    session, spans = observed(q, lines, "画册")
+    if context:
+        require(q, lines, [0, 1], "画册")
+    else:
+        # Both paragraphs are visible, but the first never entered the pool.
+        session = Session(session.tools, q)
+        session.register_evidence(spans[1:], cursor=session.scope.cursor, count=8, budget=2200)
+        assert review_candidates(session).code != "ready"
+        assert not verify_selection(
+            session, spans[1:], engine="model", intent="search", direct=False
+        )
+
+
+@pytest.mark.parametrize(
+    "question,line",
+    [
+        ("陈默测得几公斤？", "陈默测得九公里。"),
+        ("陈默测得几公里？", "陈默测得九公斤。"),
+        ("陈默测得几分？", "传闻，陈默测得九分。"),
+        ("陈默测得几分？", "陈默测得九分的说法是假的。"),
+        ("陈默测得几分？", "陈默测得九分。陈默测得六分。"),
+        ("陈默为陶瓶出价多少？", "预计，陈默为陶瓶出价九元。"),
+        ("陈默为陶瓶出价多少？", "陈默为陶瓶出价九元。陈默为陶瓶出价六元。"),
+        ("陈默说测试最低几分才能入选？", "陈默和邹林在场时邹林说测试最低九分才能入选。"),
+        (
+            "陈默说测试最低几分才能入选？",
+            "陈默说测试最低九分才能入选。陈默说测试最低六分才能入选。",
+        ),
+    ],
+)
+def test_numeric_claim_must_be_unambiguous_and_confirmed(question, line):
+    session, _ = observed(question, [line], "陈默")
+    assert review_candidates(session).code == "unverified"
+
+
+def test_different_notations_of_the_same_reading_do_not_conflict():
+    session, spans = observed(ARRIVAL, [*TIMES, "港务日志记载09:00靠岸。"], "船票")
+    assert verify_group(session, spans[:2]) == spans[:2]
+
+
+@pytest.mark.parametrize(
+    "line,kind",
+    [
+        ("何云推测顾茗曾是千帆的主人。", "GUESS"),
+        ("何云转述顾茗说过的话。", "REPORTED"),
+        ("何云自称船长。", "SELF_REPORT"),
+        ("何云把书送给顾茗。", "QUOTE"),
+    ],
+)
+def test_registered_and_displayed_kinds_agree_with_attribution(line, kind):
+    session, spans = observed("何云说了什么？", [line], "何云")
+    assert session.evidence["E1"].kind == kind
+    assert session.tools.verify(spans)[0]["kind"] == kind

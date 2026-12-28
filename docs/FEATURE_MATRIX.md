@@ -46,6 +46,7 @@
 - #34 在 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f) 上增加联合核验。#36 以 #34 的 `c01956f` 为基底，补无选区检索和角色定位。#38 以 #36 的 `d336348` 为基底，补多引文归属。三者分别追溯 `test_grounding.py`、`test_direct_recall.py`、`test_joint_reasoning.py` 和 `test_reported_claims.py`，不重复计算前序增量。
 - #22 的 `test_agent_protocol.py` 数值用例迁至 `regression/test_review_evidence.py`。#41 的 `test_reflection.py` 场景拆入复核流程与契约回归。#42 的 `test_memory.py` 场景对应事件记忆回归和 [eval_memory.py](../scripts/eval_memory.py)。
 - 阶段 C 的本地规则与可控模型回归包含 371 项新增用例，覆盖 #22、#34、#38、#41。该次运行未接入阶段 D 的新持久化工具。
+- [#46](https://github.com/LTX010/readbook/issues/46) 复用 [#51](https://github.com/LTX010/readbook/pull/51) 合入的上述四组能力。开发和阶段 B 对照基底均为 [003ffa8](https://github.com/LTX010/readbook/commit/003ffa86c21a64bbc2121560fdcc4c15530aab47)。新增 58 项覆盖多来源依赖、整问与冲突、预算耗尽、语气及双入口回退。三个 C 专项文件共 429 项通过，真实模型和冻结集成绩待独立复测，见[复核评测](EVALUATION.md#复核补查重选和长期记忆)。
 
 ### 旧任务复查、独立排期与全新或待补齐的能力
 

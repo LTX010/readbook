@@ -153,14 +153,16 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
             review.code == "incomplete_selection"
             and not session.corrections_closed
             and session.replans < MAX_REPLANS
+            and session.remaining > 0
             and all(chosen.union(review.missing_ids).intersection(ids) for ids in analysis.support)
         )
         local = isinstance(model, Model) or getattr(model, "allow_reselection", False) is True
         enabled = local and os.getenv("ENABLE_LOCAL_RESELECTION") == "1"
         if not eligible or not enabled:
-            session.record_review(
-                operation, review, eligible=eligible, reason="disabled" if eligible else "stop"
-            )
+            reason = "disabled" if eligible else "stop"
+            if review.code == "incomplete_selection" and not session.remaining:
+                reason = "budget"
+            session.record_review(operation, review, eligible=eligible, reason=reason)
             return None, []
         session.checkpoint(guard)
         session.replans += 1

@@ -1,12 +1,15 @@
 """Check what the visible quotes support before ranking or displaying them."""
 
 import re
+from itertools import pairwise
 
 from ....text import HEADING
-from ...language import VERBS, label
+from ...language import TRANSFER, VERBS, label, normalize_item
 from .comparison import comparison
+from .discourse import Proof
 from .joins import joined_evidence
 from .joint import linked_answer
+from .references import touching
 
 DIGIT = r"[0-9零〇一二两三四五六七八九十百千万壹贰叁]"
 NUMBER = DIGIT + "+"
@@ -266,12 +269,35 @@ def support(term, question):
     return checks, creator
 
 
-def attributed_reply(text, start, term, sentence):
-    """An explicit reply may omit the object mentioned in the previous paragraph."""
-    previous = text[max(0, start - 480) : start].rstrip().split("\n")[-1]
-    return term in previous and bool(
-        re.search(r"[“「](?:我猜|也许|可能|大概)?(?:这|它|那)?是[^，。？！]{1,14}的", sentence)
-    )
+def creator_reply(term, question, quotes, text):
+    """An elliptical reply requires a selected question or explicit object context."""
+    if not term or not creator_pattern(question, term):
+        return None
+    checks, _ = support(term, question)
+    display, context = set(), set()
+    for (first, prompt), (second, reply) in pairwise(sorted(quotes.items())):
+        if term in reply or term not in prompt or not touching(text, first, second):
+            continue
+        if not re.search(
+            r"[“「](?:我猜|也许|可能|大概)?(?:这|它|那)?是[\w·]{1,14}的[。！]?[”」]", reply
+        ) or not all(test(reply) for test in checks):
+            continue
+        if prompt.strip("“”「」？?") == question.strip("？?"):
+            display.add(first)
+        elif (sent := TRANSFER.fullmatch(prompt.rstrip("。！"))) and normalize_item(
+            sent["item"]
+        ) == term:
+            context.add(first)
+        else:
+            continue
+        display.add(second)
+    if not display:
+        return None
+    # Preserve any explicit accounts of the same work with their own tone.
+    for span, quote in quotes.items():
+        if any(term in line and all(test(line) for test in checks) for line in statements(quote)):
+            display.add(span)
+    return Proof(tuple(sorted(display)), tuple(sorted(context - display)))
 
 
 def linked_positions(session, quotes):
@@ -290,7 +316,9 @@ def linked_positions(session, quotes):
     return linked
 
 
-INTERROGATIVE = re.compile("谁|哪|什么|几|何时|何处|如何|怎么|多少|多久|是否|为何|为什么|有没有")
+INTERROGATIVE = re.compile(
+    "谁|哪|什么|几|何时|何处|如何|怎么|多少|多久|是否|为何|为什么|有没有|吗$"
+)
 OCCUPATION = re.compile("职业|职位|职务|岗位")
 ROLE_DESCRIPTION = re.compile(r"担任|任职|从事|出任|职业是|\w[师员匠工医长手]")
 
@@ -300,7 +328,7 @@ def question_parts(question):
     parts = []
     for sentence in re.split("[？?]+", question):
         current = ""
-        for clause in re.split("[，,；;]+", sentence):
+        for clause in re.split("[，,；;]+|以及|并且", sentence):
             if INTERROGATIVE.search(current) and INTERROGATIVE.search(clause):
                 parts.append(current)
                 current = ""
@@ -389,11 +417,7 @@ def select_evidence(session, spans, *, model=False, direct=False):
         # cannot provide the missing attribute. Preserve the original citation.
         scores = []
         for sentence in statements(quote, dialogue=dialogue):
-            if (
-                term not in sentence
-                and span not in linked
-                and not (creator and attributed_reply(text, span[0], term, sentence))
-            ):
+            if term not in sentence and span not in linked:
                 continue
             if not all(test(sentence) for test in checks):
                 continue

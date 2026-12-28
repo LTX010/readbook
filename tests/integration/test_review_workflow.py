@@ -2,13 +2,17 @@
 
 import asyncio
 from contextlib import closing
+from unittest.mock import Mock
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.agent import ReadingAgent
 from backend.api.schemas import Change
+from backend.main import create_app
 from backend.reading_agent.contracts import Span
+from backend.reading_agent.observations import observer
 from backend.storage import Store
 from backend.text import Problem
 
@@ -450,3 +454,96 @@ def test_local_adapter_reselection_requires_explicit_opt_in(ask, enabled, monkey
     result = ask(adapter)
     assert bool(result["items"]) == enabled
     assert len(script.selections) == 1 + enabled and result["fallback"] is None
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("full", [False, True])
+def test_last_lookup_allows_first_selection_only(ask, selected, full):
+    text = BOOK + "".join(f"\n宋山读了第{n}封信。" for n in range(6))
+    model = Model(answer("G1" if full else "E1"), answer("G1"))
+    trace = Mock()
+    token = observer.set(trace)
+    try:
+        result = ask(model, text=text, selected=selected)
+    finally:
+        observer.reset(token)
+    assert len(model.selections[0]["evidence"]) == 8
+    assert len(model.selections) == 1 and len(result["steps"]) == 2
+    assert result["fallback"] is None
+    assert [item["text"] for item in result["items"]] == ([HAND, HIDE] if full else [])
+    final = trace.record_review.call_args.args[0]
+    assert final["remaining_quotes"] == final["remaining"] == 0
+    assert final["code"] == ("verified" if full else "incomplete_selection")
+    assert final["reason"] == ("" if full else "budget")
+    assert not final["eligible"] and not final["action"]
+    assert HAND not in str(final) and QUESTION not in str(final)
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("extra", [False, True])
+def test_model_omitting_a_subquestion_cannot_approve_a_partial_time_answer(ask, selected, extra):
+    model = Model(answer("G1"), actions=[SEARCH], anchor="车票")
+
+    async def one_goal(data):
+        return {"intent": "search", "goals": ["核对时间"], "anchor": "车票"}
+
+    async def support(data):
+        return {"support": [list(data["evidence"])]}
+
+    model.understand, model.analyze = one_goal, support
+    q = WHEN + ("谁签发了车票？" if extra else "")
+    for adapter in (None, model):
+        result = ask(adapter, text=f"{TICKET}\n{LOG}", q=q, selected=selected)
+        assert result["fallback"] is None
+        assert [item["text"] for item in result["items"]] == ([] if extra else [TICKET, LOG])
+    assert len(model.selections) == int(not extra)
+    assert len(model.plans) == 1
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_silver_key_api_review_and_rewind(tmp_path, monkeypatch, selected):
+    first = "周岚把银钥匙交给林越。"
+    second = "林越把银钥匙藏进了第三座灯塔的石壁里。"
+    text = first + "\n" + second
+    question = "周岚把银钥匙交给了谁，接手者将它藏在哪里？"
+    follow = {**FOLLOW, "term": "林越"}
+    monkeypatch.setenv("ENABLE_INFERENCE", "0")
+    monkeypatch.setenv("ENABLE_REVIEW_SEARCH", "1")
+    monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "1")
+    with TestClient(create_app(tmp_path, samples=False)) as client:
+        book = client.post("/api/books", files={"file": ("key.txt", text.encode())}).json()
+        path = "/api/books/" + book["id"]
+        for cursor in (31, 11, 31):
+            book = client.patch(
+                path + "/progress",
+                json={"revision": book["revision"], "cursor": cursor, "confirm": True},
+            ).json()
+            body = {"revision": book["revision"], "question": question}
+            if selected:
+                body["selection"] = {"start": 0, "end": 2}
+            for mode in ("rules", "search", "reselect", "group"):
+                repair = mode == "search"
+                choices = [answer("E1"), answer("G1")] if mode == "reselect" else [answer("G1")]
+                actions = [ROOT, END, follow] if repair else [ROOT, follow]
+                if cursor == 11 and not repair:
+                    actions.append(END)
+                model = None if mode == "rules" else Model(*choices, actions=actions, anchor="周岚")
+                client.app.state.agent.model = model
+                result = client.post(path + "/ask", json=body).json()
+                assert result["fallback"] is None and result["revision"] == book["revision"]
+                assert result["engine"] == ("model" if model else "rules")
+                assert len(result["steps"]) == 2
+                if cursor == 11:
+                    assert result["items"] == [] and result["status"] == "INSUFFICIENT"
+                    if model:
+                        assert model.stages.count("review_search") == 1
+                        assert not model.selections and second not in str(model.plans)
+                    continue
+                assert result["status"] == ("EVIDENCE" if model else "RAW_ONLY")
+                assert result["items"] == [
+                    {"start": 0, "end": 11, "line": 1, "kind": "QUOTE", "text": first},
+                    {"start": 12, "end": 31, "line": 2, "kind": "QUOTE", "text": second},
+                ]
+                if model:
+                    assert model.stages.count("review_search") == int(repair)
+                    assert len(model.selections) == 1 + (mode == "reselect")

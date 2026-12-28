@@ -41,6 +41,16 @@ def certain(line):
     return label(line) == "QUOTE" and not UNSURE.search(line)
 
 
+def ambiguous_name(name, line):
+    """Repeated mentions are fine. Explicit namesakes require disambiguation."""
+    person = re.escape(name)
+    return re.search(
+        rf"(?:同名的?|另一个|另一位|另一名|两位|两个|两名|两人都叫){person}"
+        rf"|{person}(?:有同名|是同名|同名同姓)",
+        line,
+    )
+
+
 def unique(paths):
     # A missing link and two incompatible paths are both insufficient.
     options = {tuple(sorted(set(path))) for path in paths}

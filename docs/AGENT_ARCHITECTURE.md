@@ -66,6 +66,14 @@ flowchart TD
 4. 模型通过校验返回 `EVIDENCE`，本地规则找到原句返回 `RAW_ONLY`，依据不足返回 `INSUFFICIENT` 和空列表。`steps` 只公开工具名、来源和命中编号。`tools` 记录公开阶段。响应不含内部目标、推理过程或未选原文。
 5. `frontend/src/main.tsx` 与 `Assistant.tsx` 管理书籍、请求序号和选区。`api.ts` 核对响应范围。`assistant/` 中的组件展示提及、关系、引文和工具记录。无工具调用时 `steps` 为空数组。[人物卡](../backend/reading_agent/runtime/profile.py)使用同一快照和证据表分栏核验。签发的卡片引用绑定书、阅读版本、选区、同名候选及外貌证据。只有读者点击后才允许调用已注入的本机图片提供方。未配置时保留文字和依据。图像提供方与外部文字授权相互独立。
 
+### 阶段 C 的证据核验
+
+同一段原文可以有多条独立的来源链。[`EvidencePool.visible_origins`](../backend/reading_agent/evidence/pool.py) 逐层检查来源编号与每一步继承的输入上限。后续段落的读点更远，也不能补救中间一步遗漏的依赖。进度改变后，新请求重新登记可见证据。
+
+[`review_candidates`](../backend/reading_agent/evidence/coverage.py) 处理已登记的候选。交接核验先检查所有相关接收人，再考虑读者划选的人名。时间对照将时刻和动作绑定在同一分句里，按分钟比较同一来源的读数，两份来源之间的差异可以作为答案。实测值和门槛同时被问到时，各自都要有依据。只要有一项无法核实，就不能返回半条答案。局部候选没有冲突并不能证明全书没有冲突。
+
+[`verify_group`](../backend/reading_agent/evidence/coverage.py) 要求选齐 `required_ids`，仅回取 `display_ids`。例如省略作品名的答句需要已观察、已选择的上文，指明物品的交接句可仅作 `context_ids`。用完查找步数、候选段数或字符预算后，完整组仍可在截止时间内首次选证。此时漏选直接拒答，诊断记为 `incomplete_selection` 和 `budget`。
+
 ## 兼容与回滚
 
 | 配置 | 实际路径 |

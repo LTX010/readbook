@@ -84,6 +84,12 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 复核补查、重选和长期记忆
 
+阶段 C [#46](https://github.com/LTX010/readbook/issues/46) 的固定候选、双入口和故障注入可离线复现。把下列三个测试文件放到 [003ffa8](https://github.com/LTX010/readbook/commit/003ffa86c21a64bbc2121560fdcc4c15530aab47) 的隔离副本，在相同环境运行。58 项新增用例在基底上 16 项通过、42 项失败，修复后 58 项通过。含原有回归共 429 项通过。银钥匙样例经 HTTP 在读点 31、11、31 回放，核对查找与选证次数、引文位置和语气。以上仅为规则和可控模型结果，冻结集双入口、未读替换及真实 SGLang 四组对照由独立评测补验。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q -rs --tb=short tests/agent/test_review_contracts.py tests/regression/test_review_evidence.py tests/integration/test_review_workflow.py
+```
+
 先按上节运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
 
 下面沿用 8 组对照里的默认配置作为补查开、重选关组。每份报告只计分一次。文件名中的两位数字依次表示补查和重选。

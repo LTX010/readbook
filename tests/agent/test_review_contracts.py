@@ -86,6 +86,30 @@ def test_cycles_and_dangling_sources_cannot_justify_a_span():
     assert not pool.within_scope([(4, 8)], 12)
 
 
+def test_distinct_input_bounds_on_the_same_span_keep_independent_routes():
+    pool = EvidencePool(Snapshot("book", 1, 20))
+    edges = [{"start": 0, "end": 4, "max_input_end": bound} for bound in (18, 6, 6)]
+    register(pool, (0, 4), edges=edges)
+    register(pool, (6, 9), source="E1")
+    assert pool.evidence["E2"].max_input_end == 18
+    assert pool.visible_origins("E2", 9) == (Origin("search", ("E1",), 9),)
+    assert len(pool.visible_origins("E2", 18)) == 2
+    assert pool.chars == 7
+
+
+def test_descendant_bound_cannot_hide_a_broken_intermediate_route():
+    pool = EvidencePool(Snapshot("book", 1, 20))
+    register(pool, (10, 14))
+    register(pool, (0, 4), source="E1")
+    register(pool, (15, 19), source="E2")
+    assert pool.visible_origins("E3", 20)
+    pool.evidence["E2"].origins = [Origin("search", ("E1",), 4)]
+    assert not pool.visible_origins("E2", 20)
+    assert not pool.visible_origins("E3", 20)
+    with pytest.raises(Rejected):
+        register(pool, (6, 8), source="E3")
+
+
 def test_shared_member_does_not_complete_or_uniquely_identify_a_group():
     groups = {"G1": EvidenceGroup(("E1", "E2")), "G2": EvidenceGroup(("E1", "E3"))}
     assert review_selection({"E1"}, groups).code == "unverified"

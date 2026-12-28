@@ -8,7 +8,26 @@ from .checks.direct import review_direct
 from .checks.discourse import Proof
 from .checks.joint import narrative_answer
 from .checks.role_chain import review_occupations
-from .checks.support import covers_questions, statements
+from .checks.support import covers_questions, creator_reply, question_parts, statements
+
+
+def _numeric_path(term, question, quotes, text):
+    if check := numeric.minimum_check(question):
+        paths = [
+            span
+            for span, quote in quotes.items()
+            if term in quote
+            for line in statements(quote)
+            if check(line)
+        ]
+        return paths if len(paths) == 1 else []
+    for resolver in (numeric.bid_answer, numeric.measurement_answer):
+        # The lookup helper also prioritizes related passages. Only the
+        # observed pool is authoritative for final attribution and conflicts.
+        result = resolver(term, question, quotes, text, review=True)
+        if result is not None:
+            return result
+    return None
 
 
 def _path(session, quotes):
@@ -31,23 +50,27 @@ def _path(session, quotes):
     path = review_direct(session, quotes)
     if path is not None:
         return path
-    if check := numeric.minimum_check(question):
-        paths = [
-            span
-            for span, quote in quotes.items()
-            if term in quote and any(check(line) for line in statements(quote))
-        ]
-        return paths if len(paths) == 1 else []
-    for resolver in (numeric.bid_answer, numeric.measurement_answer):
-        result = resolver(term, question, quotes, text)
-        if result is not None:
-            return result
+    parts = question_parts(question)
+    if len(parts) > 1:
+        # An amount or a threshold can match a substring of the question.
+        # Require an independent proof for every requested reading.
+        paths = [_numeric_path(term, part, quotes, text) for part in parts]
+        if any(path is not None for path in paths):
+            return sorted({span for path in paths for span in path}) if all(paths) else []
+    elif (path := _numeric_path(term, question, quotes, text)) is not None:
+        return path
     proof = reasoning.assess(question, quotes, text)
     if proof is not None:
         return proof
     if comparison.comparison(question):
+        if len(parts) > 1:
+            return ReviewResult("unverified")
         lines = [(s, line) for s, q in sorted(quotes.items()) for line in statements(q)]
         return comparison.assess(term, question, lines, {s: i for i, s in session.spans.items()})
+    if len(parts) == 1:
+        reply = creator_reply(term, question, quotes, text)
+        if reply is not None:
+            return reply
     explicit = grounding.explicit_relation(question)
     if explicit:
         matches = [span for span, line in quotes.items() if explicit[1](line)]
