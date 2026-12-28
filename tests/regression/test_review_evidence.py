@@ -1303,3 +1303,126 @@ def test_competing_followup_or_recipient_blocks_the_selected_answer(other):
     session, spans = observed("罗师傅给谁修理过车轮，收了工钱吗？", lines, "罗师傅")
     assert review_candidates(session).code in {"unverified", "conflict"}
     assert not verify_group(session, spans[:1])
+
+
+INSCRIPTION = "乔安捡到的卡片背面写了什么？"
+PICKED_UP = "乔安捡到了一张绿色卡片。"
+MARKED = "绿色卡片背面写着松林。"
+
+
+@pytest.mark.parametrize(
+    "question,lines",
+    [
+        (INSCRIPTION, [PICKED_UP, MARKED]),
+        (INSCRIPTION, [PICKED_UP, "它的背面写着“松林”。"]),
+        (INSCRIPTION, [PICKED_UP, "背面写着松林。"]),
+        (INSCRIPTION, [PICKED_UP.replace("。", "，") + "背面写着松林。"]),
+        (INSCRIPTION, [PICKED_UP + MARKED]),
+        ("捡到的卡片背面写着什么？", [PICKED_UP, MARKED]),
+        ("乔安捡到的绿色卡片背面写的是什么？", [PICKED_UP, MARKED]),
+        ("乔安捡到的那张卡片背面写了什么？", [PICKED_UP, "这张卡片背面写着松林。"]),
+        ("请问，陆远拿出的木牌的正面刻着什么？", ["陆远拿出一块旧木牌。", "旧木牌正面刻有星图。"]),
+        ("苏雪找到的信封上画的是什么？", ["苏雪从抽屉里找到一个信封。", "信封上画了一只山雀。"]),
+        ("兰姨收到的画册封面印了什么？", ["兰姨收到一本画册。", "画册的封面印着红枫。"]),
+    ],
+)
+def test_inscription_requires_the_event_and_its_attribute(question, lines):
+    require(question, lines, list(range(len(lines))))
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [PICKED_UP],
+        [MARKED],
+        ["乔安看了看桌子。", "白蕾捡到了一张绿色卡片。", MARKED],
+        ["乔安拿出了一张绿色卡片。", MARKED],
+        ["乔安没捡到绿色卡片。", MARKED],
+        ["乔安在门口看着白蕾捡到一张绿色卡片。", MARKED],
+        ["据说乔安捡到一张绿色卡片。", MARKED],
+        ["乔安捡到了两张绿色卡片。", "背面写着松林。"],
+        ["乔安捡到一把钥匙和一张绿色卡片。", "背面写着松林。"],
+        [PICKED_UP, "红色卡片背面写着松林。"],
+        [PICKED_UP, "绿色卡片正面写着松林。"],
+        [PICKED_UP, "绿色卡片背面画着松林。"],
+        [PICKED_UP, "绿色卡片背面写着。"],
+        [PICKED_UP, "绿色卡片背面写有。"],
+        [PICKED_UP, "绿色卡片背面写着几个字。"],
+        [PICKED_UP, "绿色卡片背面写着“松"],
+        [PICKED_UP, "绿色卡片背面写着什么？"],
+        [PICKED_UP, "绿色卡片背面可能写着松林。"],
+        [PICKED_UP, "听说绿色卡片背面写着松林。"],
+        [PICKED_UP, "绿色卡片背面没有写字。"],
+        [PICKED_UP, "另一张绿色卡片背面写着松林。"],
+        [PICKED_UP, "白蕾的绿色卡片背面写着松林。"],
+        [PICKED_UP, "第二章 出发", "背面写着松林。"],
+        [PICKED_UP, "乔安拿出一张照片。", "它的背面写着松林。"],
+        [PICKED_UP + "白蕾打开信封。背面写着松林。"],
+        [MARKED, PICKED_UP],
+    ],
+)
+def test_inscription_rejects_incomplete_or_misattributed_facts(lines):
+    session, spans = observed(INSCRIPTION, lines)
+    assert review_candidates(session).code in {"unverified", "conflict"}
+    assert not verify_group(session, spans)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "乔安捡到一张白色卡片。",
+        "另一位乔安在附近散步。",
+        "白蕾也捡到一张绿色卡片。",
+        "白蕾又捡到另一张绿色卡片。",
+        "乔安并未捡到绿色卡片。",
+        "乔安从未捡到卡片。",
+        "绿色卡片背面没有写字。",
+        "绿色卡片背面什么也没写。",
+        "绿色卡片背面写的不是松林。",
+        "绿色卡片背面是空白的。",
+        "绿色卡片背面写着雪原。",
+    ],
+)
+def test_inscription_cannot_hide_conflict_by_selecting_a_valid_pair(extra):
+    session, spans = observed(INSCRIPTION, [PICKED_UP, MARKED, extra], "乔安")
+    assert review_candidates(session).code == "conflict"
+    assert not verify_group(session, spans[:2])
+
+
+def test_inscription_conflict_in_one_span_and_distinct_object_in_another():
+    session, _ = observed(INSCRIPTION, [PICKED_UP, MARKED + "绿色卡片背面写着雪原。"])
+    assert review_candidates(session).code == "conflict"
+    lines = [PICKED_UP, "白蕾捡到一张红色卡片。", "红色卡片背面写着雪原。", MARKED]
+    session, spans = observed(INSCRIPTION, lines, "乔安")
+    assert verify_group(session, [spans[3], spans[0]]) == [spans[0], spans[3]]
+    assert not verify_group(session, [spans[0], spans[2]])
+
+
+def test_inscription_denial_on_the_other_side_or_a_different_object_is_not_a_conflict():
+    lines = [PICKED_UP, MARKED, "红色卡片背面什么也没写。", "绿色卡片正面是空白的。"]
+    session, spans = observed(INSCRIPTION, lines, "乔安")
+    assert verify_group(session, spans[:2]) == spans[:2]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_inscription_visible_but_unobserved_member_cannot_complete_a_group(index):
+    original, spans = observed(INSCRIPTION, [PICKED_UP, MARKED], "乔安")
+    session = Session(original.tools, INSCRIPTION)
+    session.register_evidence([spans[index]], cursor=session.scope.cursor, count=8, budget=2200)
+    assert review_candidates(session).code == "unverified"
+    assert not verify_selection(
+        session, [spans[index]], engine="model", intent="search", direct=False
+    )
+
+
+def test_inscription_cannot_certify_an_additional_question():
+    session, _ = observed(INSCRIPTION + "谁印的？", [PICKED_UP, MARKED], "乔安")
+    assert review_candidates(session).code == "unverified"
+
+
+def test_inscription_and_contents_still_require_the_complete_container_group():
+    q = "顾岑找到的盒子上画了什么，里面装了什么？"
+    lines = ["顾岑找到一只红盒子，红盒子上画着云朵。", "红盒子里装着一根丝带。"]
+    require(q, lines, [0, 1], "红盒子")
+    session, _ = observed(q, lines[:1], "红盒子")
+    assert review_candidates(session).code == "unverified"

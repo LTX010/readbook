@@ -581,3 +581,103 @@ def test_same_event_across_clauses_at_both_entries(ask, highlight, anchor, quest
         assert "review_search" not in model.stages
     early = ask(text="\n".join(lines), q=question, selected=selected, cursor=lines[0].index("，"))
     assert not early["items"]
+
+
+class InscriptionModel(Model):
+    """Deliberately plan a single goal and select by passage, independent of search rank."""
+
+    async def understand(self, data):
+        return {"intent": "search", "goals": ["核对原文"], "anchor": self.anchor}
+
+    async def analyze(self, data):
+        return {"support": [list(data["evidence"])]}
+
+    async def reflect(self, data):
+        self.selections.append(data)
+        choice = next(self.choices)
+        if choice == "group":
+            return answer("G1")
+        order = data["reading_order"]
+        if choice == "both":
+            return answer(*reversed(order))
+        return answer(order[0] if choice == "action" else order[-1])
+
+
+@pytest.mark.parametrize("selected", [None, "段秋", "木牌"])
+@pytest.mark.parametrize("choice", ["rules", "action", "mark", "both", "group"])
+def test_inscription_selection_and_rewind(tmp_path, monkeypatch, selected, choice):
+    monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "0")
+    first = "段秋取出一块白色木牌。"
+    last = "白色木牌背面刻着晨星。"
+    text = first + "\n第二章 山路\n" + last
+    q = "段秋取出的木牌背面刻了什么？"
+    store = Store(tmp_path, "rules")
+    with closing(store.db):
+        book = store.add("inscription.txt", text.encode())
+        selection = None
+        if selected:
+            start = first.index(selected)
+            selection = Span(start, start + len(selected))
+        for cursor in (len(text), len(first), len(text)):
+            book = store.progress(
+                book["id"], Change(revision=book["revision"], cursor=cursor, confirm=True)
+            )
+            full = cursor == len(text)
+            model = None
+            if choice != "rules":
+                model = InscriptionModel(choice, actions=[SEARCH], anchor="段秋")
+            result = asyncio.run(
+                ReadingAgent(store, model).run(book["id"], book["revision"], selection, q)
+            )
+            assert result["fallback"] is None and result["revision"] == book["revision"]
+            assert result["engine"] == ("model" if model else "rules")
+            if model:
+                assert len(model.selections) == int(full)
+                if full:
+                    data = model.selections[0]
+                    assert [data["evidence"][i] for i in data["reading_order"]] == [first, last]
+                else:
+                    assert last not in str(model.plans)
+            if not full or choice in {"action", "mark"}:
+                assert result["status"] == "INSUFFICIENT" and result["items"] == []
+            else:
+                assert result["status"] == ("EVIDENCE" if model else "RAW_ONLY")
+                assert [item["text"] for item in result["items"]] == [first, last]
+                assert [item["line"] for item in result["items"]] == [1, 3]
+                for item in result["items"]:
+                    assert text[item["start"] : item["end"]] == item["text"]
+
+
+@pytest.mark.parametrize("selected", [False, True, "木牌"])
+@pytest.mark.parametrize(
+    "second",
+    [
+        "黑色木牌背面刻着晨星。",
+        "背面刻着晨星。",
+        "它的背面刻着晨星。",
+        "白色木牌背面刻着晨星。\n白色木牌背面刻着暮云。",
+    ],
+)
+def test_inscription_rejects_wrong_object_ellipsis_across_chapters_or_conflict(
+    ask, selected, second
+):
+    text = "段秋取出一块白色木牌。\n第二章 山路\n" + second
+    q = "段秋取出的木牌背面刻了什么？"
+    model = InscriptionModel("action", actions=[SEARCH], anchor="段秋")
+    for adapter in (None, model):
+        result = ask(adapter, text=text, q=q, selected=selected)
+        assert result["fallback"] is None
+        assert result["status"] == "INSUFFICIENT" and result["items"] == []
+    assert not model.selections
+
+
+@pytest.mark.parametrize("selected", [False, True, "木牌"])
+@pytest.mark.parametrize("second", ["mark", "both"])
+def test_inscription_reselection_cannot_merge_partial_choices(ask, selected, second):
+    lines = ["段秋取出一块白色木牌。", "背面刻着晨星。"]
+    model = InscriptionModel("action", second, actions=[SEARCH], anchor="段秋")
+    result = ask(model, text="\n".join(lines), q="段秋取出的木牌背面刻了什么？", selected=selected)
+    assert result["fallback"] is None and len(result["steps"]) == 1
+    assert [i["text"] for i in result["items"]] == (lines if second == "both" else [])
+    first, retry = model.selections
+    assert retry["review"]["missing_ids"] == first["reading_order"][1:]

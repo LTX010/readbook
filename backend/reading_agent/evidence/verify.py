@@ -4,6 +4,7 @@ import re
 
 from ..language import ACTION, DENY, SPEECH_MARKERS, VERBS, label
 from ..memory.extract import literal_links
+from .checks import inscription
 from .checks.joins import secondary_clue, supports_action, transfer_item
 from .checks.relations import matches_transfer, partners, relation_filter, transferred
 from .checks.support import covers_questions, needs_explanation, select_evidence, statements
@@ -188,7 +189,7 @@ def verify_selection(session, spans, *, engine, intent, direct):
     tools = session.tools
     question = session.question
     # Without a reviewed group, a selected fact cannot certify an unsupported request.
-    if intent == "abstain":
+    if intent == "abstain" or inscription.REQUEST.match(session.cleaned_question):
         return []
     if spans and tools.sel is None:
         spans = unbound_evidence(session, spans)

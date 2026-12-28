@@ -3,7 +3,7 @@
 from ..contracts import EvidenceGroup, ReviewResult
 from ..guardrails.budget import MAX_CITATIONS
 from ..memory.proof import review as review_events
-from .checks import comparison, grounding, handoff, numbered, numeric, reasoning
+from .checks import comparison, grounding, handoff, inscription, numbered, numeric, reasoning
 from .checks.direct import review_direct
 from .checks.discourse import Proof
 from .checks.joint import narrative_answer
@@ -76,6 +76,11 @@ def _path(session, quotes):
         matches = [span for span, line in quotes.items() if explicit[1](line)]
         return matches if len(matches) == 1 else []
     path = grounding.bundle(term, question, quotes, text)
+    if path is not None:
+        return path
+    # Let joint requests (e.g. a container's markings and contents) bind
+    # all their fields first. A single inscription still needs its source.
+    path = inscription.assess(session.cleaned_question, quotes, text)
     if path is not None:
         return path
     # Unknown questions still use the B verifier. A recognized partial

@@ -144,9 +144,10 @@ def name_reply(q, quotes, text):
     return unique(paths)
 
 
+PICKUP_ACTION = r"拿起|拾起|接过|接住|拿到|收到|找出|拿出|取出|捡到|捡起|发现|找到|抱起|拎起"
 PICKUP = re.compile(
     rf"^(?P<person>{NAME})(?:(?:站在|从|在|走到|来到)[\w·]{{1,12}}?)?"
-    r"(?:拿起|拾起|接过|接住|拿到|收到|找出|拿出|取出|捡到|捡起|发现|找到|抱起|拎起)了?"
+    rf"(?:{PICKUP_ACTION})了?"
     r"(?P<item>[\w·]{1,14})[。！]?$"
 )
 MOVE = r"(?P<verb>放|藏|锁|存|塞|装|移|收)(?:在|进|入|到|上)了?(?P<place>[\w·]{1,16}?)"
