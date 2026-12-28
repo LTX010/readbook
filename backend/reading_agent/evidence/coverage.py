@@ -8,7 +8,7 @@ from .checks.direct import review_direct
 from .checks.discourse import Proof
 from .checks.joint import linked_answer
 from .checks.role_chain import review_occupations
-from .checks.support import statements
+from .checks.support import covers_questions, statements
 
 
 def role_request(question):
@@ -100,6 +100,8 @@ def review_candidates(session):
     if isinstance(proof, ReviewResult):
         return proof
     if proof is None:
+        if not covers_questions(session, quotes.values()):
+            return ReviewResult("unverified")
         return ReviewResult("not_applicable")
     if not isinstance(proof, Proof):
         proof = Proof(tuple(proof))

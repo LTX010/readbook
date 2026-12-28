@@ -290,6 +290,40 @@ def linked_positions(session, quotes):
     return linked
 
 
+def covers_questions(session, quotes):
+    """An ordinal in one question must not turn the whole request into a position query."""
+    if session.handoff or session.followup:
+        # These paths have their own checks for the actual source and direction.
+        return True
+    parts = [part.strip() for part in re.split("[？?]+", session.question) if part.strip()]
+    if len(parts) < 2:
+        return True
+
+    term = session.tools.term
+    lines = [line for quote in quotes for line in statements(quote)]
+    if term and not any(term in line for line in lines):
+        return False
+    clues = []
+    for part in parts:
+        focus = FILLERS.sub(" ", part.replace(term, " ") if term else part)
+        focus = re.sub("第一次|首次|上一次|上次|最近|最早", " ", focus)
+        clues.append(set(re.findall(r"(?=(\w\w))", focus)))
+    for index, part in enumerate(parts):
+        # A common subject or a repeated object is not evidence of a second fact.
+        words = clues[index].difference(*clues[:index], *clues[index + 1 :])
+        checks, _ = support(term, part)
+        if not words and not checks:
+            return False
+        if not any(
+            not UNCERTAIN.search(line)
+            and all(test(line) for test in checks)
+            and 3 * sum(word in line for word in words) >= len(words)
+            for line in lines
+        ):
+            return False
+    return True
+
+
 def select_evidence(session, spans, *, model=False, direct=False):
     """Only remove unsupported spans. Never expand a model selection."""
     term, question = session.tools.term, session.question

@@ -22,7 +22,7 @@ def literal_subject(question, prefix):
         return ""
     # The subject matcher may include a verb phrase before a possessive.
     # Strip it only if a subject and action are actually separated in the question.
-    for part in (candidate, re.split("赠|递|送|借|交|救|转|托|捐|寄", candidate, 1)[0]):
+    for part in (candidate, re.split("赠|递|送|借|交|救|转|托|捐|寄|用|以|拿", candidate, 1)[0]):
         if len(part) >= 2 and part in prefix.text:
             return part
     return ""

@@ -7,7 +7,7 @@ from ..memory.extract import literal_links
 from .checks import handoff
 from .checks.joins import secondary_clue, supports_action, transfer_item
 from .checks.relations import matches_transfer, partners, relation_filter, transferred
-from .checks.support import needs_explanation, select_evidence, statements
+from .checks.support import covers_questions, needs_explanation, select_evidence, statements
 
 
 def matches_relation(term, question, sub, pred, obj, quote):
@@ -203,4 +203,10 @@ def verify_selection(session, spans, *, engine, intent, direct):
             spans = chain_evidence(session, spans)
         elif intent == "relations":
             spans = relation_evidence(session, spans)
+    if (
+        session.v2
+        and spans
+        and not covers_questions(session, (tools.prefix.text[a:b] for a, b in spans))
+    ):
+        return []
     return spans

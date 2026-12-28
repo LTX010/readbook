@@ -174,6 +174,47 @@ def test_duplicate_closes_reselection_even_with_complete_candidates(tmp_path, mo
     assert len(result["steps"]) == 1 and not result["fallback"] and not result["items"]
 
 
+@pytest.mark.parametrize("sel", [None, Span(0, 2)])
+@pytest.mark.parametrize("when", ["第一次", "上次"])
+@pytest.mark.parametrize("omit", [True, False])
+def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel, when, omit):
+    first = "叶航把硬纸和木条做成了一架风车。"
+    distractor = "叶航把剩下的硬纸装回了箱子。"
+    last = f"风车{when}转动时，屋顶的纸旗向东飘。"
+    early = first + "\n" + distractor
+    text = early + "\n第二章 起风\n" + last
+    question = f"叶航用硬纸和木条做成了什么？作品{when}转动时，屋顶的纸旗往哪边飘？"
+
+    class Choice(SingleChoice):
+        async def understand(self, payload):
+            assert payload["anchor"] == "叶航"
+            return await super().understand(payload)
+
+        async def reflect(self, payload):
+            self.selects += 1
+            chosen = {first, distractor if omit else last}
+            items = [
+                {"id": eid, "kind": "QUOTE"}
+                for eid, quote in payload["evidence"].items()
+                if quote in chosen
+            ]
+            return {"status": "EVIDENCE", "items": items}
+
+    store = Store(tmp_path, "rules")
+    with closing(store.db):
+        key = store.add("手工.txt", text.encode())["id"]
+        for cursor in (len(text), len(early)):
+            rev = advance(store, key, cursor)
+            model = Choice("", "search")
+            result = asyncio.run(
+                ReadingAgent(store, model, version="v2").run(key, rev, sel, question)
+            )
+            assert model.calls == 1 and not result["fallback"]
+            assert model.selects == int(cursor == len(text))
+            expected = [first, last] if not omit and cursor == len(text) else []
+            assert [item["text"] for item in result["items"]] == expected
+
+
 @pytest.mark.parametrize("change", ["", "subject", "medium", "action", "negation"])
 def test_numbered_medium_requires_source_and_matching_use(tmp_path, change):
     question = "郑舒在展厅拍下了什么展品，使用的是几号胶卷，随后这张照片为哪部作品配了图？"
