@@ -230,7 +230,7 @@ WHERE book_id = :book_id AND pipeline = :pipeline
 ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 ```
 
-对同一来源、方向和类型的重复记录去重后取最近 8 条。口述身份只画“自称”边。图上不生成未读别名、不永久合并身份。P1 若支持别名，按揭露事件时间回放构建快照，保留旧身份分离状态。
+对同一来源、方向和类型的重复记录去重后取最近 8 条。口述身份只画“自称”边。图上不生成未读别名、不永久合并身份。V2 在当前读点核对别名揭示、撤回和动作出处，仅在本次查询中建立关联。回退到揭露前，仍能按原称呼查找。
 
 ## 5. SGLang 推理与回答校验
 
@@ -251,7 +251,7 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 
 ### 5.2 逐步规划与工具执行
 
-[架构图与运行契约](AGENT_ARCHITECTURE.md)说明 V2 流程、四种只读工具、预算和回滚。`ENABLE_INFERENCE` 选择推理方式，`AGENT_VERSION` 选择编排协议。默认值分别为 `1` 和 `v2`。本机 SGLang 不可用时，问答回退到本地规则。模型和规则均受相同的已读范围、来源权限和最终引文校验约束。
+[架构图与运行契约](AGENT_ARCHITECTURE.md)说明 V2 流程、只读工具、预算和回滚。`ENABLE_INFERENCE` 选择推理方式，`AGENT_VERSION` 选择编排协议。迁移期默认值分别为 `1` 和 `legacy`。显式设置 `AGENT_VERSION=v2` 后重启可试用新编排。本机 SGLang 不可用时，问答回退到本地规则。模型和规则均受相同的已读范围、来源权限和最终引文校验约束。
 
 V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问的锚点做字面校验。每次只请求一个 `ToolAction`，把实际观察交给下一步。有选区时保留原有位置。没有锚点时仅开放 `search`。后续动作如果要换词，必须同时提供证据编号和该句中的原词。下例是在前一步已经取得 `E1` 后，模型沿其中的新人物继续取证。
 
@@ -259,7 +259,7 @@ V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问
 {"tool":"relations","source":"E1","term":"江堤"}
 ```
 
-`runtime/reflection.py` 逐项目标检查分析和选证覆盖。模型选中证据组时，服务端只展开这个组。漏选必需成员、重复动作或补查没有新增都停止。服务端不会用未选原文补全回答。进度变化优先于超时与降级。请求仍有效时，传输或协议故障最多触发一次独立规则会话。
+`runtime/reflection.py` 逐项目标检查分析和选证覆盖。模型选中证据组时，服务端只展开这个组。缺少事实且有可靠来源时可补查一次。仅本机显式开启 `ENABLE_LOCAL_RESELECTION=1` 时，唯一可定位的漏选可以在原候选上独立重选。补查与重选共用一次机会。遇到重复动作停止查找，补查无新增时拒答。服务端不会用未选原文补全回答。进度变化优先于超时与降级。请求仍有效时，传输或协议故障最多触发一次独立规则会话。
 
 旧版 `runtime/legacy.py` 继续支持按步规划和只选证的适配器。旧式首次或上次提及可以直接查找。离线 `runtime/local.py` 保留现有检索与对照策略。两条兼容路径复用同一证据池和已读工具。
 
@@ -269,7 +269,7 @@ V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问
 
 模型选证时，`joint_candidates` 可将两个已有编号组成一组，例如 `{"G1":["E4","E2"]}`。模型可以直接选择 `G1` 或明确选齐成员，单选其中一个会返回依据不足。组编号仅在当轮最终选证时有效，不能作为补查来源。服务端用自己的编号表展开选中的组，展开后仍最多三条，禁止重叠、重复编号或伪造组。模型未选的段落不能加入答案。
 
-模型选择的证据编号经 `Session.select_model` 展开、再由 `Session.select` 校验，离线检索和模型失败回退使用当前会话的候选区间。`evidence/verify.py` 对普通检索及涉及数量或原因的位置查询调用 `backend/reading_agent/evidence/checks/support.py` 的 `select_evidence`。该函数只能从传入区间中筛选，不能为模型追加它未选中的证据。自动定位目标时，单段判断还会检查问题中其余线索的覆盖程度。若有至少 10 个不同的双字线索，候选语句至少需要命中三分之一。改写、同名或省略主语时可能拒答。最后 `ReadingTools.verify` 复核已读边界，提取原文并标注语气。
+V2 模型选证经 `Session.expand_selection` 展开，再按必选成员和目标逐项核验。多问中出现“首次”“上次”仍需验证各问的依据。规则降级使用独立会话，重新查找候选。`evidence/verify.py` 对普通检索及涉及数量或原因的位置查询调用 `backend/reading_agent/evidence/checks/support.py` 的 `select_evidence`。该函数只能从传入区间中筛选，不能为模型追加它未选中的证据。自动定位目标时，单段判断还会检查问题中其余线索的覆盖程度。若有至少 10 个不同的双字线索，候选语句至少需要命中三分之一。改写、同名或省略主语时可能拒答。最后 `ReadingTools.verify` 复核已读边界，提取原文并标注语气。
 
 1. 先判断是否需要多段原文。由 `backend/reading_agent/evidence/checks/joins.py` 核对日期与时间记录、物品流向和别名。相邻问答由 `backend/reading_agent/evidence/checks/joint.py` 核对。查找相邻引文时检查间距与章节标题。报价须和出价动作或明确的说话人说明关联。时间差只返回两端记录供核对，不生成计算结果。联合检查返回空列表代表缺少依据，只有返回 `None` 才进入单段判断。
 2. 按句检查问题所需的信息。数量题区分序数和数量，并检查动作与量词。归属题排除否定表述，原因题检查因果线索，方向、年份、物证等问题有各自的属性条件。查询人物对白时允许返回角色说出的问句。没有合格证据时返回空列表。
@@ -408,7 +408,7 @@ sequenceDiagram
 ### 7.1 本地与离线部署
 
 - 赛场按一张开发用 W7900D 规划，推理进程独占模型设备。前端资源提前构建，锁定依赖，准备镜像内可用的本地权重路径和离线依赖。不得依赖 CDN、遥测、在线 API 或启动时临时下载。[赛事规则](https://zero-to-sglang.datawhale.cc/ch/hackathon/rules.html)
-- `scripts/start.sh` 与 `scripts/start.ps1` 启动阅读器。后端默认连接 `http://127.0.0.1:30000/v1`，探测本机 SGLang 的模型列表。健康状态标示服务是否就绪。设置 `ENABLE_INFERENCE=0` 可关闭推理客户端，设置 `AGENT_VERSION=legacy` 可切回旧协议。
+- `scripts/start.sh` 与 `scripts/start.ps1` 启动阅读器。后端默认连接 `http://127.0.0.1:30000/v1`，探测本机 SGLang 的模型列表。健康状态标示服务是否就绪。设置 `ENABLE_INFERENCE=0` 可关闭推理客户端，显式设置 `AGENT_VERSION=v2` 可试用新版，去掉该设置或指定 `legacy` 可恢复默认协议。
 - 建议配置项为 `MODEL_PATH`、`MODEL_NAME`、`SGLANG_BASE_URL`、`DATA_DIR`、`APP_PORT`。模型服务绑定回环地址。针对赛方统一镜像的启动参数、解释器版本和环境变量示例在 D1 实测后写入运行说明，不在本文假定已安装的版本。
 - 正常日志记录匿名请求 ID、任务类型、候选数量、耗时、token 统计、失败类别和丢弃旧响应计数。禁用正文、问题、完整模型请求与回答的应用日志，检查推理服务日志配置。调试取证只使用原创测试样例。
 - 基准记录模型、量化方式、设备、并发数、预热、输入和输出 token、排队及完成时间、错误率和显存峰值。用户时间以 UI 可见的校验后结果为准。[SGLang 基准方法](https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling)

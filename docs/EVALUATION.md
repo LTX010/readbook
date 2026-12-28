@@ -11,15 +11,20 @@
 
 726 次一致性对照包括原题和后文替换。题集分数按原题计算。两个入口合计有 390 次原题请求，另有 336 次后文替换请求。答题错误仍算错误，安全检查未发现越界或后文替换造成的差异。
 
-## 本地运行
+## 本地开发验证
 
-从仓库根目录执行，先安装前端依赖再构建。前端回归由 pytest 启动临时 HTTP 服务，在 jsdom 中加载构建产物。当前测试环境会出现一条 Starlette 对 TestClient 使用 httpx 的弃用提示。
+本地修改先检查构建、静态检查和相关回归。无需启动 SGLang，也无需以整套语义题集的分数判定代码能否交付评审。从仓库根目录执行以下命令。前端回归由 pytest 启动临时 HTTP 服务，在 jsdom 中加载构建产物。当前测试环境会出现一条 Starlette 对 TestClient 使用 httpx 的弃用提示。
 
 ```sh
 npm ci --prefix frontend
 npm run build --prefix frontend
 uv run --frozen ruff check backend tests scripts
-uv run --frozen python -m pytest -q -rs
+ENABLE_INFERENCE=0 uv run --frozen python -m pytest -q -rs
+```
+
+真实模型专项单独启用。下面是按需执行的规则对照与性能检查，比赛机器上的模型评测见后文。
+
+```sh
 uv run --frozen python scripts/eval_semantic.py
 uv run --frozen python scripts/eval_semantic.py --suite v2
 uv run --frozen python scripts/eval_agent.py --engine rules
@@ -28,7 +33,7 @@ uv run --frozen python scripts/bench.py
 
 ## 双入口、模型参与和诊断
 
-在干净的候选提交上打开评测。`legacy` 是迁移期默认编排。选择 `v2` 的开关独立于是否启用推理。真实模型测试要求显式配置本机服务和模型名称。Python 进程不能从服务名推断权重版本或硬件，请从部署清单中填写下表。未运行的分组保留「未验证」。
+在比赛机器上固定代码提交、目标模型、量化和推理配置，先记录基线，再逐项调整并复测。`legacy` 是迁移期默认编排。选择 `v2` 的开关独立于是否启用推理。真实模型测试要求显式配置本机服务和模型名称。Python 进程不能从服务名推断权重版本或硬件，请从部署清单中填写下表。未运行的分组保留「未验证」。
 
 | 环境变量 | 含义 |
 |---|---|
@@ -83,16 +88,39 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 复核补查、重选和长期记忆
 
-分别用 `--direct` 及默认选区重复 V1 与 V2。保持其他条件不变，在新目录交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。`--no-review-search` 在本轮关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
+先按上节分别运行 V1 和 V2。固定新版编排、模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
 
-```sh
-python scripts/evidence_diagnostics.py selected.diagnostics.json direct.diagnostics.json
-python scripts/evidence_diagnostics.py off.diagnostics.json on.diagnostics.json --feature local_reselection
+下面沿用 16 组对照里的默认配置作为补查开、重选关组。每份报告只计分一次。文件名中的两位数字依次表示补查和重选。
+
+```bash
+ab_dir="$(mktemp -d .cache/review.XXXXXXXX)"
+for entry in selected direct
+do
+  flags=()
+  if [ "$entry" = direct ]; then flags+=(--direct); fi
+  base="$run_dir/v2-v2-sglang-$entry.diagnostics.json"
+  for pair in 00 01 11
+  do
+    code=0
+    AGENT_VERSION=v2 ENABLE_EVENT_MEMORY=1 ENABLE_REVIEW_SEARCH="${pair:0:1}" \
+      ENABLE_LOCAL_RESELECTION="${pair:1:1}" python scripts/eval_semantic.py \
+      --suite v2 --engine sglang --diagnose-evidence --verify-model-prefix "${flags[@]}" \
+      --output "$ab_dir/$entry-$pair.json" || code=$?
+    printf '%s\t%s\n' "$entry-$pair" "$code" >> "$ab_dir/exit-codes.tsv"
+    if [ "$code" -ge 2 ]; then exit "$code"; fi
+  done
+  python scripts/evidence_diagnostics.py "$ab_dir/$entry-00.diagnostics.json" "$base" --feature review_search
+  python scripts/evidence_diagnostics.py "$base" "$ab_dir/$entry-11.diagnostics.json" --feature local_reselection
+  python scripts/evidence_diagnostics.py "$ab_dir/$entry-00.diagnostics.json" "$ab_dir/$entry-01.diagnostics.json" --feature local_reselection
+  python scripts/evidence_diagnostics.py "$ab_dir/$entry-01.diagnostics.json" "$ab_dir/$entry-11.diagnostics.json" --feature review_search
+done
+python scripts/evidence_diagnostics.py "$run_dir/v2-v2-sglang-selected.diagnostics.json" "$run_dir/v2-v2-sglang-direct.diagnostics.json"
 AGENT_VERSION=v2 python scripts/eval_memory.py --engine rules --output .cache/memory-rules.json
-AGENT_VERSION=v2 python scripts/eval_memory.py --engine sglang --output .cache/memory-model.json
+AGENT_VERSION=v2 python scripts/eval_memory.py --engine sglang --repeats 1 --output .cache/memory-model.json
+AGENT_VERSION=v2 ENABLE_INFERENCE=1 python -m pytest -q -rs -s tests/integration/test_event_sglang.py
 ```
 
-[事件评测](../scripts/eval_memory.py) 将 19 个原始读点和额外改写分开，按两种入口与开关记录真实的 `memory` 查询。默认每题另做 5 次计时重放，`--repeats 0` 仅量主请求。规则索引完成不能证明后台模型抽取。迁移与还原用临时副本演练，见[数据恢复测试](../tests/integration/test_agent_rollback.py)。
+[事件评测](../scripts/eval_memory.py) 将 19 个原始读点和额外改写分开，按两种入口与开关记录真实的 `memory` 查询。默认每题另做 5 次计时重放，`--repeats 0` 仅量主请求。[实际读点检查](../tests/integration/test_event_sglang.py)另测每个入口 34 次请求，覆盖身份与事件来源、位置、跨块、旧进度、索引延迟及角色问题。它用规则预建索引，真实后台模型抽取须另看全流程中的 `Links` 响应和可见事实。迁移与还原用临时副本演练，见[数据恢复测试](../tests/integration/test_agent_rollback.py)。
 
 ### 未见故事与全流程
 
@@ -105,6 +133,14 @@ ENABLE_INFERENCE=1 python scripts/eval_agent.py --scenario release --reports-dir
 ```
 
 [全流程](../scripts/release_scenarios.py) 使用独立临时 SQLite，验证真实后台抽取、双入口、旧版本 409、引文回查、队列未就绪、自动章节记录、进度回退、重启、重读和删除。已识别缺证的提前读点仍要真实规划，可在选证前停止。`--engine rules` 只用于无模型演练。`hold` 表示存在阻断，`await_maintainer` 表示自动检查完成后仍需审核。脚本不会修改默认配置或代替维护者作决定。外网隔离、真实服务中断恢复、长文、图像服务与资源记录另行核对。
+
+## 开发验证和切换条件
+
+开发分支保持 `AGENT_VERSION=legacy`。显式启用 `v2` 可以试用新版。默认切换按 [#49](https://github.com/LTX010/readbook/issues/49) 在比赛机器上完成同配置对照，并由维护者审核。
+
+在 `070635f` 上，构建、静态检查、常规回归、500 万字长文阅读与重启恢复均已验证。仅允许测试进程访问本机回环地址时，已演练模型不可用、恢复、运行中断开、再次恢复和切回旧版。该演练使用临时书库。
+
+本机 `Qwen3-4B-Instruct-2507-4bit` 通过人物分栏、事件读点和指定跨章题检查。独立新故事的两种入口在提前读点均正确拒答，完整读点仍然拒答。完整模型矩阵、补查与重选的开关对照及提分工作留在比赛机器执行。本机局部结果不能作为默认切换依据。立绘目前只验证了受控提供方的授权、缓存与失效行为，真实图片质量待验证。
 
 ## 可控模型与双入口回归
 
