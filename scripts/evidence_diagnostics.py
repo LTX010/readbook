@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -40,6 +39,56 @@ STAGE_CALLS = {
 }
 OPERATIONS = tuple(STAGE_CALLS.values())
 SELECTIONS = {"reflect", "reselect"}
+# A string that looks like a code may still be private adapter output. Only
+# retain the V2 protocol's known labels, even for failures and review metadata.
+FALLBACK_CODES = {
+    "timeout",
+    "unavailable",
+    "invalid_response",
+    "invalid_selection",
+    "invalid_action",
+    "budget",
+}
+REVIEW_CODES = {
+    "",
+    "plan",
+    "coverage",
+    "search",
+    "reflect",
+    "reselect",
+    "final",
+    "complete",
+    "incomplete_selection",
+    "abstain",
+    "ready",
+    "verified",
+    "missing_fact",
+    "conflict",
+    "unverified",
+    "not_applicable",
+    "time_source",
+    "recipient_action",
+    "duplicate",
+    "disabled",
+    "budget",
+    "finish",
+    "no_new_evidence",
+    "goal_support",
+    "stop",
+}
+
+
+def fallback_code(value):
+    return value if value is None or value in FALLBACK_CODES else "unknown"
+
+
+def network_success(call):
+    return (
+        call["dispatched"]
+        and call["network_response"]
+        and 200 <= call["http_status"] < 300
+        and call["accepted"]
+    )
 
 
 class DiagnosticError(RuntimeError):
@@ -173,10 +222,15 @@ class RequestTrace:
             raise DiagnosticError("Unregistered group members")
         safe = [eid if eid in self.pool or eid in groups else None for eid in ids]
         expanded = [eid for item in safe for eid in groups.get(item, (item,))]
-        complete = None not in expanded and (
-            not groups or any(set(group) == set(expanded) for group in groups.values())
-        )
         call = self.calls[-1]
+        members = set(expanded)
+        complete = (
+            call["decision"] == "EVIDENCE"
+            and bool(expanded)
+            and None not in members
+            and len(members) == len(expanded)
+            and (not groups or any(set(group) == members for group in groups.values()))
+        )
         selection = {
             "call": len(self.calls),
             "operation": call["operation"],
@@ -189,17 +243,13 @@ class RequestTrace:
         }
 
         self.attempts[-1]["selections"].append(selection)
-        if call["decision"] in {"EVIDENCE", "INSUFFICIENT"}:
-            self.attempts[-1]["selection"] = selection
+        # A later conflict also supersedes the previous partial choice.
+        self.attempts[-1]["selection"] = selection
 
     def record_review(self, event):
         # Never retain the runtime event or blindly copy any future payload fields.
         def code(value):
-            return (
-                value
-                if isinstance(value, str) and re.fullmatch("[a-z_0-9]{0,64}", value)
-                else "unknown"
-            )
+            return value if isinstance(value, str) and value in REVIEW_CODES else "unknown"
 
         def ids(values):
             return [eid for eid in values if eid in self.pool]
@@ -233,13 +283,10 @@ class RequestTrace:
         if (
             self.initial is None
             or not self.attempts
-            or not self.stages
-            or self.stages[-1]["stage"] != "verify"
+            or [s["stage"] for s in self.stages] != ["initial", "verify_selection", "verify"]
         ):
             raise DiagnosticError("Incomplete attempt or verification")
-        if self.stages[0]["stage"] != "initial" or self.stages[-1]["spans"] != tuple(
-            (q["start"], q["end"]) for q in result["items"]
-        ):
+        if self.stages[-1]["spans"] != tuple((q["start"], q["end"]) for q in result["items"]):
             raise DiagnosticError("Incomplete selection or final intervals")
         if self.attempts[-1]["engine"] != result["engine"] or (
             self.intent is not None and self.intent != result["intent"]
@@ -257,7 +304,7 @@ class RequestTrace:
         if result["fallback"]:
             if len(self.attempts) != 2:
                 raise DiagnosticError("Missing fallback attempt")
-            self.attempts[0]["failure"] = result["fallback"]
+            self.attempts[0]["failure"] = fallback_code(result["fallback"])
         for attempt in self.attempts:
             decisions = {s["call"] for s in attempt["selections"]}
             for number, call in enumerate(attempt["calls"], 1):
@@ -390,7 +437,7 @@ class Diagnostics:
             involved
             and not result["fallback"]
             and result["engine"] == "model"
-            and all(c["network_response"] and c["accepted"] for c in calls)
+            and all(network_success(c) for c in calls)
         )
         events = [
             {
@@ -417,7 +464,7 @@ class Diagnostics:
             "model_ready": trace.ready,
             "actual_engine": result["engine"],
             "status": result["status"],
-            "fallback": result["fallback"],
+            "fallback": fallback_code(result["fallback"]),
             "issues": list(issues),
             "tools": list(result["tools"]),
             "events": events,
@@ -617,6 +664,14 @@ def summarize(rows):
         by_category[r["category"]].append(r)
         by_count[str(len(r["required_spans"]))].append(r)
     calls = [c for r in rows for a in r["attempts"] for c in a["calls"]]
+    successes = Counter(
+        c["operation"]
+        for r in rows
+        if r["model_dispatched"]
+        for a in r["attempts"]
+        for c in a["calls"]
+        if network_success(c)
+    )
     times = sorted(r["ms"] for r in rows)
     participants = [r for r in rows if r["model_completed"]]
     events = [r for r in rows if r["events"]]
@@ -648,9 +703,7 @@ def summarize(rows):
             }
             | {
                 "attempted": sum(c["operation"] == op for c in calls),
-                "network_success": sum(
-                    c["operation"] == op and c["network_response"] and c["accepted"] for c in calls
-                ),
+                "network_success": successes[op],
                 "failures": dict(
                     Counter(c["failure"] for c in calls if c["operation"] == op and "failure" in c)
                 ),
