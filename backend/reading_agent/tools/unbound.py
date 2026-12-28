@@ -2,7 +2,7 @@
 
 import re
 
-from ..evidence.checks.support import statements, support
+from ..evidence.checks.support import question_parts, statements, support
 from ..language import ACTION
 
 # Keep short objects such as “信” when they are separated from an action.
@@ -17,6 +17,17 @@ def plot_candidates(prefix, question, limit, budget):
     """Find complete quotes in the visible prefix without assuming a selected name."""
     if limit <= 0 or budget <= 0:
         return []
+    hits = _matching(prefix, question, limit, budget)
+    if not hits:
+        # A later action may belong to a person only identified by the first
+        # answer. Return leads for that lookup, never splice the clauses.
+        parts = question_parts(question)
+        if len(parts) > 1:
+            return _matching(prefix, parts[0], limit, budget)
+    return hits
+
+
+def _matching(prefix, question, limit, budget):
     parts = ACTION.sub(r" \1 ", question)
     actions = set(ACTION.findall(question))
     required = set(actions)
@@ -38,7 +49,6 @@ def plot_candidates(prefix, question, limit, budget):
     text = prefix.text
     checks, _ = support("", question)
     result = []
-    seen = set()
     best = 0
     remaining = budget
     for a, b in prefix.matching_passages(words, required):
@@ -60,10 +70,9 @@ def plot_candidates(prefix, question, limit, budget):
         if len(hits) > best:
             best, remaining = len(hits), budget
             result.clear()
-            seen.clear()
-        if b - a <= remaining and quote not in seen and len(result) < limit:
+        # Equal text at distinct offsets can authorize different previous lookups.
+        if b - a <= remaining and len(result) < limit:
             result.append((a, b))
-            seen.add(quote)
             remaining -= b - a
         if best == len(words) and (len(result) == limit or not remaining):
             break

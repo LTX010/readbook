@@ -164,7 +164,8 @@ async def run_question(
         try:
             if not isinstance(model, AutonomousModel):
                 raise Rejected("invalid_response")
-            with guard.activate():
+            session.request_task = asyncio.current_task()
+            with guard.activate(check_budget=session.check_budget):
                 # Queueing, planning and any correction share the same deadline.
                 budget = min(timeout, REQUEST_SECONDS)
                 session.deadline = session.started + budget
@@ -175,6 +176,8 @@ async def run_question(
             engine = "model"
         except MODEL_FAILURES as exc:
             guard.recheck()
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
             fallback = failure_code(exc)
             tools, intent, _ = local_request(tools, request)
             session = restart_local(tools, question, fallback)

@@ -3,7 +3,7 @@
 import re
 
 from ..contracts import ToolAction
-from ..evidence.checks import direct, grounding, numbered, records, roles
+from ..evidence.checks import direct, grounding, handoff, numbered, records, roles
 from ..evidence.checks.comparison import TIME
 from ..evidence.checks.joins import TRANSFER, normalize_item
 from ..evidence.checks.references import NAME, PRONOUN, ROLE, SIBLINGS, certain, role_terms
@@ -62,6 +62,19 @@ def search_candidates(session, target, window):
     """None delegates to the normal registry. The caller owns authorization and charging."""
     q = session.cleaned_question
     term = target.term
+    if not term and session.handoff and session.handoff.joined:
+        # A name and an object can run together in the question but appear
+        # in either order in the book. Recover their boundary from a transfer.
+        joined = session.handoff.joined
+        target.calls.append("search")
+        return _matches(
+            target.prefix,
+            [(joined[:2], joined[-1])],
+            lambda line: any(
+                actor + item == joined for _, actor, item, _, _ in handoff.transfers(line)
+            ),
+            window.slots,
+        )
     if term and numbered.reference(q):
         target.calls.append("search")
         return _matches(

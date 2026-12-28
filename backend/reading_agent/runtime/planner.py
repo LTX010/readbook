@@ -17,7 +17,9 @@ from ..tools.registry import READ_TOOLS
 def literal_subject(question, prefix):
     """Locate a root query term without looking beyond the confirmed prefix."""
     event = event_request(question)
-    candidate = event.term if event and event.by_item else question_subject(question)
+    candidate = (
+        event.term if event and event.by_item else question_subject(question, text=prefix.text)
+    )
     if (title := re.match(r"《[^《》\s]{1,22}》", question)) and title[0] in prefix.text:
         return title[0]
     if not candidate:
@@ -41,6 +43,10 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
     """A model may propose an anchor, but only the prefix can grant it."""
     tools = session.tools
     anchor = tools.term or literal_subject(session.question, tools.prefix)
+    if not anchor and session.handoff:
+        subject = session.handoff.subject(tools.prefix.text)
+        if subject and subject in tools.prefix.text:
+            anchor = subject
     offered = tuple(t for t in READ_TOOLS if t != "memory" or memory_enabled())
     if previous_lookup(session.question, anchor):
         offered = ("previous", "search")
@@ -55,7 +61,7 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
             "remaining": session.remaining,
         }
     )
-    guard.recheck()
+    session.checkpoint(guard)
     plan = TaskPlan.model_validate(raw)
     if trace:
         trace.validated(plan.intent)
@@ -64,6 +70,11 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
         if proposed not in session.question or any(c.isspace() for c in proposed):
             raise Rejected("invalid_action")
         start = tools.prefix.text.rfind(proposed)
+        # An overlong phrase copied from the question need not occur verbatim
+        # in the book. Keep the already grounded subject available in that case.
+        if start < 0 and anchor and anchor in proposed:
+            proposed = anchor
+            start = tools.prefix.text.rfind(proposed)
         if start >= 0:
             session.tools = tools.focus(Span(start, start + len(proposed)))
     session.plan = plan
@@ -126,7 +137,7 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
     if trace := observer.get():
         trace.call("replan" if source is not None else "act")
     raw = await model.act(payload)
-    guard.recheck()
+    session.checkpoint(guard)
     action = ToolAction.model_validate(raw)
     if trace:
         trace.validated(action.tool)

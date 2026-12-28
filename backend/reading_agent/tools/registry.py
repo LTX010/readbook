@@ -9,7 +9,17 @@ from .events import event_edges
 READ_TOOLS = ("search", "person", "relations", "memory")
 
 
-def lookup(target, name, *, question, relation_question, single, plain, window: SearchWindow):
+def lookup(
+    target,
+    name,
+    *,
+    question,
+    relation_question,
+    single,
+    plain,
+    window: SearchWindow,
+    relation_hint="",
+):
     edges = []
     if name in {"memory", "search"} and target.term:
         result = event_edges(target, question, indexed=name == "memory")
@@ -33,7 +43,7 @@ def lookup(target, name, *, question, relation_question, single, plain, window: 
             with_bounds=True,
             predicate=predicate,
             incoming=incoming,
-            question=relation_question,
+            question=relation_question or relation_hint,
         )
         spans = [(e["start"], e["end"]) for e in edges]
     elif name in {"first", "previous"}:
