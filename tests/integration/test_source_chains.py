@@ -215,6 +215,40 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
             assert [item["text"] for item in result["items"]] == expected
 
 
+@pytest.mark.parametrize("sep", ["，", "；", ","])
+@pytest.mark.parametrize("sel", [None, Span(0, 4)])
+@pytest.mark.parametrize("fail", [True, False])
+@pytest.mark.parametrize(
+    "tail", ["后来这家工坊的生意怎么样", "这家工坊搬走后改做了什么，最后搬到了哪里"]
+)
+def test_follow_up_still_needs_evidence_in_a_fresh_rules_session(tmp_path, sep, sel, fail, tail):
+    text = "《信使》中的窗花来自松云镇的许家工坊。"
+    q = "《信使》中的窗花来自哪家工坊" + sep + tail + "？"
+    model = SingleChoice("", "first") if fail else None
+    result = replay(tmp_path, text, q, model=model, sel=sel)
+    assert result["fallback"] == ("invalid_action" if fail else None)
+    assert result["engine"] == "rules"
+    assert result["status"] == "INSUFFICIENT" and result["items"] == []
+
+
+def test_a_title_must_be_visible_to_serve_as_a_literal_subject():
+    from backend.reading_agent.runtime.planner import literal_subject
+    from backend.text import Prefix
+
+    question = "《花月》在哪一家报社连载？"
+    assert literal_subject(question, Prefix("《花月》在晚报连载。", None, [])) == "《花月》"
+    assert literal_subject(question, Prefix("他打开当天的晚报。", None, [])) == ""
+
+
+def test_previous_only_narrows_a_standalone_position_request():
+    from backend.reading_agent.runtime.planner import previous_lookup
+
+    assert previous_lookup("花船上次在哪提到？", "花船")
+    assert previous_lookup("上次在哪提到？", "花船")
+    assert not previous_lookup("上次在哪提到？", "")
+    assert not previous_lookup("花船上次在哪提到？当时是谁在划船？", "花船")
+
+
 @pytest.mark.parametrize("change", ["", "subject", "medium", "action", "negation"])
 def test_numbered_medium_requires_source_and_matching_use(tmp_path, change):
     question = "郑舒在展厅拍下了什么展品，使用的是几号胶卷，随后这张照片为哪部作品配了图？"

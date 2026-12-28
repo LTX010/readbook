@@ -290,12 +290,32 @@ def linked_positions(session, quotes):
     return linked
 
 
+INTERROGATIVE = re.compile("谁|哪|什么|几|何时|何处|如何|怎么|多少|多久|是否|为何|为什么|有没有")
+OCCUPATION = re.compile("职业|职位|职务|岗位")
+ROLE_DESCRIPTION = re.compile(r"担任|任职|从事|出任|职业是|\w[师员匠工医长手]")
+
+
+def question_parts(question):
+    """Keep conditions with their clause but split separately requested facts."""
+    parts = []
+    for sentence in re.split("[？?]+", question):
+        current = ""
+        for clause in re.split("[，,；;]+", sentence):
+            if INTERROGATIVE.search(current) and INTERROGATIVE.search(clause):
+                parts.append(current)
+                current = ""
+            current = (current + " " + clause).strip()
+        if current:
+            parts.append(current)
+    return parts
+
+
 def covers_questions(session, quotes):
-    """An ordinal in one question must not turn the whole request into a position query."""
+    """Veto partial answers even after a bad plan, wrong position intent or model failure."""
     if session.handoff or session.followup:
         # These paths have their own checks for the actual source and direction.
         return True
-    parts = [part.strip() for part in re.split("[？?]+", session.question) if part.strip()]
+    parts = question_parts(session.question)
     if len(parts) < 2:
         return True
 
@@ -306,18 +326,25 @@ def covers_questions(session, quotes):
     clues = []
     for part in parts:
         focus = FILLERS.sub(" ", part.replace(term, " ") if term else part)
-        focus = re.sub("第一次|首次|上一次|上次|最近|最早", " ", focus)
+        focus = re.sub("第一次|首次|上一次|上次|最近|最早|做[了过]?(?=\\s|$)", " ", focus)
         clues.append(set(re.findall(r"(?=(\w\w))", focus)))
     for index, part in enumerate(parts):
         # A common subject or a repeated object is not evidence of a second fact.
         words = clues[index].difference(*clues[:index], *clues[index + 1 :])
         checks, _ = support(term, part)
+        # The requested attribute may be expressed as a role or title instead
+        # of repeating the question's category word.
+        if OCCUPATION.search(part):
+            checks.append(ROLE_DESCRIPTION.search)
+        role = OCCUPATION.search(part) or "师生关系" in part
         if not words and not checks:
             return False
         if not any(
-            not UNCERTAIN.search(line)
-            and all(test(line) for test in checks)
-            and 3 * sum(word in line for word in words) >= len(words)
+            all(test(line) for test in checks)
+            and (
+                (role and checks and term and term in line)
+                or 3 * sum(word in line for word in words) >= len(words)
+            )
             for line in lines
         ):
             return False

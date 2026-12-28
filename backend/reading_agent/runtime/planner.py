@@ -3,7 +3,7 @@
 import re
 
 from ..contracts import Rejected, Span, ToolAction
-from ..evidence.checks import numbered
+from ..evidence.checks import direct, numbered
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
 from ..llm.schemas import TaskPlan
@@ -18,6 +18,8 @@ def literal_subject(question, prefix):
     """Locate a root query term without looking beyond the confirmed prefix."""
     event = event_request(question)
     candidate = event.term if event and event.by_item else question_subject(question)
+    if (title := re.match(r"《[^《》\s]{1,22}》", question)) and title[0] in prefix.text:
+        return title[0]
     if not candidate:
         return ""
     # The subject matcher may include a verb phrase before a possessive.
@@ -28,10 +30,20 @@ def literal_subject(question, prefix):
     return ""
 
 
+def previous_lookup(question, anchor):
+    """Narrow the plan only for a standalone occurrence lookup."""
+    return bool(
+        anchor and direct.PREVIOUS_MENTION.fullmatch(direct.clean(question).removeprefix(anchor))
+    )
+
+
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):
     """A model may propose an anchor, but only the prefix can grant it."""
     tools = session.tools
     anchor = tools.term or literal_subject(session.question, tools.prefix)
+    offered = tuple(t for t in READ_TOOLS if t != "memory" or memory_enabled())
+    if previous_lookup(session.question, anchor):
+        offered = ("previous", "search")
     tools.calls.append("understand")
     if trace := observer.get():
         trace.call("understand")
@@ -39,7 +51,7 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
         {
             "question": session.question,
             "anchor": anchor,
-            "tools": tuple(t for t in READ_TOOLS if t != "memory" or memory_enabled()),
+            "tools": offered,
             "remaining": session.remaining,
         }
     )
@@ -78,6 +90,14 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
             tools = (*tools, "first")
         if PREVIOUS.search(session.question):
             tools = (*tools, "previous")
+    # An edge from the owner says nothing about an action performed by their
+    # teacher or relative. Locate the actual actor before following an edge.
+    owner, role = direct.role_query(direct.clean(session.question))
+    if not session.observations and session.tools.term:
+        if role and owner == session.tools.term:
+            tools = ("search", "person")
+        elif previous_lookup(session.question, session.tools.term):
+            tools = ("previous", "search")
     payload = {
         **task_payload(session),
         "goal": goal,

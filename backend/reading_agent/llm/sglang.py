@@ -13,7 +13,7 @@ from ..guardrails.scope import check_before_send
 from ..memory.extract import valid_relation
 from ..observations import observer
 from .prompts import ASK, EXTRACT, PLAN
-from .prompts.workflow import ACT, ANALYZE, REFLECT, UNDERSTAND
+from .prompts.workflow import ACT, ANALYZE, MEMORY_ACT, POSITION_EVIDENCE, REFLECT, UNDERSTAND
 from .schemas import Analysis, Answer, Links, Reflection, TaskPlan, output_schema
 
 
@@ -109,16 +109,27 @@ class Model:
         return await self.foreground(Answer, ASK, data, 192)
 
     async def understand(self, data):
-        return await self.foreground(TaskPlan, UNDERSTAND, data, 240)
+        prompt = UNDERSTAND
+        if "previous" in data.get("tools", ()):
+            prompt += "\n查找锚点上一次提及的位置用 previous，只需一个查找目标。"
+        return await self.foreground(TaskPlan, prompt, data, 240)
 
     async def act(self, data):
-        return await self.foreground(ToolAction, ACT, data, 96)
+        # The capability comes from the authorized question and tool list, never an index probe.
+        prefer_memory = data.get("memory_capability") and not data["observations"]
+        return await self.foreground(ToolAction, MEMORY_ACT if prefer_memory else ACT, data, 96)
 
     async def analyze(self, data):
-        return await self.foreground(Analysis, ANALYZE, data, 192)
+        return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
 
     async def reflect(self, data):
-        return await self.foreground(Reflection, REFLECT, data, 192)
+        return await self.foreground(Reflection, position_prompt(REFLECT, data), data, 192)
+
+
+def position_prompt(prompt, data):
+    if any(step["tool"] == "previous" and step["ids"] for step in data.get("observations", ())):
+        return prompt + POSITION_EVIDENCE
+    return prompt
 
 
 def quotes(text, spans):
