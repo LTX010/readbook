@@ -1,46 +1,78 @@
 # 能力与迁移记录
 
-以 [#43](https://github.com/LTX010/readbook/issues/43) 和 [主线 2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f) 为参照。这里把代码所在层、当前能运行的功能、后续迁移分别列出。阶段负责人以关联 Issue 的指派为准，历史作者只用于追溯。
+[总任务 #43](https://github.com/LTX010/readbook/issues/43) 第 5 节列出的 **12 个旧 Issue、8 个历史 PR** 分为下文的 8 组分支工作和 4 项其他任务。[#44](https://github.com/LTX010/readbook/issues/44) 的设计参照为 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f)，本轮实际起点为 [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049)。本轮代码在本地分支验证，尚无上游合入提交。表内“待认领”表示未确认本轮负责人，来源提交旁的名字只标识历史作者。“—”表示主线已有能力无需单独迁移。
+
+**证据口径**　主线结果只对应起点代码。开发测试对应各阶段当时的本地副本，不能据此将本轮工作标为“已验收”。“待验证”表示尚缺该项证据。测试链接指向当前用例，历史文件按来源提交查找。另见[阅读助手架构](AGENT_ARCHITECTURE.md)和[评测记录](EVALUATION.md)。
 
 ## 当前实现
 
-| 能力 | 代码位置 | 验证入口 |
-| --- | --- | --- |
-| 书架、正文、已读进度、预览和切书 | `backend/api/reader.py`、`frontend/src/main.tsx` | `test_auto_read.py`、`test_ui.py` |
-| 两种提问入口、旧导入路径及响应字段 | `agent.py`、`api/assistant.py`、`reading_agent/contracts.py` | `test_agent.py`、`test_direct_agent.py`、`regression/test_station.py` |
-| V2 理解、拆解、四种只读工具、逐项分析和反思补查 | `runtime/`、`tools/`、`llm/` | `integration/test_autonomous.py`、`integration/test_agent_provider.py` |
-| 旧规划协议、离线策略、降级和双版本切换 | `runtime/legacy.py`、`local.py`、`fallback.py`、`backend/agent.py` | `test_planning.py`、`test_agent_protocol.py`、`test_external.py` |
-| 已读范围、来源权限和依赖方向 | `guardrails/`、`contracts.py` | `agent/test_architecture.py`、`agent/test_boundaries.py`、`integration/test_queued_scope.py` |
-| 已读 BM25、显式交接、联合选证和原句核验 | `bm25.py`、`evidence/` | `test_bm25.py`、`test_handoff.py`、`test_evidence.py`、`test_reasoning.py` |
-| 持久化事实、别名核对、后台分批抽取和进度回退 | `memory/`、`storage.py`、`jobs.py`、`migrations/v1.py` | `test_recovery.py`、`integration/test_reader_storage.py` |
-| 人物提及、关系、原文、查找记录和旧响应兼容 | `tasks/profile.py`、`frontend/src/assistant/` | `frontend/tests/assistant.mjs`、`frontend/tests/recovery.mjs` |
-| 立绘输入范围与独立提供方协议 | `backend/portrait.py` | `agent/test_boundaries.py` 仅验证授权范围，不生成图片 |
+### 主线已有能力
 
-测试路径相对于 `tests/`，前端路径从仓库根目录起算。各层职责见[阅读助手架构](AGENT_ARCHITECTURE.md)。V2 已有可控模型的跨章回归，真实模型尚未通过可答题验收。结果见[评测记录](EVALUATION.md)。
+| 能力 | 读者场景 | 当前状态 | 来源 Issue / PR | 基线或来源提交 | 代码入口 | 回归用例 | 负责人 | 迁移阶段 | 新 PR | 合入 SHA | 验收证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 导入与删除 | 导入 TXT，删除书架副本 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`reader.py`](../backend/api/reader.py) | [`test_agent.py`](../tests/test_agent.py)、[`test_ui.py`](../tests/test_ui.py) | 待认领 | A | — | — | 基线回归通过，本地复测同名书删除 |
+| 视口与已读进度 | 跳章后恢复视口，读完章末再推进 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`readingPosition.ts`](../frontend/src/readingPosition.ts)、[`useAutoRead.ts`](../frontend/src/useAutoRead.ts) | [`test_auto_read.py`](../tests/test_auto_read.py)、[`test_ui.py`](../tests/test_ui.py) | 待认领 | A、F | — | — | 基线回归通过，浏览器实测章末自动记录 |
+| 回退与重置 | 撤回后不再显示越界内容 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`storage.py`](../backend/storage.py)、[`scope.py`](../backend/reading_agent/guardrails/scope.py) | [`test_reader_storage.py`](../tests/integration/test_reader_storage.py)、[`test_queued_scope.py`](../tests/integration/test_queued_scope.py) | 待认领 | A、B | — | — | 基线回归通过，实测回退和重置丢弃旧卡 |
+| 按书隔离 | 切换书籍后查询同名人物 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`main.tsx`](../frontend/src/main.tsx)、[`storage.py`](../backend/storage.py) | [`test_agent.py`](../tests/test_agent.py)、[`test_ui.py`](../tests/test_ui.py) | 待认领 | A、F | — | — | 基线跨书查找通过，实测同名书切换 |
+| 原文回查与提及 | 点击引文核对章段，返回原阅读位置 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`reader.py`](../backend/api/reader.py)、[`profile.py`](../backend/reading_agent/tasks/profile.py) | [`test_ui.py`](../tests/test_ui.py) | 待认领 | A、E | — | — | 基线来源预览通过，实测跨章焦点恢复 |
+| 关系查询 | 按交付方向核对人物关系 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`relations.py`](../backend/reading_agent/tools/relations.py)、[`assistant.py`](../backend/api/assistant.py) | [`test_agent.py`](../tests/test_agent.py)、[`test_indexed_clues.py`](../tests/test_indexed_clues.py) | 待认领 | A、C | — | — | 基线关系类型和方向回归通过 |
+| BM25 检索 | 从已读前文找回远距原句 | 主线已有 | [#43](https://github.com/LTX010/readbook/issues/43) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`bm25.py`](../backend/bm25.py)、[`search.py`](../backend/reading_agent/tools/search.py) | [`test_bm25.py`](../tests/test_bm25.py) | 待认领 | B | — | — | 基线增量检索与未读替换回归通过 |
+| 后台队列 | 重启后恢复已读块分析，忽略过期写回 | 主线已有 | [#43](https://github.com/LTX010/readbook/issues/43) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`jobs.py`](../backend/jobs.py)、[`storage.py`](../backend/storage.py) | [`test_recovery.py`](../tests/test_recovery.py)、[`test_reader_storage.py`](../tests/integration/test_reader_storage.py) | 待认领 | D | — | — | 基线队列恢复通过，新增事件索引另列 |
+| 双入口与响应兼容 | 划选或直接提问，旧响应仍可展开查找记录 | 主线已有 | [#43](https://github.com/LTX010/readbook/issues/43) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`agent.py`](../backend/agent.py)、[`ToolTrace.tsx`](../frontend/src/assistant/ToolTrace.tsx) | [`test_direct_agent.py`](../tests/test_direct_agent.py)、[`test_ui.py`](../tests/test_ui.py) | 待认领 | A、B | — | — | 基线双入口与旧响应回归通过 |
+| 模型规划与选证 | 按原句线索追查下一步 | 主线已有 | [#43](https://github.com/LTX010/readbook/issues/43) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`orchestrator.py`](../backend/reading_agent/runtime/orchestrator.py)、[`sglang.py`](../backend/reading_agent/llm/sglang.py) | [`test_agent_provider.py`](../tests/integration/test_agent_provider.py)、[`test_autonomous.py`](../tests/integration/test_autonomous.py) | 待认领 | B、C | — | — | 基线可控模型通过，真实跨章对照另列 |
+| 离线与故障降级 | 模型中断时仍可按规则查找 | 主线已有 | [#43](https://github.com/LTX010/readbook/issues/43) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`fallback.py`](../backend/reading_agent/runtime/fallback.py)、[`local.py`](../backend/reading_agent/runtime/local.py) | [`test_planning.py`](../tests/test_planning.py)、[`test_recovery.py`](../tests/test_recovery.py) | 待认领 | B、F | — | — | 基线故障注入与恢复回归通过 |
+
+基线 [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) 的隔离回归共 413 项通过，含 39 项界面测试。上表以该次回归标识已运行的主线用例。后续新增用例和下文的真实浏览器复测单列。
 
 ## 历史功能来源
 
-下列 8 个历史 PR 均已关闭且未合入。表中的测试文件名用于定位历史提交的场景，后续迁移时需补充新 PR、合入提交和实测结果。#34、#36、#38 之间存在前后依赖，应先核对各自增加的行为。
+### 分支待迁移
 
-| 需求与历史 PR | 原作者及提交 | 迁移状态与阶段 | 后续验收重点 |
-| --- | --- | --- | --- |
-| #20 人物形象 · [#25](https://github.com/LTX010/readbook/pull/25) | luicarus · [ecc729c](https://github.com/LTX010/readbook/commit/ecc729c7761085a7579d50c9cb54b018a4022fb9) | 身份、言行、按需立绘待迁移至 E | `test_profile.py`、`test_profile_agent.py`，含缓存回退与不可用状态 |
-| #21 数值归属 · [#22](https://github.com/LTX010/readbook/pull/22) | LTX010 · [baf0558](https://github.com/LTX010/readbook/commit/baf05582fae09f74b6c457682fd39c5ea655855c) | 专项行为待迁移至 C | `test_agent_protocol.py` 中的门槛、实测值和出价人 |
-| #31 混合检索 · [#32](https://github.com/LTX010/readbook/pull/32) | LTX010 · [46a4453](https://github.com/LTX010/readbook/commit/46a4453a33982faa9ecf810107e8395d62ea24e9) | 独立实验，保留 BM25 默认路径 | `test_rag_eval.py` 的召回率、误答和引文 |
-| #33 联合核验 · [#34](https://github.com/LTX010/readbook/pull/34) | LTX010 · [c01956f](https://github.com/LTX010/readbook/commit/c01956f6aa0f940c2911562791f320f0101b8247) | 补充核验待迁移至 C | `test_grounding.py` 的必要证据缺失场景 |
-| #35 无选区补查 · [#36](https://github.com/LTX010/readbook/pull/36) | LTX010 · [d336348](https://github.com/LTX010/readbook/commit/d336348a538f9b3e0ae86fb4f33df2c0342a738a) | 完整评测与检索策略待迁移至 A、B | `test_direct_recall.py` 的主体定位和每步来源 |
-| #37 多引文归属 · [#38](https://github.com/LTX010/readbook/pull/38) | LTX010 · [5ccc411](https://github.com/LTX010/readbook/commit/5ccc411aeba8e13ef8cbc389f05f79dd6eb7c2aa) | 上下文与引文区分待迁移至 C | `test_joint_reasoning.py`、`test_reported_claims.py` |
-| #39 自主复核 · [#41](https://github.com/LTX010/readbook/pull/41) | luicarus · [8769324](https://github.com/LTX010/readbook/commit/8769324861c946b2b180b3a961f4ecfb8e252f46) | 已有一次缺证补查，原候选重选待 C 验收 | `test_reflection.py` 分开统计缺证和漏选 |
-| #40 长期记忆 · [#42](https://github.com/LTX010/readbook/pull/42) | luicarus · [599a6da](https://github.com/LTX010/readbook/commit/599a6dad894fcf0b57310e52c59d917448702ef0) | 已有持久化事实查询，完整事件索引与旧库补建待 D 验收 | `test_memory.py`、`eval_memory.py` 检查重启、回退、重读和同名 |
+以下 8 个历史 PR 均已关闭且未合入。每行列出对应旧 Issue、本轮实现和回归位置。“开发中”包括已经在工作树接线、仍待合入和验收的能力。
+
+| 能力 | 读者场景 | 当前状态 | 来源 Issue / PR | 基线或来源提交 | 代码入口 | 回归用例 | 负责人 | 迁移阶段 | 新 PR | 合入 SHA | 验收证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 人物形象 | 同名选人，核对身份、外貌、言行，按需生成立绘 | 开发中 | [#20](https://github.com/LTX010/readbook/issues/20) / [#25](https://github.com/LTX010/readbook/pull/25) | luicarus · [ecc729c](https://github.com/LTX010/readbook/commit/ecc729c7761085a7579d50c9cb54b018a4022fb9) | [`profile.py`](../backend/reading_agent/tasks/profile.py)、[`portrait.py`](../backend/portrait.py)、[`CharacterProfile.tsx`](../frontend/src/assistant/CharacterProfile.tsx) | [`test_profile.py`](../tests/agent/test_profile.py)、[`test_portrait.py`](../tests/integration/test_portrait.py)、[`test_profile_ui.py`](../tests/test_profile_ui.py) | 待认领 | E | 未登记 | 未合入 | 见[人物专项记录](#人物专项记录)，真实图像待验证 |
+| 数值归属 | 分清门槛与实测值，确认谁为哪件拍品报价 | 开发中 | [#21](https://github.com/LTX010/readbook/issues/21) / [#22](https://github.com/LTX010/readbook/pull/22) | LTX010 · [baf0558](https://github.com/LTX010/readbook/commit/baf05582fae09f74b6c457682fd39c5ea655855c) | [`numeric.py`](../backend/reading_agent/evidence/checks/numeric.py) | [`test_review_evidence.py`](../tests/regression/test_review_evidence.py) | 待认领 | C | 未登记 | 未合入 | 开发回归通过，含后置否认 |
+| 混合检索实验 | 比较召回、误答和最终引文 | 独立实验 | [#31](https://github.com/LTX010/readbook/issues/31) / [#32](https://github.com/LTX010/readbook/pull/32) | LTX010 · [46a4453](https://github.com/LTX010/readbook/commit/46a4453a33982faa9ecf810107e8395d62ea24e9) | [历史 eval_rag.py](https://github.com/LTX010/readbook/blob/46a4453a33982faa9ecf810107e8395d62ea24e9/scripts/eval_rag.py) | [历史 test_rag_eval.py](https://github.com/LTX010/readbook/blob/46a4453a33982faa9ecf810107e8395d62ea24e9/tests/test_rag_eval.py) | 待认领 | 独立排期 | 未登记 | 未合入 | 待验证。本轮保留 BM25，混合检索默认化超出 #43 范围 |
+| 联合核验 | 任一必要事实缺失时拒答 | 开发中 | [#33](https://github.com/LTX010/readbook/issues/33) / [#34](https://github.com/LTX010/readbook/pull/34) | LTX010 · [c01956f](https://github.com/LTX010/readbook/commit/c01956f6aa0f940c2911562791f320f0101b8247) | [`grounding.py`](../backend/reading_agent/evidence/checks/grounding.py)、[`coverage.py`](../backend/reading_agent/evidence/coverage.py) | [`test_review_evidence.py`](../tests/regression/test_review_evidence.py) | 待认领 | C | 未登记 | 未合入 | 开发回归通过，含逐项漏选和最小反例 |
+| 无选区补查 | 直接提问，沿有出处的主体跨章追查 | 开发中 | [#35](https://github.com/LTX010/readbook/issues/35) / [#36](https://github.com/LTX010/readbook/pull/36) | LTX010 · [d336348](https://github.com/LTX010/readbook/commit/d336348a538f9b3e0ae86fb4f33df2c0342a738a) | [`recall.py`](../backend/reading_agent/runtime/recall.py)、[`direct.py`](../backend/reading_agent/evidence/checks/direct.py)、[`eval_semantic.py`](../scripts/eval_semantic.py) | [`test_direct_recall.py`](../tests/regression/test_direct_recall.py)、[`test_eval_semantic.py`](../tests/test_eval_semantic.py) | 待认领 | A、B | 未登记 | 未合入 | 双入口规则已对照，真实模型仍有候选缺失，见[评测](EVALUATION.md) |
+| 多引文归属 | 核对说话人、物件与指代，保留必要上下文 | 开发中 | [#37](https://github.com/LTX010/readbook/issues/37) / [#38](https://github.com/LTX010/readbook/pull/38) | LTX010 · [5ccc411](https://github.com/LTX010/readbook/commit/5ccc411aeba8e13ef8cbc389f05f79dd6eb7c2aa) | [`speech.py`](../backend/reading_agent/evidence/checks/speech.py)、[`ownership.py`](../backend/reading_agent/evidence/checks/ownership.py) | [`test_review_workflow.py`](../tests/integration/test_review_workflow.py)、[`test_review_evidence.py`](../tests/regression/test_review_evidence.py) | 待认领 | C | 未登记 | 未合入 | 开发回归通过，含必选但不展示的说话人原句 |
+| 自主复核 | 区分缺证补查和已有候选漏选 | 开发中 | [#39](https://github.com/LTX010/readbook/issues/39) / [#41](https://github.com/LTX010/readbook/pull/41) | luicarus · [8769324](https://github.com/LTX010/readbook/commit/8769324861c946b2b180b3a961f4ecfb8e252f46) | [`reflection.py`](../backend/reading_agent/runtime/reflection.py)、[`state.py`](../backend/reading_agent/runtime/state.py) | [`test_review_workflow.py`](../tests/integration/test_review_workflow.py)、[`test_review_contracts.py`](../tests/agent/test_review_contracts.py) | 待认领 | C | 未登记 | 未合入 | 受控回归通过，含一次修正、冲突和停止 |
+| 长期记忆 | 跨章查交接和别名，回退后撤销关联 | 开发中 | [#40](https://github.com/LTX010/readbook/issues/40) / [#42](https://github.com/LTX010/readbook/pull/42) | luicarus · [599a6da](https://github.com/LTX010/readbook/commit/599a6dad894fcf0b57310e52c59d917448702ef0) | [`memory/events.py`](../backend/reading_agent/memory/events.py)、[`proof.py`](../backend/reading_agent/memory/proof.py)、[`migrations/events.py`](../backend/migrations/events.py) | [`test_event_memory.py`](../tests/integration/test_event_memory.py)、[`test_eval_memory.py`](../tests/test_eval_memory.py) | 待认领 | D | 未登记 | 未合入 | 重启、旧库补建、重读与同名隔离已用临时库回归，[真实读点专项](../tests/integration/test_event_sglang.py)通过 |
+
+**增量与用例去向**
+
+- #34 在 [2d0070a](https://github.com/LTX010/readbook/commit/2d0070a7e8d43aaffa57ec5623b068e2b7a57a9f) 上增加联合核验。#36 以 #34 的 `c01956f` 为基底，补无选区检索和角色定位。#38 以 #36 的 `d336348` 为基底，补多引文归属。三者分别追溯 `test_grounding.py`、`test_direct_recall.py`、`test_joint_reasoning.py` 和 `test_reported_claims.py`，不重复计算前序增量。
+- #22 的 `test_agent_protocol.py` 数值用例迁至 `regression/test_review_evidence.py`。#41 的 `test_reflection.py` 场景拆入复核流程与契约回归。#42 的 `test_memory.py` 场景对应事件记忆回归和 [eval_memory.py](../scripts/eval_memory.py)。
+- 阶段 C 的本地规则与可控模型回归包含 371 项新增用例，覆盖 #22、#34、#38、#41。该次运行未接入阶段 D 的新持久化工具。
+
+### 旧任务复查、独立排期与全新或待补齐的能力
+
+| 能力 | 读者场景 | 当前状态 | 来源 Issue / PR | 基线或来源提交 | 代码入口 | 回归用例 | 负责人 | 迁移阶段 | 新 PR | 合入 SHA | 验收证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 逐题证据诊断 | 区分未召回、漏选、核验拦截和模型降级 | 开发中 | [#3](https://github.com/LTX010/readbook/issues/3) · [#44](https://github.com/LTX010/readbook/issues/44) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049)、[5519a2b](https://github.com/LTX010/readbook/commit/5519a2b9a2ea7d4307687e00fae722b379375753) | [`observations.py`](../backend/reading_agent/observations.py)、[`evidence_diagnostics.py`](../scripts/evidence_diagnostics.py) | [`test_evidence_diagnostics.py`](../tests/test_evidence_diagnostics.py)、[`test_ask_contract.py`](../tests/test_ask_contract.py) | 待认领 | A | 未登记 | 未合入 | 本地规则双入口诊断开关对照一致 |
+| 团队跨章目标 | 直接和划选同题，提前读点不暗示后文 | 开发中 | [#4](https://github.com/LTX010/readbook/issues/4) · [#49](https://github.com/LTX010/readbook/issues/49) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`eval_agent.py`](../scripts/eval_agent.py)、[`release_matrix.py`](../scripts/release_matrix.py) | [`test_station.py`](../tests/regression/test_station.py)、[`test_release_matrix.py`](../tests/integration/test_release_matrix.py) | 待认领 | F | 未登记 | 未合入 | 指定题通过，独立故事完整读点仍有错拒，见[评测](EVALUATION.md#开发验证和发布条件) |
+| 桌面安装包 | 本机安装、启动和定位数据目录 | 独立排期 | [#8](https://github.com/LTX010/readbook/issues/8) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`start.sh`](../scripts/start.sh)、[`start.ps1`](../scripts/start.ps1)、[`main.py`](../backend/main.py) | [`test_recovery.py`](../tests/test_recovery.py)（仅服务健康） | 待认领 | 独立排期 | 未登记 | 未合入 | 安装包待验证。#43 将桌面交付单列，本轮保留启动和健康检查契约 |
+| 阅读器集成 | 自动记录，切书时丢弃迟到回答，三栏直接提问 | 主线已有 | [#19](https://github.com/LTX010/readbook/issues/19) · [#18](https://github.com/LTX010/readbook/pull/18)、[#24](https://github.com/LTX010/readbook/pull/24) | [e19ddd6](https://github.com/LTX010/readbook/commit/e19ddd6033fb23218f78d1c8a3b6614f324fb083)、[79393fa](https://github.com/LTX010/readbook/commit/79393fae31e21a0042091997e0b6f935f1e00a60) | [`main.tsx`](../frontend/src/main.tsx)、[`Assistant.tsx`](../frontend/src/Assistant.tsx) | [`test_ui.py`](../tests/test_ui.py)、[`test_profile_ui.py`](../tests/test_profile_ui.py) | 待认领 | A、E、F | — | — | 基线界面回归与三视口开发复测通过 |
+| 真实模型全流程基线 | 同一模型对照双入口，核对后台抽取、来源与回滚 | 开发中 | [#44](https://github.com/LTX010/readbook/issues/44) · [#49](https://github.com/LTX010/readbook/issues/49) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`eval_semantic.py`](../scripts/eval_semantic.py)、[`eval_agent.py`](../scripts/eval_agent.py) | [`test_release_matrix.py`](../tests/integration/test_release_matrix.py)、[`test_agent_rollback.py`](../tests/integration/test_agent_rollback.py) | 待认领 | A、F | 未登记 | 未合入 | 比赛机器上的 V2 双入口、双引擎对照待验证，见[发布条件](EVALUATION.md#开发验证和发布条件) |
+| 统一执行状态与工具协议 | 同一次请求内按范围和预算逐步取证 | 开发中 | [#43](https://github.com/LTX010/readbook/issues/43) · [#45](https://github.com/LTX010/readbook/issues/45)、[#46](https://github.com/LTX010/readbook/issues/46) | [6ad8dfb](https://github.com/LTX010/readbook/commit/6ad8dfbdb39bb638c70a3716a3582c404fb05049) | [`contracts.py`](../backend/reading_agent/contracts.py)、[`state.py`](../backend/reading_agent/runtime/state.py)、[`registry.py`](../backend/reading_agent/tools/registry.py) | [`test_boundaries.py`](../tests/agent/test_boundaries.py)、[`test_review_contracts.py`](../tests/agent/test_review_contracts.py) | 待认领 | B、C | 未登记 | 未合入 | 受控回归通过，真实模型仍有拒答和降级，见[评测](EVALUATION.md) |
+
+[#17](https://github.com/LTX010/readbook/pull/17) 已关闭。#19 的主线依据是已合入的 #18、#24 和阅读器回归。[#50](https://github.com/LTX010/readbook/pull/50) 是后续的阶段 A 参考，复用其双入口契约与诊断场景，不计入上面的 8 个历史 PR。
+
+## 人物专项记录
+
+#25 在 [a72546a](https://github.com/LTX010/readbook/commit/a72546a2db9c2950470732480d1f51ca5b3cedd0) 之后的 [ff58630](https://github.com/LTX010/readbook/commit/ff586305dcdf414155b22f7f153e9c4042c952a0) 和 [ecc729c](https://github.com/LTX010/readbook/commit/ecc729c7761085a7579d50c9cb54b018a4022fb9) 分别提供人物卡与按需立绘、受限检索与分栏选证。历史 `test_profile.py` 和 `test_profile_agent.py` 改用独立原创夹具，未引入旧阅读器或样书依赖。当前 [人物接口](../backend/api/profile.py)通过[人物任务](../backend/reading_agent/runtime/profile.py)复用进度快照、公共证据表和模型适配器。生成接口须提供服务端签发的 `profile_ref`，不接受客户端提示词。图像适配器默认关闭。
+
+| 验证层 | 复现入口 | 本地开发记录 |
+| --- | --- | --- |
+| 规则和可控文字模型 | [`test_profile.py`](../tests/agent/test_profile.py) | 医师与木匠两条路径、候选起点 0、别名揭示与回退、主动留空、跨栏伪造及漏选依赖已测 |
+| 真实本机文字模型 | [`test_profile_sglang.py`](../tests/integration/test_profile_sglang.py) | 独立副本使用 `Qwen3-4B-Instruct-2507-4bit`，医师、木匠、别名、捕快共 4/4 例实际选证。身份、外貌、言行各 4/4，遗漏、误归属、错拒与降级均为 0。该组 P95 为 1,754 毫秒 |
+| 受控立绘 | [`test_portrait.py`](../tests/integration/test_portrait.py) | 无授权、无依据和打开卡片均零生成。同卡并发只调用一次，命中缓存不新增调用。回退、重启和重读不恢复失效图。真实图片质量待验证 |
+| 阅读器 | [`test_profile_ui.py`](../tests/test_profile_ui.py)、[`profile.mjs`](../frontend/tests/profile.mjs) | V2 关闭推理后，在真实浏览器 320×640、768×1024、1440×900 复测三栏、键盘选人、跨章回查、焦点恢复、沉浸及主题切换。另测同名书切换、删书、重置和迟到响应。受控模拟的立绘等待与错误提示在三个视口均可见 |
+
+真实文字模型数据仅覆盖人物分栏，普通问答与发布质量由阶段 F 单独验证。真实模型专项在配置本机 `SGLANG_BASE_URL`、`MODEL_NAME` 后，以 `ENABLE_INFERENCE=1` 运行 `python -m pytest -q -rs -s tests/integration/test_profile_sglang.py`。
 
 ## 分阶段验收
 
-| 阶段 | 后续任务与关联来源 | 验收依据 |
-| --- | --- | --- |
-| [A · #44](https://github.com/LTX010/readbook/issues/44) | #3 逐题诊断、#19 阅读器集成。#17 已关闭，#18 和 #24 已合入 | 冻结题集、逐题诊断等价性、切书与迟到响应 |
-| [B · #45](https://github.com/LTX010/readbook/issues/45) | 真实 SGLang 跨章规划及新旧路径切换 | 服务标识、规划和选证调用、提前读点与回退 |
-| [C · #46](https://github.com/LTX010/readbook/issues/46) | 联合证据与有限修正 | 反例拒答、缺证和漏选分类、预算 |
-| [D · #47](https://github.com/LTX010/readbook/issues/47) | 长期事件与明确身份 | 旧库升级、依赖边界、书籍和流水线隔离 |
-| [E · #48](https://github.com/LTX010/readbook/issues/48) | 人物形象和前端呈现 | 原文核验、按需授权、撤销和降级 |
-| [F · #49](https://github.com/LTX010/readbook/issues/49) | #4 团队跨章目标和联合验收 | 双入口盲测、未读替换、回归和部署回滚 |
-| 独立排期 | #8 桌面应用 | 启动命令、健康检查、数据目录保持兼容 |
+[#44](https://github.com/LTX010/readbook/issues/44) A 记录基线、对外契约与诊断，[#45](https://github.com/LTX010/readbook/issues/45) B 验证模型规划与工具执行，[#46](https://github.com/LTX010/readbook/issues/46) C 核验引文并限制修正次数，[#47](https://github.com/LTX010/readbook/issues/47) D 验证事件记忆与迁移，[#48](https://github.com/LTX010/readbook/issues/48) E 验证人物和阅读器，[#49](https://github.com/LTX010/readbook/issues/49) F 汇总真实模型对照、未读替换、回退和回滚证据。当前统一使用 V2，见[开发验证和发布条件](EVALUATION.md#开发验证和发布条件)。

@@ -11,9 +11,11 @@ import pytest
 import uvicorn
 from fastapi import Response
 
-from backend.external import ExternalModel
-from backend.main import Change, create_app
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.llm.external import ExternalModel
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 FRONTEND = Path(__file__).parents[1] / "frontend"
 STORY = (
@@ -115,9 +117,11 @@ def two_books(tmp_path):
     return tmp_path
 
 
-def test_v2_replan_and_preview(two_books):
-    class Model:
-        ready = True
+def test_v2_replan_and_preview(two_books, monkeypatch):
+    # Exercise a real index miss even after the new local event index became available.
+    monkeypatch.setattr(Store, "events_ready", lambda self, scope: False)
+
+    class Model(WorkflowStub):
         front = 0
 
         async def probe(self):
@@ -144,16 +148,28 @@ def test_v2_replan_and_preview(two_books):
             item = {"id": data["support"][0][0], "kind": "QUOTE"}
             return {"status": "EVIDENCE", "items": [item]}
 
-    app = create_app(two_books, model=Model(), samples=False, agent_version="v2")
+    app = create_app(two_books, model=Model(), samples=False)
     run_reader(two_books, "autonomousToolTrace", app=app)
 
 
-def test_legacy_response_without_steps(two_books):
-    run_reader(two_books, "legacyToolTrace")
+def test_empty_tool_steps(two_books):
+    run_reader(two_books, "emptyToolTrace")
 
 
 def test_card_answer_and_relation_sources(two_books):
     run_reader(two_books, "sources")
+
+
+def test_question_fields_with_selection(tmp_path):
+    read = "第一章 🌊\n岸边🌙𠮷安等船。\n许安把笔借给江兰。"
+    text = read + "\n第二章 灯下\n江兰把笔交给林越。"
+    store = Store(tmp_path, "v1-rules")
+    try:
+        key = store.add("灯下.txt", text.replace("\n", "\r\n").encode())["id"]
+        store.progress(key, Change(revision=0, cursor=len(read), confirm=True))
+    finally:
+        store.db.close()
+    run_reader(tmp_path, "questionFieldsWithSelection")
 
 
 @pytest.mark.parametrize(
@@ -166,6 +182,7 @@ def test_card_answer_and_relation_sources(two_books):
         "cachedResults",
         "latePreview",
         "lateLookupAnswer",
+        "lateSelectedAnswer",
         "previewDuringNavigation",
         "lateProgress",
         "staleErrors",
@@ -178,7 +195,7 @@ def test_assistant_delayed_responses(two_books, scenario):
 
 @pytest.mark.parametrize("scenario", ["recovery", "requeue"])
 def test_assistant_degradation_and_recovery(tmp_path, scenario):
-    class LocalStub:
+    class LocalStub(WorkflowStub):
         ready = None
         front = 0
         attempts = 0
@@ -186,7 +203,7 @@ def test_assistant_degradation_and_recovery(tmp_path, scenario):
         async def probe(self):
             pass
 
-        async def plan(self, data):
+        async def act(self, data):
             raise TimeoutError
 
         async def extract(self, text, a, b):
@@ -251,13 +268,14 @@ def test_contents_search_and_jump(tmp_path):
 
 
 def test_external_mode_in_all_question_fields(tmp_path):
-    class ExternalStub(ExternalModel):
+    class ExternalStub(WorkflowStub, ExternalModel):
         def __init__(self):
             self.ready = True
             self.questions = []
             self.plans = []
+            self.steps = 2
 
-        async def plan(self, data):
+        async def act(self, data):
             self.plans.append(data["question"])
             assert data["anchor"] == "" and "山顶" not in str(data)
             if not data["observations"]:
@@ -265,7 +283,7 @@ def test_external_mode_in_all_question_fields(tmp_path):
             assert data["observations"][0]["ids"] == ["E1"]
             return {"tool": "finish"}
 
-        async def choose(self, data):
+        async def reflect(self, data):
             self.questions.append(data["question"])
             assert data["anchor"] == ""
             assert all("山顶" not in quote for quote in data["evidence"].values())

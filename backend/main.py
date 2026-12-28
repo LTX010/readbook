@@ -9,25 +9,31 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .agent import ReadingAgent, configured_version
-from .api import assistant, reader
-from .api.schemas import Ask, Change, Find, Lookup, Range, Selected, Version
-from .inference import monitor
+from .agent import ReadingAgent
+from .api import assistant, profile, reader
 from .jobs import worker
+from .portrait import PortraitProvider, Portraits
 from .reading_agent.llm.external import ExternalModel, load_external_model
-from .reading_agent.llm.sglang import Model
+from .reading_agent.llm.sglang import Model, monitor
 from .storage import Store
 from .text import MAX_BYTES, Problem
 
 ROOT = Path(__file__).resolve().parent.parent
 
-__all__ = ["Ask", "Change", "Find", "Lookup", "Range", "Selected", "Version", "app", "create_app"]
+__all__ = ["app", "create_app"]
 
 
-def create_app(directory=None, model=None, samples=None, *, agent_version=None):
+def create_app(
+    directory=None,
+    model=None,
+    samples=None,
+    *,
+    portrait_provider: PortraitProvider | None = None,
+):
+    profiles = os.getenv("ENABLE_PROFILE", "1") == "1"
+
     @asynccontextmanager
     async def lifespan(app):
-        version = configured_version(agent_version)
         llm = model
         if llm is None:
             mode = os.getenv("ENABLE_INFERENCE", "1")
@@ -45,7 +51,8 @@ def create_app(directory=None, model=None, samples=None, *, agent_version=None):
         )
         app.state.store = store
         app.state.model = llm
-        app.state.agent = ReadingAgent(store, llm, version=version)
+        app.state.agent = ReadingAgent(store, llm)
+        app.state.portraits = Portraits(store, portrait_provider) if profiles else None
         tasks = [asyncio.create_task(worker(store, background))]
         if background:
             tasks.append(asyncio.create_task(monitor(background)))
@@ -55,6 +62,8 @@ def create_app(directory=None, model=None, samples=None, *, agent_version=None):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if app.state.portraits:
+                await app.state.portraits.close()
             if llm:
                 await llm.close()
             store.db.close()
@@ -97,6 +106,8 @@ def create_app(directory=None, model=None, samples=None, *, agent_version=None):
 
     api.include_router(reader.router)
     api.include_router(assistant.router)
+    if profiles:
+        api.include_router(profile.router)
     api.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False))
     return api
 

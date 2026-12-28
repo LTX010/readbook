@@ -1,13 +1,14 @@
 """End-to-end reasoning checks on stories outside both semantic suites."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture
@@ -70,26 +71,24 @@ def test_valid_model_ids_cannot_hide_a_missing_link(ask, omit):
         ]
     )
 
-    async def plan(data):
+    async def act(data):
         return next(actions)
 
-    async def choose(data):
+    async def reflect(data):
         ids = ["E2"] if omit else ["E1", "E2"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
 
-    model = SimpleNamespace(ready=True, plan=plan, choose=choose)
+    model = WorkflowStub(act=act, reflect=reflect, steps=3)
     result = ask(FIRST + "\n" + SECOND, "时雨", TRANSFER, model=model)
     assert result["engine"] == "model" and result["fallback"] is None
     assert quotes(result) == ([] if omit else [FIRST, SECOND])
 
 
 def test_model_cannot_swap_the_object_by_using_search(ask):
-    async def choose(data):
+    async def reflect(data):
         return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
 
-    result = ask(
-        FIRST, "时雨", "时雨把行李交给谁？", model=SimpleNamespace(ready=True, choose=choose)
-    )
+    result = ask(FIRST, "时雨", "时雨把行李交给谁？", model=WorkflowStub(reflect=reflect))
     assert result["engine"] == "model" and not quotes(result)
 
 
@@ -173,10 +172,10 @@ def test_two_sided_answer_requires_model_to_select_both(ask):
     text = "\n".join(lines)
     assert quotes(ask(text, "蓝鲸", q)) == lines
 
-    async def choose(data):
+    async def reflect(data):
         return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
 
-    result = ask(text, "蓝鲸", q, model=SimpleNamespace(ready=True, choose=choose))
+    result = ask(text, "蓝鲸", q, model=WorkflowStub(reflect=reflect))
     assert result["status"] == "INSUFFICIENT"
 
 
@@ -242,7 +241,7 @@ def test_model_must_select_intermediate_alias(ask, omit):
     lines = ["何琳救下沈平。", "沈平说：“我现在用的名字是北海。”", "北海守着仓库。"]
     q = "何琳救下的人以什么名字守着仓库？"
 
-    async def plan(data):
+    async def act(data):
         steps = data["observations"]
         if not steps:
             return {"tool": "relations"}
@@ -251,7 +250,7 @@ def test_model_must_select_intermediate_alias(ask, omit):
         source = next(i for i, line in data["evidence"].items() if line == lines[len(steps) - 1])
         return {"tool": "search", "source": source, "term": ["沈平", "北海"][len(steps) - 1]}
 
-    async def choose(data):
+    async def reflect(data):
         items = [
             {"id": i, "kind": "QUOTE"}
             for i, line in data["evidence"].items()
@@ -259,7 +258,7 @@ def test_model_must_select_intermediate_alias(ask, omit):
         ]
         return {"status": "EVIDENCE", "items": items}
 
-    model = SimpleNamespace(ready=True, plan=plan, choose=choose)
+    model = WorkflowStub(act=act, reflect=reflect, steps=3)
     result = ask("\n".join(lines), "何琳", q, model=model)
     assert result["engine"] == "model"
     assert quotes(result) == ([] if omit else lines)

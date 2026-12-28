@@ -1,13 +1,13 @@
 """Questions asked without highlighting text must still use the reading agent."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
 from backend.agent import ReadingAgent
-from backend.main import Change
+from backend.api.schemas import Change
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 FIRST = "程青把木牌交给江河。"
 SECOND = "江河把木牌转交给周宁。"
@@ -34,16 +34,16 @@ def ask(tmp_path):
 
 
 def selector(*ids):
-    async def choose(data):
+    async def reflect(data):
         choices = ids or data["evidence"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in choices]}
 
-    return SimpleNamespace(ready=True, choose=choose)
+    return WorkflowStub(reflect=reflect, steps=3, intent="chain")
 
 
 @pytest.mark.parametrize("mode", ["local", "plan", "partial", "fallback"])
 def test_direct_chain_uses_observed_recipient(ask, mode):
-    async def plan(data):
+    async def act(data):
         assert data["anchor"] == "程青"
         if not data["observations"]:
             return {"tool": "relations"}
@@ -55,7 +55,7 @@ def test_direct_chain_uses_observed_recipient(ask, mode):
         return {"tool": "finish"}
 
     model = selector("E2") if mode == "partial" else selector("E1", "E2")
-    model.plan = plan
+    model.act = act
     answer = ask(STORY, CHAIN, None if mode == "local" else model)
     assert answer["intent"] == "chain"
     assert answer["fallback"] == ("invalid_action" if mode == "fallback" else None)
@@ -81,11 +81,11 @@ def test_direct_chain_uses_observed_recipient(ask, mode):
     ],
 )
 def test_direct_search_is_not_proof_even_when_model_selects_it(ask, text, question):
-    async def plan(data):
+    async def act(data):
         return {"tool": "finish" if data["observations"] else "search"}
 
     model = selector()
-    model.plan = plan
+    model.act = act
     for engine in (None, model):
         answer = ask(text, question, engine)
         assert answer["engine"] == ("model" if engine else "rules")
@@ -105,7 +105,7 @@ def test_direct_two_source_comparison_checks_the_model_subset(ask):
 def test_direct_scope_is_independent_of_unread_suffix(ask):
     payloads = []
 
-    async def plan(data):
+    async def act(data):
         payloads.append(data)
         if not data["observations"]:
             return {"tool": "relations"}
@@ -114,7 +114,7 @@ def test_direct_scope_is_independent_of_unread_suffix(ask):
         return {"tool": "finish"}
 
     model = selector("E1")
-    model.plan = plan
+    model.act = act
     for suffix in (SECOND, "江河把木牌烧毁了。"):
         result = ask(FIRST + "\n" + suffix, CHAIN, model, len(FIRST) + 1)
         assert result["status"] == "INSUFFICIENT" and result["fallback"] is None
@@ -127,12 +127,12 @@ def test_direct_scope_is_independent_of_unread_suffix(ask):
 
 @pytest.mark.parametrize("tool", ["first", "previous", "relations"])
 def test_unbound_tool_needs_a_source(ask, tool):
-    async def plan(data):
+    async def act(data):
         assert data["anchor"] == ""
         return {"tool": tool}
 
     model = selector()
-    model.plan = plan
+    model.act = act
     answer = ask("白露捡起了伞。", "谁捡起了伞？", model)
     assert answer["fallback"] == "invalid_action"
     assert answer["engine"] == "rules" and answer["items"][0]["text"] == "白露捡起了伞。"
@@ -141,21 +141,21 @@ def test_unbound_tool_needs_a_source(ask, tool):
 def test_unbound_search_can_follow_a_quote_but_not_substitute_an_unrelated_hit(ask):
     text = "白露在山下。\n白露捡起了伞。"
 
-    async def plan(data):
+    async def act(data):
         if not data["observations"]:
             return {"tool": "search"}
         if len(data["observations"]) == 1:
             assert data["evidence"] == {"E1": "白露捡起了伞。"}
-            return {"tool": "first", "source": "E1", "term": "白露"}
+            return {"tool": "person", "source": "E1", "term": "白露"}
         assert data["evidence"]["E2"] == "白露在山下。"
         return {"tool": "finish"}
 
     for eid in ("E1", "E2"):
         model = selector(eid)
-        model.plan = plan
+        model.act = act
         result = ask(text, "谁捡起了伞？", model)
         assert result["engine"] == "model" and result["fallback"] is None
-        assert [s["tool"] for s in result["steps"]] == ["search", "first"]
+        assert [s["tool"] for s in result["steps"]] == ["search", "person"]
         assert bool(result["items"]) == (eid == "E1")
 
 

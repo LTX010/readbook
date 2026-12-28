@@ -7,12 +7,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.agent import ReadingAgent, Span
-from backend.inference import Model
-from backend.main import Change, create_app
-from backend.planning import MAX_CHARS, MAX_QUOTES, MAX_STEPS
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.guardrails.budget import MAX_CHARS, MAX_QUOTES, MAX_STEPS
+from backend.reading_agent.llm.sglang import Model
 from backend.storage import Store
 from backend.text import Problem
+from tests.agent.workflow import WorkflowStub
 
 PREFIX = "苏禾回到雾港。\n陆桥把信交给苏禾。\n苏禾把信交给沈舟。"
 HIDDEN = "\n沈舟揭开了密信的秘密。"
@@ -30,19 +33,18 @@ def answer(*ids):
     }
 
 
-class Script:
-    ready = True
-
+class Script(WorkflowStub):
     def __init__(self, *actions, result=None):
+        super().__init__(steps=min(3, max(1, len(actions))))
         self.actions = iter(actions)
         self.result = result
         self.requests = []
 
-    async def plan(self, data):
+    async def act(self, data):
         self.requests.append(data)
         return next(self.actions)
 
-    async def choose(self, data):
+    async def reflect(self, data):
         assert self.result is not None, "Unexpected selection"
         self.requests.append(data)
         return self.result
@@ -96,8 +98,8 @@ def test_offline_branching_and_rollback(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("who", ["苏禾", "林青"])
-def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
-    """Use the real SGLang adapter and choose different actions on the second turn."""
+def test_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
+    """Use the real SGLang adapter and vary the action on the second turn."""
     monkeypatch.setenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1")
     prefix = f"{who}回到雾港。\n陆桥把信交给{who}。"
     store = Store(tmp_path, "test")
@@ -112,25 +114,33 @@ def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch
         schema = body["response_format"]["json_schema"]["name"]
         seen.append(schema)
         assert "秘密" not in str(data) and "secret-title" not in str(data)
-        assert len(data["evidence"]) <= MAX_QUOTES
-        assert sum(map(len, data["evidence"].values())) <= MAX_CHARS
-        steps = data["observations"]
-        if schema == "Answer":
-            assert data["evidence"]["E1"] == prefix.splitlines()[1]
-            assert data["evidence"]["E2"] == prefix.splitlines()[0]
-            response = answer("E1", "E2")
-        elif not steps:
-            assert data["evidence"] == {}
-            response = FIRST
-        elif len(steps) == 1:
-            edge = steps[0]["links"][0]
+        if schema == "TaskPlan":
+            assert "evidence" not in data
             response = {
-                "tool": "first" if edge["object"] == "苏禾" else "previous",
-                "source": edge["id"],
-                "term": edge["object"],
+                "anchor": "陆桥",
+                "intent": "chain",
+                "goals": ["收信人", "收信人此前的出现位置"],
             }
         else:
-            response = FINISH
+            assert len(data["evidence"]) <= MAX_QUOTES
+            assert sum(map(len, data["evidence"].values())) <= MAX_CHARS
+            steps = data["observations"]
+            if schema == "Analysis":
+                response = {"support": [["E1"], ["E2"]]}
+            elif schema == "Reflection":
+                assert data["evidence"]["E1"] == prefix.splitlines()[1]
+                assert data["evidence"]["E2"] == prefix.splitlines()[0]
+                response = answer("E1", "E2")
+            elif not steps:
+                assert data["evidence"] == {}
+                response = FIRST
+            else:
+                edge = steps[0]["links"][0]
+                response = {
+                    "tool": "first" if edge["object"] == "苏禾" else "previous",
+                    "source": edge["id"],
+                    "term": edge["object"],
+                }
         return httpx.Response(
             200, json={"choices": [{"message": {"content": json.dumps(response)}}]}
         )
@@ -143,7 +153,7 @@ def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch
         )
         model.ready = True
         try:
-            return await ReadingAgent(store, model, version="legacy").run(
+            return await ReadingAgent(store, model).run(
                 key, 1, Span(POS, POS + 2), "收信人之前在哪里出现过？"
             )
         finally:
@@ -152,7 +162,7 @@ def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch
 
     try:
         result = asyncio.run(run())
-        assert seen == ["Action", "Action", "Action", "Answer"]
+        assert seen == ["TaskPlan", "ToolAction", "ToolAction", "Analysis", "Reflection"]
         assert result["engine"] == "model" and result["status"] == "EVIDENCE"
         assert [s["tool"] for s in result["steps"]] == [
             "relations",
@@ -174,7 +184,6 @@ def test_legacy_http_decisions_follow_observed_person(tmp_path, who, monkeypatch
         ({"tool": "first", "source": "E1", "term": "沈舟"}, "invalid_action"),
         ({"tool": "first", "term": "秘密"}, "invalid_action"),
         ({"tool": "finish", "source": "E1"}, "invalid_action"),
-        (FIRST, "duplicate"),
     ],
 )
 def test_bad_actions_restart_cleanly(book, action, reason):
@@ -197,19 +206,29 @@ def test_reject_invalid_final_ids(book, ids):
 def test_stop_conditions_and_budget(book):
     script = Script()
     assert ask(book, script, "他的结局是什么？")["items"] == []
-    assert ask(book, script, "第一次出现在哪里？")["items"]
     assert not script.requests
     assert ask(book, Script(FINISH))["status"] == "INSUFFICIENT"
-    script = Script(FIRST, FOLLOW, {"tool": "search"}, {"tool": "first"}, result=answer())
+    position = Script({"tool": "first"}, result=answer("E1"))
+    assert ask(book, position, "第一次出现在哪里？")["items"]
+
+    class Replan(Script):
+        async def reflect(self, data):
+            if data["can_replan"]:
+                return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+            return await super().reflect(data)
+
+    script = Replan(
+        FIRST, FOLLOW, {"tool": "search"}, {**FOLLOW, "tool": "person"}, result=answer()
+    )
     result = ask(book, script)
-    assert len(result["steps"]) == MAX_STEPS
-    assert [p["remaining"] for p in script.requests] == [4, 3, 2, 1, 0]
+    assert len(result["steps"]) == MAX_STEPS and result["tools"].count("replan") == 1
+    assert [p["remaining"] for p in script.requests[:4]] == [4, 3, 2, 1]
     assert result["engine"] == "model" and result["status"] == "INSUFFICIENT"
 
 
 def test_complex_positional_question_still_plans(book):
     script = Script(FIRST, {**FOLLOW, "tool": "first"}, FINISH, result=answer("E1", "E2"))
-    result = ask(book, script, "收信人第一次出现时，发生了什么？")
+    result = ask(book, script, "陆桥把信交给谁，对方第一次出现在哪里？")
     assert result["engine"] == "model"
     assert [step["tool"] for step in result["steps"]] == ["relations", "first"]
     assert result["items"][0]["text"] == PREFIX.splitlines()[0]
@@ -220,8 +239,8 @@ def test_model_position_lookup_excludes_unfinished_dialogue(book):
     prefix = "陆桥说：“信是"
     key = store.add("story.txt", (prefix + "我写的。”").encode())["id"]
     store.progress(key, Change(revision=0, cursor=len(prefix), confirm=True))
-    script = Script({"tool": "first"}, FINISH)
-    result = asyncio.run(ReadingAgent(store, script).run(key, 1, Span(0, 2), "他说过什么？"))
+    script = Script({"tool": "first"}, FINISH, result=answer())
+    result = asyncio.run(ReadingAgent(store, script).run(key, 1, Span(0, 2), "他第一次说过什么？"))
     assert script.requests[1]["evidence"] == {}
     assert result["items"] == []
 
@@ -252,10 +271,10 @@ def test_rollback_during_planning_stops_before_followup(book):
     store, key = book
 
     class Rollback(Script):
-        async def plan(self, data):
+        async def act(self, data):
             if data["observations"]:
                 store.progress(key, Change(revision=1, cursor=0, confirm=True))
-            return await super().plan(data)
+            return await super().act(data)
 
     script = Rollback(FIRST, FOLLOW)
     with pytest.raises(Problem) as error:
@@ -265,7 +284,7 @@ def test_rollback_during_planning_stops_before_followup(book):
 
 def test_deadline_covers_planning(book, monkeypatch):
     class Slow(Script):
-        async def plan(self, data):
+        async def act(self, data):
             await asyncio.sleep(1)
 
     monkeypatch.setattr("backend.agent.REQUEST_SECONDS", 0.02)

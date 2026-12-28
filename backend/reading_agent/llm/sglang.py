@@ -8,15 +8,24 @@ from urllib.parse import urlsplit
 import httpx
 
 from ...text import sentences
-from ..contracts import Action, ToolAction
+from ..contracts import ToolAction
 from ..guardrails.scope import check_before_send
 from ..memory.extract import valid_relation
-from .prompts import ASK, EXTRACT, PLAN
-from .prompts.workflow import ACT, ANALYZE, REFLECT, UNDERSTAND
-from .schemas import Analysis, Answer, Links, Reflection, TaskPlan, output_schema
+from ..observations import observer
+from .prompts.extract import EXTRACT
+from .provider import WorkflowModel
+from .schemas import Analysis, Links, Reflection, TaskPlan, output_schema
+
+PROBE_INTERVAL = 10
 
 
-class Model:
+async def monitor(model):
+    while True:
+        await model.probe()
+        await asyncio.sleep(PROBE_INTERVAL)
+
+
+class Model(WorkflowModel):
     def __init__(self):
         base = os.getenv("SGLANG_BASE_URL", "http://127.0.0.1:30000/v1").rstrip("/")
         url = urlsplit(base)
@@ -64,15 +73,28 @@ class Model:
                 "json_schema": {"name": schema.__name__, "schema": output_schema(schema, data)},
             },
         }
+        trace = observer.get() if schema in (TaskPlan, ToolAction, Analysis, Reflection) else None
+        if trace:
+            trace.dispatch()
         try:
             response = await self.client.post("chat/completions", json=body)
         except httpx.TransportError:
             # Stop starting new requests until the monitor sees the service again.
             self.ready = False
             raise
+        if trace:
+            trace.response(
+                response.extensions.get("network_stream") is not None, response.status_code
+            )
         if response.is_server_error:
             self.ready = False
-        output = response.raise_for_status().json()["choices"][0]["message"]["content"]
+        payload = response.raise_for_status().json()
+        if trace:
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            count = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if type(count) is int and count >= 0:
+                trace.usage(count)
+        output = payload["choices"][0]["message"]["content"]
         return schema.model_validate_json(output)
 
     async def foreground(self, schema, prompt, data, tokens):
@@ -83,24 +105,6 @@ class Model:
                 return await self.request(schema, prompt, data, tokens)
         finally:
             self.front -= 1
-
-    async def plan(self, data):
-        return await self.foreground(Action, PLAN, data, 96)
-
-    async def choose(self, data):
-        return await self.foreground(Answer, ASK, data, 192)
-
-    async def understand(self, data):
-        return await self.foreground(TaskPlan, UNDERSTAND, data, 240)
-
-    async def act(self, data):
-        return await self.foreground(ToolAction, ACT, data, 96)
-
-    async def analyze(self, data):
-        return await self.foreground(Analysis, ANALYZE, data, 192)
-
-    async def reflect(self, data):
-        return await self.foreground(Reflection, REFLECT, data, 192)
 
 
 def quotes(text, spans):

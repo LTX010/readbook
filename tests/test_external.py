@@ -8,8 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.external import ExternalModel, load_external_model
 from backend.main import create_app
+from backend.reading_agent.llm.external import ExternalModel, load_external_model
 from backend.reading_agent.llm.sglang import Model
 
 BASE = "https://gateway.example.test/team/v1/"
@@ -65,13 +65,17 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
         assert data["anchor"] == "陆桥"
         assert not any(s in str(data) for s in ("密室", "private.txt", KEY, "book_id"))
         if len(requests) == 1:
+            assert "evidence" not in data
+            return reply({"intent": "chain", "goals": ["收信人", "下一位收信人"], "anchor": "陆桥"})
+        if len(requests) == 2:
             assert not data["evidence"]
             return reply({"tool": "relations"})
-        if len(requests) == 2:
+        if len(requests) == 3:
             edge = data["observations"][0]["links"][0]
             return reply({"tool": "relations", "source": edge["id"], "term": edge["object"]})
-        if len(requests) == 3:
-            return reply({"tool": "finish"})
+        if len(requests) == 4:
+            return reply({"support": [["E1"], ["E2"]]})
+        assert data["support"] == [["E1"], ["E2"]]
         assert "INSUFFICIENT" in system["content"]
         assert set(data["evidence"].values()) == set(READ.splitlines())
         return reply(
@@ -100,7 +104,7 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
         answer = c.post(path + "/ask", json=body).json()
         assert answer["engine"] == "model" and answer["fallback"] is None
         assert [i["text"] for i in answer["items"]] == READ.splitlines()
-        assert len(requests) == 4
+        assert len(requests) == 5
         assert KEY not in str((answer, health, status, caplog.text))
     assert model.client.is_closed
 
@@ -128,13 +132,15 @@ def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failur
             return httpx.Response(429, text=KEY)
         if failure == "redirect":
             return httpx.Response(307, headers={"Location": "https://elsewhere.example/"})
+        if failure in {"bad_tool", "bad_id"} and len(calls) == 1:
+            return reply({"intent": "search", "goals": ["收信人"]})
         if failure == "bad_tool":
             return reply({"tool": "search", "source": "E8", "term": "未知"})
         if failure == "bad_id":
-            if len(calls) == 1:
-                return reply({"tool": "relations"})
             if len(calls) == 2:
-                return reply({"tool": "finish"})
+                return reply({"tool": "relations"})
+            if len(calls) == 3:
+                return reply({"support": [["E1"]]})
             return reply({"status": "EVIDENCE", "items": [{"kind": "QUOTE", "id": "E8"}]})
         return reply({"answer": KEY})
 
@@ -145,7 +151,7 @@ def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failur
         assert result["engine"] == "rules" and result["fallback"] == reason
         assert [i["text"] for i in result["items"]] == READ.splitlines()
         assert KEY not in str(result) and KEY not in caplog.text
-        assert len(calls) == (3 if failure == "bad_id" else 1)
+        assert len(calls) == {"bad_id": 4, "bad_tool": 2}.get(failure, 1)
 
 
 def test_private_file_and_explicit_opt_in(tmp_path, monkeypatch):

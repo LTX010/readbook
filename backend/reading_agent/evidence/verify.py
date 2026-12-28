@@ -4,10 +4,9 @@ import re
 
 from ..language import ACTION, DENY, SPEECH_MARKERS, VERBS, label
 from ..memory.extract import literal_links
-from .checks import handoff
 from .checks.joins import secondary_clue, supports_action, transfer_item
 from .checks.relations import matches_transfer, partners, relation_filter, transferred
-from .checks.support import needs_explanation, select_evidence, statements
+from .checks.support import covers_questions, needs_explanation, select_evidence, statements
 
 
 def matches_relation(term, question, sub, pred, obj, quote):
@@ -91,8 +90,8 @@ def verified_partners(session, step, question):
 
 def chain_evidence(session, spans):
     """Accept only selected paths whose follow-ups cite the preceding evidence ID."""
-    if session.handoff:
-        return handoff.evidence(session, session.handoff, spans)
+    if not session.followup:
+        return []
     left, tool, right = session.followup
     sequential = re.search("又|接着|然后|后来|之后|转交", session.question)
     allowed = set(spans)
@@ -188,6 +187,9 @@ def unbound_evidence(session, spans):
 def verify_selection(session, spans, *, engine, intent, direct):
     tools = session.tools
     question = session.question
+    # Without a reviewed group, a selected fact cannot certify an unsupported request.
+    if intent == "abstain":
+        return []
     if spans and tools.sel is None:
         spans = unbound_evidence(session, spans)
     if spans and (
@@ -199,4 +201,6 @@ def verify_selection(session, spans, *, engine, intent, direct):
             spans = chain_evidence(session, spans)
         elif intent == "relations":
             spans = relation_evidence(session, spans)
+    if spans and not covers_questions(session, (tools.prefix.text[a:b] for a, b in spans)):
+        return []
     return spans

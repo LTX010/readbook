@@ -1,13 +1,14 @@
 """Require a sourced handoff and the same recipient's later action."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 FIRST = "周岚把银钥匙交给林越。"
 SECOND = "林越把银钥匙藏进了第三座灯塔的石壁里。"
@@ -43,10 +44,10 @@ def test_follow_recipient_across_chapters(ask, anchor):
 
 @pytest.mark.parametrize("fallback", [False, True])
 def test_selected_recipient_reuses_search_and_requires_both_quotes(ask, fallback):
-    async def plan(data):
+    async def act(data):
         raise TimeoutError
 
-    model = SimpleNamespace(ready=True, plan=plan) if fallback else None
+    model = WorkflowStub(act=act) if fallback else None
     for tail in ("", SECOND):
         result = ask(FIRST + GAP + tail, anchor="林越", model=model)
         assert result["fallback"] == ("timeout" if fallback else None)
@@ -108,7 +109,7 @@ def test_no_partial_chain_or_unverified_alternative(ask, text):
 
 @pytest.mark.parametrize("mode", ["full", "group", "first", "last", "invalid", "timeout"])
 def test_selection_is_not_extended_and_bad_plans_start_over(ask, mode):
-    async def plan(data):
+    async def act(data):
         if not data["observations"]:
             return {"tool": "search"}
         if mode == "timeout":
@@ -122,7 +123,7 @@ def test_selection_is_not_extended_and_bad_plans_start_over(ask, mode):
             }
         return {"tool": "finish"}
 
-    async def choose(data):
+    async def reflect(data):
         by_text = {t: i for i, t in data["evidence"].items()}
         if mode == "group":
             assert data["joint_candidates"]["G1"] == [by_text[FIRST], by_text[SECOND]]
@@ -134,7 +135,7 @@ def test_selection_is_not_extended_and_bad_plans_start_over(ask, mode):
         }[mode]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
 
-    result = ask(FIRST + GAP + SECOND, model=SimpleNamespace(ready=True, plan=plan, choose=choose))
+    result = ask(FIRST + GAP + SECOND, model=WorkflowStub(act=act, reflect=reflect, steps=3))
     assert result["fallback"] == {"invalid": "invalid_action", "timeout": "timeout"}.get(mode)
     if mode in {"first", "last"}:
         assert result["status"] == "INSUFFICIENT"
@@ -224,7 +225,7 @@ def test_distinct_custody_question_requires_the_keeper_in_the_record(ask):
 def test_model_cannot_join_a_search_from_an_unrelated_source(ask):
     other = "周岚与林越同行。"
 
-    async def plan(data):
+    async def act(data):
         if not data["observations"]:
             return {"tool": "search"}
         if len(data["observations"]) == 1:
@@ -232,13 +233,13 @@ def test_model_cannot_join_a_search_from_an_unrelated_source(ask):
             return {"tool": "search", "source": wrong, "term": "林越"}
         return {"tool": "finish"}
 
-    async def choose(data):
+    async def reflect(data):
         choices = [i for i, q in data["evidence"].items() if q in (FIRST, SECOND)]
         assert len(choices) == 2
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in choices]}
 
     result = ask(
         FIRST + "\n" + other + GAP + SECOND,
-        model=SimpleNamespace(ready=True, plan=plan, choose=choose),
+        model=WorkflowStub(act=act, reflect=reflect, steps=3),
     )
     assert result["status"] == "INSUFFICIENT" and result["fallback"] is None

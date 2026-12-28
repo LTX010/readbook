@@ -15,18 +15,37 @@ class ReadingTools:
     """No open-file, SQL, arbitrary URL or progress-changing tool is exposed."""
 
     def __init__(
-        self, prefix: Prefix, selection, get_links: FactLookup | None, calls=None, *, covered=None
+        self,
+        prefix: Prefix,
+        selection,
+        get_links: FactLookup | None,
+        calls=None,
+        *,
+        covered=None,
+        events=None,
+        indexed=None,
+        pipeline=None,
     ):
         self.prefix = prefix
         self.sel = selection
         self.term = prefix.selection(selection) if selection is not None else ""
         self.get_links = get_links
         self.covered = covered
+        self.events = events
+        self.indexed = indexed
+        self.processing_version = pipeline
         self.calls = ["check_scope"] if calls is None else calls
 
     def focus(self, selection: Span):
         return ReadingTools(
-            self.prefix, selection, self.get_links, self.calls, covered=self.covered
+            self.prefix,
+            selection,
+            self.get_links,
+            self.calls,
+            covered=self.covered,
+            events=self.events,
+            indexed=self.indexed,
+            pipeline=self.processing_version,
         )
 
     def mentions(self, before=None):

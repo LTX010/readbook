@@ -5,11 +5,13 @@ import math
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
 from backend.bm25 import K1, B, BM25Index
-from backend.main import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
 from backend.text import Snapshot, TextIndex, sentences
+from tests.agent.workflow import WorkflowStub
 
 
 def search(index, cursor, term, question, **kwargs):
@@ -119,10 +121,8 @@ def test_local_and_model_paths_receive_distant_evidence_within_budget(tmp_path):
     a = text.rindex("竹笛")
     selection = Span(a, a + 2)
 
-    class Model:
-        ready = True
-
-        async def choose(self, payload):
+    class Model(WorkflowStub):
+        async def reflect(self, payload):
             pool = payload["evidence"]
             assert len(pool) <= 8 and sum(map(len, pool.values())) <= 2200
             assert "后文人物" not in str(payload)

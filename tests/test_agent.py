@@ -5,11 +5,14 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change, create_app
-from backend.rules import literal_links
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.memory.extract import literal_links
 from backend.storage import Store
 from backend.text import Problem, Snapshot, TextIndex, chapters, sentences
+from tests.agent.workflow import WorkflowStub
 
 DOC = (Path(__file__).parents[1] / "docs/PRD.md").read_text(encoding="utf8")
 STORY = DOC.split("```text\n")[1].split("\n```")[0]
@@ -188,7 +191,7 @@ def test_resume_after_pipeline_switch(tmp_path, old_cursor, cursor):
         store = Store(tmp_path, "rules")
         if cursor:
             job = store.claim()
-            assert job == (key, 2, 0, cursor)
+            assert job[:4] == (key, 2, 0, cursor)
             store.finish(job, [])
         assert store.claim() is None
         count = int(cursor > 0)
@@ -204,14 +207,14 @@ def test_stale_job_and_resume(tmp_path):
     job = s.claim()
     s.progress(key, Change(revision=1, cursor=9, confirm=True))
     s.finish(job, [("陆桥", "GIVE", "苏禾", 0, 9)])
-    assert not s.relations(Snapshot(key, 2, 9), "陆桥", [0])
+    assert not s.facts.lookup_scoped(Snapshot(key, 2, 9), "陆桥")
     s.claim()
     s.db.close()
     s = Store(tmp_path, "local")
     assert s.meta(key)["cursor"] == 9
     retry = s.claim()
     s.finish(retry, [("陆桥", "GIVE", "苏禾", 0, 9)])
-    assert len(s.relations(Snapshot(key, 2, 9), "陆桥", [0])) == 1
+    assert len(s.facts.lookup_scoped(Snapshot(key, 2, 9), "陆桥")) == 1
     s.delete(key)
     s.finish(retry, [])
     assert not s.db.execute("SELECT * FROM facts").fetchall()
@@ -228,7 +231,7 @@ def test_delayed_tool_response(tmp_path):
         s.progress(key, Change(revision=1, cursor=9, confirm=True))
         raise TimeoutError
 
-    agent = ReadingAgent(s, SimpleNamespace(ready=True, choose=delayed))
+    agent = ReadingAgent(s, WorkflowStub(reflect=delayed))
     with pytest.raises(Problem) as error:
         asyncio.run(agent.run(key, 1, Span(3, 4), PAPER))
     assert error.value.status == 409
@@ -297,7 +300,7 @@ def test_denied_untrusted_id(tmp_path):
         assert all("信是我写的" not in q for q in data["evidence"].values())
         return SimpleNamespace(items=[SimpleNamespace(id="E99")], status="EVIDENCE")
 
-    agent = ReadingAgent(s, SimpleNamespace(ready=True, choose=invalid))
+    agent = ReadingAgent(s, WorkflowStub(reflect=invalid))
     r = asyncio.run(agent.run(key, 1, Span(3, 4), PAPER))
     assert r["status"] == "RAW_ONLY" and all(item["end"] <= 26 for item in r["items"])
     s.db.close()
@@ -324,7 +327,8 @@ def test_direct_plot_question_respects_scope(client):
     ]:
         result = ask(query).json()
         assert result["status"] == "RAW_ONLY"
-        assert result["tools"] == ["check_scope", "search", "verify"]
+        assert result["tools"][0] == "check_scope" and result["tools"][-1] == "verify"
+        assert "search" in result["tools"] and result["engine"] == "rules"
         assert [q["text"] for q in result["items"]] == [expected]
         item = result["items"][0]
         assert text[item["start"] : item["end"]] == expected and item["end"] <= end

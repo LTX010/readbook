@@ -2,122 +2,36 @@
 
 import re
 
-from ....text import HEADING
 from ...language import DENY, label
-
-NUM = r"[零〇一二两三四五六七八九十百千万亿0-9]+"
-AMOUNT = re.compile(rf"{NUM}(?:[.点]{NUM})?(?:元|块|万|亿|两|钱|金|银|币)")
-BID = re.compile("开价|报价|出价|喊价|叫价|竞价")
+from .joins import nearby
+from .numeric import bid_answer, measurement_answer
 
 
-def nearby(text, first, second):
-    """Two ordered records separated by at most one short paragraph in this chapter."""
-    if not 0 <= second[0] - first[1] <= 240:
-        return False
-    lines = [line.strip() for line in text[first[1] : second[0]].splitlines() if line.strip()]
-    return len(lines) <= 1 and not any(HEADING.fullmatch(line.strip("【】")) for line in lines)
-
-
-def reading_pattern(unit):
-    # Time spent waiting in minutes is not a score in points.
-    suffix = r"分(?!钟)" if unit == "分" else re.escape(unit)
-    return rf"{NUM}{suffix}"
-
-
-def measurement_result(question, unit, reply):
-    """Match a result label, excluding a new person's name or an unrelated unit."""
-    found = re.match(rf"[“「]?([\w·]{{1,12}})[:：]\s*{reading_pattern(unit)}", reply)
-    if not found or DENY.search(reply) or re.search("未测|据说|可能|预计", reply):
-        return False
-    return found[1] in question or found[1] in {
-        "结果",
-        "测验结果",
-        "检测结果",
-        "测试结果",
-        "读数",
-        "总分",
-        "得分",
-        "分数",
-        "成绩",
-    }
-
-
-def adjacent_answer(term, question, quotes, text):
-    """A reply may omit the referent. Never add a span omitted by the model."""
-    bid = BID.search(question) and re.search("多少|几[元万两]|什么价", question)
-    name = re.search("真名|本名|全名", question)
-    measurement = re.search(r"测出|测得|测量|测验|测试", question)
-    unit = re.search(r"(?:几|多少)(分钟|\w)", question) if measurement else None
-    if not (bid or name or unit):
+def adjacent_name(term, question, quotes, text):
+    """A quoted name needs an immediately preceding question about this person."""
+    if not re.search("真名|本名|全名", question):
         return None
     candidates = []
     for anchor, statement in quotes.items():
-        if term not in statement:
+        if (
+            term not in statement
+            or "？" not in statement
+            or not re.search("真名|本名|全名", statement)
+        ):
             continue
-        if bid:
-            if (
-                not BID.search(statement)
-                or label(statement) in {"GUESS", "REPORTED"}
-                or DENY.search(statement)
-                or re.search(rf"未(?:{BID.pattern})|起拍价|假如", statement)
-            ):
-                continue
-            # If the question names the bidder, verify them in the attribution.
-            who = re.search(
-                r"(?:^|[，,])([\w·]{2,4}?)(?:头一回|第一次|首次)?(?:开价|出价|报价|喊价)", question
-            )
-            if who and who[1] not in statement:
-                continue
-            direct = re.search(rf"(?:{BID.pattern})(?:是|为|了|到)?\s*{AMOUNT.pattern}", statement)
-            if direct:
-                candidates.append((anchor,))
-            elif re.search("之人|的人|的是|喊道|说道|报出", statement):
-                for span, reply in quotes.items():
-                    if nearby(text, span, anchor) and re.fullmatch(
-                        rf"[“「]{AMOUNT.pattern}[\w]{{0,3}}[。！!…]*[”」]", reply
-                    ):
-                        candidates.append((span, anchor))
-            continue
-        if unit:
-            # A spectator or an absent participant cannot own the next reading.
-            if (
-                DENY.search(statement)
-                or label(statement) in {"GUESS", "REPORTED"}
-                or re.search("未参加|未能|未测|看着|望着|旁观|目睹|注视|观看", statement)
-                or not re.search("测|检验|触|按下", statement)
-            ):
-                continue
-            if re.search(
-                rf"(?:测[得出]|测试|测验|成绩|得分|读数|得)[了是为：:\s]*{reading_pattern(unit[1])}",
-                statement,
-            ):
-                candidates.append((anchor,))
-                continue
         for span, reply in quotes.items():
-            if not nearby(text, anchor, span) or term in reply:
-                continue
             if (
-                name
-                and re.search("真名|本名|全名", statement)
-                and "？" in statement
+                term not in reply
+                and nearby(text, anchor, span)
                 and not text[anchor[1] : span[0]].strip()
                 and re.search(r"[“「].{0,18}(?:名叫|叫做|是叫|姓\w{1,2}[，,]?名)[\w·]{1,8}", reply)
                 and not DENY.search(reply)
                 and label(reply) not in {"GUESS", "REPORTED"}
             ):
                 candidates.append((anchor, span))
-            if (
-                unit
-                and not re.search(
-                    "“|「|换人|接着是|轮到|换成|上前|下一位", text[anchor[1] : span[0]]
-                )
-                and measurement_result(question, unit[1], reply)
-            ):
-                candidates.append((anchor, span))
-    if candidates:
-        return list(candidates[0]) if len(candidates) == 1 else []
-    # A mention of the test alone cannot answer a request for a numeric reading.
-    return [] if bid or unit else None
+    if not candidates:
+        return None
+    return list(candidates[0]) if len(candidates) == 1 else []
 
 
 def reported_event(term, question, quotes, text):
@@ -184,9 +98,17 @@ def action_cost(term, question, quotes, text):
     return list(candidates[0]) if len(candidates) == 1 else []
 
 
+def narrative_answer(term, question, quotes, text):
+    for resolver in (action_cost, reported_event, adjacent_name):
+        result = resolver(term, question, quotes, text)
+        if result is not None:
+            return result
+    return None
+
+
 def linked_answer(term, question, quotes, text):
     """None defers to ordinary evidence checks. [] means a required link is missing."""
-    for resolver in (action_cost, reported_event, adjacent_answer):
+    for resolver in (bid_answer, measurement_answer, narrative_answer):
         result = resolver(term, question, quotes, text)
         if result is not None:
             return result
@@ -200,15 +122,3 @@ def prioritize_group(term, question, text, spans):
     if linked and len(linked) > 1:
         return sorted(spans, key=lambda span: span not in linked)
     return spans
-
-
-def evidence_groups(session):
-    """Suggest complete groups of existing IDs. Never create a new quote or ID."""
-    by_span = {span: eid for eid, span in session.spans.items()}
-    quotes = {span: session.quote(eid) for span, eid in by_span.items()}
-    selected = linked_answer(
-        session.tools.term, session.question, quotes, session.tools.prefix.text
-    )
-    if not selected or len(selected) < 2:
-        return []
-    return [[by_span[span] for span in sorted(selected)]]

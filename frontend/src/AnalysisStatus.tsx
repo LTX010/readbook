@@ -97,7 +97,7 @@ export function AnalysisStatus({
       <div className="modeRow">
         <strong>
           {analysis.external ? "外部模型" : modes[state]}
-          {analysis.agent_version === "v2" && " · V2"}
+          {" · " + analysis.agent_version.toUpperCase()}
         </strong>
         <span>
           {progress}

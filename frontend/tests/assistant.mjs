@@ -155,6 +155,74 @@ export async function sources() {
   assert.equal(q(".question input").value, question);
 }
 
+export async function questionFieldsWithSelection() {
+  const before = await book();
+  const { revision } = before;
+  const requests = [];
+  const send = globalThis.fetch;
+  globalThis.fetch = (url, init) => {
+    if (url === `/api/books/${before.id}/ask`)
+      requests.push(JSON.parse(init.body));
+    return send(url, init);
+  };
+
+  const row = "岸边🌙𠮷安等船。";
+  await card(row, "𠮷安");
+  await click("问前文");
+  await click(question);
+  const answer = await wait(() => q(".excerpt"), "Selected answer");
+  // CRLF is normalized to LF. Each emoji and the extended Han character count once.
+  assert.deepEqual(requests.shift(), {
+    revision,
+    selection: { start: 9, end: 11 },
+    question,
+  });
+  assert.match(q(".toolTrace ol").textContent, /从选区/);
+  answer.click();
+  const source = await wait(() => q("dialog .original"), "Unicode source");
+  assert.equal(source.textContent, `第一章 🌊\n${row}\n许安把笔借给江兰。`);
+  assert.equal(source.querySelector("mark").textContent, row);
+  q("dialog button").click();
+  await wait(() => !q("dialog"), "Close source");
+
+  // Inline questions ignore the selection, but leave it available in 问前文.
+  for (const [tab, question, quote] of [
+    ["原文", "许安把笔借给谁？", "许安把笔借给江兰。"],
+    ["关系", "谁在岸边等船？", row],
+  ]) {
+    await click(tab);
+    await wait(() => q(".tabs [aria-pressed=true]")?.textContent === tab, tab);
+    fill(".find input", question);
+    await click("提问");
+    await wait(
+      () => q(".excerpt")?.textContent.includes(quote),
+      tab + " answer",
+    );
+    assert.deepEqual(requests.shift(), { revision, selection: null, question });
+    assert.match(q(".toolTrace ol").textContent, /从问题/);
+    assert.equal(q(".prose .selected").textContent, "𠮷安");
+  }
+
+  await click("问前文");
+  await wait(() => q(".questionContext button"), "Preserved selection");
+  assert.equal(q(".question input").value, question);
+  assert.match(q(".toolTrace ol").textContent, /从选区/);
+  q(".questionContext button").click();
+  await wait(() => !q(".term") && !q(".prose .selected"), "Clear selection");
+  const unread = "江兰把笔交给谁？";
+  fill(".question input", unread);
+  q(".question button").click();
+  await wait(
+    () => q(".results").textContent.includes("未找到足够依据"),
+    "Unread question",
+  );
+  globalThis.fetch = send;
+  assert.deepEqual(requests, [{ revision, selection: null, question: unread }]);
+  assert(!q(".excerpt") && !q(".fallback"));
+  assert.doesNotMatch(q(".assistant").textContent, /林越/);
+  assert.deepEqual(await book(), before);
+}
+
 export async function switchPeople() {
   const old = holdNext("mentions");
   select(line(first), "林安");
@@ -368,12 +436,12 @@ export async function autonomousToolTrace() {
   );
 }
 
-export async function legacyToolTrace() {
+export async function emptyToolTrace() {
   const answer = holdNext("ask");
   fill(".find input", "纸舟交给了谁？");
   await click("提问");
   await wait(() => answer.body, "Answer with tool names");
-  delete answer.body.steps;
+  answer.body.steps = [];
   await answer.deliver();
   await wait(() => q(".excerpt")?.textContent.includes(transfer), "Quote");
   assert.match(q(".toolTrace").textContent, /检查已读边界.*核对出处/);
@@ -391,6 +459,29 @@ export async function lateLookupAnswer() {
   await old.deliver();
   assert.match(q(".excerpt").textContent, /林安在河滩捡到纸舟/);
   assert.doesNotMatch(q(".results").textContent, /苏禾/);
+}
+
+export async function lateSelectedAnswer() {
+  await card(transfer);
+  await click("问前文");
+  const old = holdNext("ask");
+  await click(question);
+  await wait(() => old.body, "First selection answer");
+  assert.equal(old.body.items[0].text, first);
+
+  const second = "苏禾在桥边等船。";
+  await card(second, "苏禾");
+  await click("问前文");
+  await click(question);
+  await wait(
+    () => q(".excerpt")?.textContent.includes(second),
+    "New selection answer",
+  );
+  await old.deliver();
+  assert.equal(q(".term").textContent, "苏禾");
+  assert.equal(q(".prose .selected").textContent, "苏禾");
+  assert(q(".excerpt").textContent.includes(second));
+  assert.doesNotMatch(q(".results").textContent, /河滩/);
 }
 
 export async function externalQuestions() {
@@ -413,7 +504,7 @@ export async function externalQuestions() {
       () => q(".excerpt")?.textContent.includes(expected),
       "Model answer",
     );
-    assert.match(q(".toolTrace").textContent, /模型规划与选证/);
+    assert.match(q(".toolTrace").textContent, /模型规划与复核/);
   }
   await click("原文");
   await wait(() => q(".find input"), "Lookup");

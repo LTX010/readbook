@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { q, click, wait, select, line } from "./dom.mjs";
+import { q, click, fill, wait, select, line } from "./dom.mjs";
 
 const status = (text) =>
   wait(() => q(".mode")?.textContent.includes(text), text);
@@ -44,6 +44,16 @@ export async function recovery({ disconnected = false } = {}) {
   );
   assert(!q(".toolTrace").open);
   assert.match(q(".fallback").textContent, /本地规则检索/);
+  assert.match(q(".results").textContent, /未找到足够依据/);
+  assert(!q(".excerpt"));
+  fill(".question input", "林安是医生吗？");
+  q(".question button").click();
+  await wait(
+    () => q(".excerpt")?.textContent.includes("林安是医生。"),
+    "Rule answer after timeout",
+  );
+  assert.match(q(".fallback").textContent, /模型响应超时/);
+  assert.match(q(".toolTrace summary").textContent, /本地规则检索/);
   await click("关系");
   await wait(
     () => q(".results").textContent.includes("分析失败"),

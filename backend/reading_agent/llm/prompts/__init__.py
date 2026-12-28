@@ -1,12 +1,5 @@
-"""Published prompt texts and their independent revisions."""
+"""Version metadata for the foreground workflow and background extraction."""
 
-from .choose import ASK
-from .choose import VERSION as CHOOSE_VERSION
-from .extract import EXTRACT
-from .extract import VERSION as EXTRACT_VERSION
-from .plan import PLAN
-from .plan import VERSION as PLAN_VERSION
+from . import extract, workflow
 
-VERSIONS = {"plan": PLAN_VERSION, "choose": CHOOSE_VERSION, "extract": EXTRACT_VERSION}
-
-__all__ = ["ASK", "EXTRACT", "PLAN", "VERSIONS"]
+VERSIONS = {"workflow": workflow.VERSION, "extract": extract.VERSION}

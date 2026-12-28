@@ -20,8 +20,9 @@ from playwright.async_api import async_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from backend.main import Change, create_app
-from backend.rules import literal_links
+from backend.api.schemas import Change
+from backend.main import create_app
+from backend.reading_agent.memory.extract import literal_links
 from backend.text import sentences
 
 BOOK_NAME = "long-text"
@@ -173,7 +174,7 @@ def hold_extraction(store):
     # Reserve a real in-flight write before the worker can finish the queue
     # during the 100 queries. Deliver its result after restart and deletion.
     while job := store.claim():
-        key, _, a, b = job
+        key, _, a, b = job[:4]
         text = store.index(key).text
         edges = list(literal_links(text, sentences(text, a, b)))
         if edges:

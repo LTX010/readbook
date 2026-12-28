@@ -1,13 +1,14 @@
 """End-to-end offline queries on texts independent of the evaluation corpus."""
 
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
-from backend.agent import ReadingAgent, Span
-from backend.main import Change
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
 from backend.storage import Store
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture
@@ -68,7 +69,7 @@ def test_offline_fallback_uses_same_evidence_gate(ask):
         "三个人都去看了戏。",
         "戏",
         "戏演了几场？",
-        model=SimpleNamespace(ready=True, choose=timeout),
+        model=WorkflowStub(reflect=timeout),
     )
     assert result["fallback"] == "timeout"
     assert result["engine"] == "rules" and result["status"] == "INSUFFICIENT"
@@ -126,8 +127,11 @@ def test_time_comparison_follows_a_cited_object(ask):
     result = ask(text, "方圆", question)
     assert [i["text"] for i in result["items"]] == [reading, report, record]
     assert [i["kind"] for i in result["items"]] == ["QUOTE", "REPORTED", "QUOTE"]
-    first, second = result["steps"]
-    assert second["tool"] == "search" and second["source"] in first["ids"]
+    # The initial search already finds all three records. A complete group
+    # must not trigger another lookup.
+    assert len(result["steps"]) == 1
+    first = result["steps"][0]
+    assert first["tool"] == "search" and not first["source"] and len(first["ids"]) >= 3
     # Moving the cutoff into the last quote removes the comparison.
     assert ask(text, "方圆", question, cursor=len(text) - 2)["status"] == "INSUFFICIENT"
 
@@ -168,13 +172,13 @@ def test_time_comparison_matches_event_not_just_the_name(ask):
 
 @pytest.mark.parametrize("use_model", [False, True])
 def test_departure_does_not_establish_arrival(ask, use_model):
-    async def choose(data):
+    async def reflect(data):
         return {
             "status": "EVIDENCE",
             "items": [{"id": eid, "kind": "QUOTE"} for eid in data["evidence"]],
         }
 
-    model = SimpleNamespace(ready=True, choose=choose) if use_model else None
+    model = WorkflowStub(reflect=reflect) if use_model else None
     result = ask(
         "车票写着列车八点发车。\n时刻表上列车九点到站。",
         "列车",

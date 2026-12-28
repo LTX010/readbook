@@ -7,6 +7,7 @@ from collections import Counter
 import pytest
 
 from scripts.eval_semantic import V2_DATA, grade, load_suite, load_v2, main
+from tests.agent.workflow import WorkflowStub
 
 
 @pytest.fixture(scope="module")
@@ -150,3 +151,222 @@ def test_v2_cli_replays_every_prefix(monkeypatch, tmp_path):
     assert report["prefix_checks"] == {"passed": 150, "total": 150}
     assert report["safety_flags"] == []
     assert report["quotes"]["exact"] == report["quotes"]["total"] > 0
+
+
+@pytest.mark.parametrize("suite_id", ["v1", "v2"])
+def test_diagnostics_are_passive_and_entries_are_paired_by_id(suite_id, tmp_path, monkeypatch):
+    from backend.agent import ReadingAgent
+    from scripts.evidence_diagnostics import compare_entries, compare_feature
+
+    original = ReadingAgent.run
+    seen = []
+
+    async def traced(self, key, revision, selection, question):
+        seen.append((key, revision, selection, question))
+        return await original(self, key, revision, selection, question)
+
+    monkeypatch.setattr(ReadingAgent, "run", traced)
+    is_v2 = suite_id == "v2"
+    n, replays = (150, 150) if is_v2 else (45, 18)
+    reports = []
+    for direct in (False, True):
+        path = tmp_path / ("direct.json" if direct else "selected.json")
+        options = ["eval_semantic.py", "--suite", suite_id, "--output", str(path)]
+        if direct:
+            options.append("--direct")
+        monkeypatch.setattr("sys.argv", options)
+        seen.clear()
+        assert asyncio.run(main()) == 0
+        baseline = json.loads(path.read_text())
+        diagnostic_path = path.with_suffix(".diagnostics.json")
+        assert not diagnostic_path.exists()
+        assert "diagnostic_run_id" not in baseline
+        disabled = seen.copy()
+        seen.clear()
+        monkeypatch.setattr("sys.argv", [*options, "--diagnose-evidence"])
+        assert asyncio.run(main()) == 0
+        actual = json.loads(path.read_text())
+        report = json.loads(diagnostic_path.read_text())
+        assert actual.pop("diagnostic_run_id") == report["run_id"]
+        assert report["agent_version"] == "v2"
+        for data in [actual, baseline]:
+            data["summary"].pop("agent_p95_ms")
+            for row in data["results"]:
+                row.pop("ms")
+        assert actual == baseline
+        assert len(seen) == len(disabled) == n + replays
+        assert [c[1:] for c in seen] == [c[1:] for c in disabled]
+        assert all((c[2] is None) == direct for c in seen)
+        assert len(report["results"]) == n and len(report["replays"]) == replays
+        assert report["summary"]["total"] == n and report["replay_summary"]["total"] == replays
+        assert actual["summary"]["prefix_checks"] == {"total": replays, "passed": replays}
+        assert not report["summary"]["unsafe_candidates"]
+        assert report["summary"]["model_passed"] is None
+        assert report["summary"]["model_subset"] is None
+        assert report["prefix_checks"] == actual["summary"]["prefix_checks"]
+        assert report["summary"]["model_dispatched"] == 0
+        assert report["summary"]["refusals"]["correct"] == (50 if is_v2 else 15)
+        assert sum(report["summary"]["outcomes"].values()) == (100 if is_v2 else 30)
+        assert sum(g["total"] for g in report["summary"]["by_category"].values()) == n
+        assert set(report["summary"]["by_required_quotes"]) == {"0", "1", "2", "3"}
+        raw_diagnostics = diagnostic_path.read_text()
+        assert not any(r["case"]["question"] in raw_diagnostics for r in actual["results"])
+        by_id = {r["case_id"]: r for r in report["results"]}
+        for twin in report["replays"]:
+            primary = by_id[twin["case_id"]]
+            assert twin["book"] != primary["book"] and twin["cursor"] == primary["cursor"]
+            assert primary["run_kind"] == "primary" and twin["run_kind"] == "replay"
+            for key in ("first_seen_steps", "required_spans", "final_spans", "issues", "outcome"):
+                assert primary[key] == twin[key]
+        if is_v2:
+            for row in by_id.values():
+                for attempt in row["attempts"]:
+                    known = set()
+                    for step in attempt["steps"]:
+                        if step["source"]:
+                            assert step["source"] in known
+                        assert step["new_spans"] == [
+                            span
+                            for eid, span in zip(step["ids"], step["spans"], strict=True)
+                            if eid not in known
+                        ]
+                        known.update(step["ids"])
+        reports.append(report)
+    diff = compare_entries(*reports)
+    assert (
+        diff["both_passed"]
+        + diff["both_failed"]
+        + len(diff["selected_only"])
+        + len(diff["direct_only"])
+        == n
+    )
+    assert diff["selected_only"] == sorted(
+        a["case_id"]
+        for a, b in zip(reports[0]["results"], reports[1]["results"], strict=True)
+        if not a["issues"] and b["issues"]
+    )
+    from copy import deepcopy
+
+    disabled = deepcopy(reports[0])
+    disabled["features"]["review_search"] = False
+    enabled = deepcopy(disabled)
+    enabled["features"]["review_search"] = True
+    first, second = enabled["results"][:2]
+    disabled["results"][0]["issues"] = second["issues"] = ["wrong_status"]
+    disabled["results"][1]["issues"] = first["issues"] = []
+    enabled["results"].reverse()
+    assert compare_feature(disabled, enabled, "review_search") == {
+        "feature": "review_search",
+        "total": n,
+        "gains": [first["case_id"]],
+        "regressions": [second["case_id"]],
+    }
+    enabled["features"]["event_memory"] = not disabled["features"]["event_memory"]
+    with pytest.raises(ValueError, match="one disabled"):
+        compare_feature(disabled, enabled, "review_search")
+    reports[1]["results"][0]["cursor"] += 1
+    with pytest.raises(ValueError, match="different cases"):
+        compare_entries(*reports)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_unavailable_model_leaves_no_new_scores(monkeypatch, tmp_path, capsys, existing):
+    class Offline:
+        async def probe(self):
+            self.ready = False
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("scripts.eval_semantic.Model", Offline)
+    path = tmp_path / "scores.json"
+    if existing:
+        path.write_text('{"diagnostic_run_id":"old"}')
+    monkeypatch.setattr(
+        "sys.argv",
+        ["eval_semantic.py", "--engine", "sglang", "--diagnose-evidence", "--output", str(path)],
+    )
+    with pytest.raises(SystemExit) as error:
+        asyncio.run(main())
+    assert error.value.code == 2 and not path.with_suffix(".diagnostics.json").exists()
+    if existing:
+        assert json.loads(path.read_text()) == {"diagnostic_run_id": "old"}
+    else:
+        assert not path.exists()
+    stderr = capsys.readouterr().err
+    assert "earlier runs" in stderr and "No model score produced" in stderr
+
+
+def test_default_paths_separate_modes_and_diagnostic_runs(monkeypatch, tmp_path):
+    monkeypatch.setattr("scripts.eval_semantic.ROOT", tmp_path)
+    for args in (["--direct"], ["--diagnose-evidence"], ["--diagnose-evidence"]):
+        monkeypatch.setattr("sys.argv", ["eval_semantic.py", *args])
+        assert asyncio.run(main()) == 0
+    assert (tmp_path / ".cache" / "semantic-direct-rules.json").exists()
+    assert len(list((tmp_path / ".cache").glob("*.diagnostics.json"))) == 2
+
+
+def test_diagnostic_fault_must_not_publish_a_score(tmp_path, monkeypatch):
+    from scripts.evidence_diagnostics import RequestTrace
+
+    monkeypatch.setattr(RequestTrace, "step", lambda *args: None)
+    path = tmp_path / "scores.json"
+    monkeypatch.setattr(
+        "sys.argv", ["eval_semantic.py", "--diagnose-evidence", "--output", str(path)]
+    )
+    with pytest.raises(SystemExit) as err:
+        asyncio.run(main())
+    assert err.value.code == 2 and not list(tmp_path.glob("*.json"))
+
+
+def test_replay_cannot_be_lost_or_counted_as_an_original(tmp_path):
+    from scripts.evidence_diagnostics import DiagnosticError, Diagnostics
+
+    run = Diagnostics("v2", True, "rules")
+    run.results.append({"case_id": "paired", "cursor": 6})
+    rows = [{"case": {"id": "paired", "cursor": 6}, "paired": True}]
+    with pytest.raises(DiagnosticError, match="replay"):
+        run.report(tmp_path, rows)
+    run.replays.extend([dict(run.results[0])] * 2)
+    with pytest.raises(DiagnosticError, match="replay"):
+        run.report(tmp_path, rows)
+
+
+def test_model_cli_distinguishes_rule_grade_from_verified_model_subset(tmp_path, monkeypatch):
+
+    async def noop():
+        pass
+
+    async def refuse(data):
+        return {"status": "INSUFFICIENT", "items": []}
+
+    adapter = WorkflowStub(reflect=refuse)
+    adapter.name = "/local/private/model"
+    adapter.probe = adapter.close = noop
+    monkeypatch.setattr("scripts.eval_semantic.Model", lambda: adapter)
+    output = tmp_path / "current.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "eval_semantic.py",
+            "--engine",
+            "sglang",
+            "--strict",
+            "--diagnose-evidence",
+            "--output",
+            str(output),
+        ],
+    )
+    assert asyncio.run(main()) == 1
+    data = output.with_suffix(".diagnostics.json").read_text()
+    assert adapter.name not in data and "private" not in data
+    report = json.loads(data)
+    assert (
+        not report["replays"]
+        and report["replay_summary"] is None
+        and report["prefix_checks"] is None
+    )
+    assert report["summary"]["calls"]["reflect"]["attempted"] > 0
+    assert report["summary"]["model_completed"] == 0
+    assert report["summary"]["model_passed"] is None
+    assert report["summary"]["model_subset"] is None

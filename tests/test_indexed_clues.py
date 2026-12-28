@@ -4,9 +4,11 @@ import asyncio
 
 import pytest
 
-from backend.agent import ReadingAgent, ReadingTools, Span
-from backend.main import Change
-from backend.planning import question_subject
+from backend.agent import ReadingAgent
+from backend.api.schemas import Change
+from backend.reading_agent.contracts import Span
+from backend.reading_agent.tasks.question import question_subject
+from backend.reading_agent.tools.search import ReadingTools
 from backend.storage import Store
 from backend.text import Snapshot, TextIndex
 

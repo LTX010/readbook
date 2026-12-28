@@ -4,7 +4,7 @@ import re
 
 from ....text import HEADING
 from ...language import VERBS, label
-from .comparison import compare_times, comparison
+from .comparison import comparison
 from .joins import joined_evidence
 from .joint import linked_answer
 
@@ -290,16 +290,75 @@ def linked_positions(session, quotes):
     return linked
 
 
+INTERROGATIVE = re.compile("谁|哪|什么|几|何时|何处|如何|怎么|多少|多久|是否|为何|为什么|有没有")
+OCCUPATION = re.compile("职业|职位|职务|岗位")
+ROLE_DESCRIPTION = re.compile(r"担任|任职|从事|出任|职业是|\w[师员匠工医长手]")
+
+
+def question_parts(question):
+    """Keep conditions with their clause but split separately requested facts."""
+    parts = []
+    for sentence in re.split("[？?]+", question):
+        current = ""
+        for clause in re.split("[，,；;]+", sentence):
+            if INTERROGATIVE.search(current) and INTERROGATIVE.search(clause):
+                parts.append(current)
+                current = ""
+            current = (current + " " + clause).strip()
+        if current:
+            parts.append(current)
+    return parts
+
+
+def covers_questions(session, quotes):
+    """Veto partial answers even after a bad plan, wrong position intent or model failure."""
+    if session.handoff or session.followup:
+        # These paths have their own checks for the actual source and direction.
+        return True
+    parts = question_parts(session.question)
+    if len(parts) < 2:
+        return True
+
+    term = session.tools.term
+    lines = [line for quote in quotes for line in statements(quote)]
+    if term and not any(term in line for line in lines):
+        return False
+    clues = []
+    for part in parts:
+        focus = FILLERS.sub(" ", part.replace(term, " ") if term else part)
+        focus = re.sub("第一次|首次|上一次|上次|最近|最早|做[了过]?(?=\\s|$)", " ", focus)
+        clues.append(set(re.findall(r"(?=(\w\w))", focus)))
+    for index, part in enumerate(parts):
+        # A common subject or a repeated object is not evidence of a second fact.
+        words = clues[index].difference(*clues[:index], *clues[index + 1 :])
+        checks, _ = support(term, part)
+        # The requested attribute may be expressed as a role or title instead
+        # of repeating the question's category word.
+        if OCCUPATION.search(part):
+            checks.append(ROLE_DESCRIPTION.search)
+        role = OCCUPATION.search(part) or "师生关系" in part
+        if not words and not checks:
+            return False
+        if not any(
+            all(test(line) for test in checks)
+            and (
+                (role and checks and term and term in line)
+                or 3 * sum(word in line for word in words) >= len(words)
+            )
+            for line in lines
+        ):
+            return False
+    return True
+
+
 def select_evidence(session, spans, *, model=False, direct=False):
     """Only remove unsupported spans. Never expand a model selection."""
     term, question = session.tools.term, session.question
     text = session.tools.prefix.text
     quotes = {span: text[span[0] : span[1]] for span in spans}
     if comparison(question):
-        sentences = [
-            (span, line) for span, quote in sorted(quotes.items()) for line in statements(quote)
-        ]
-        return compare_times(term, question, sentences)
+        # Only a group checked against every source can certify a time comparison.
+        return []
     joined = joined_evidence(term, question, quotes)
     if joined is not None:
         return joined

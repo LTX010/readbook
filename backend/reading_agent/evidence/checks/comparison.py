@@ -1,12 +1,20 @@
-"""Validate the supplied time evidence."""
+"""Search within the read prefix, then validate only the supplied time evidence."""
 
 import re
 
+from ...contracts import ReviewResult
 from ...language import label
 
 TIME = re.compile(
     r"(?:[01]?\d|2[0-3])[:：][0-5]\d|"
     r"(?:[01]?\d|2[0-3]|[零〇一二两三四五六七八九十]{1,3})(?:点|时(?!间|候))"
+)
+STAMP = re.compile(
+    rf"(?:凌晨|清晨|上午|中午|下午|晚上)?(?:{TIME.pattern})"
+    r"(?:半|一刻|三刻|[零〇一二两三四五六七八九十\d]{1,3}分?)?"
+)
+UNCONFIRMED = re.compile(
+    "并非|并未|没有|未曾|不是|并不|从未|没[在于到]|如果|假如|打算|计划|预计|已撤回|尚未|未能|未获证实|传闻|传说|据称|据传|可能|怀疑|未必"
 )
 CLOCK = re.compile("时钟|挂钟|闹钟|座钟|钟表|钟|怀表|手表|腕表")
 READING = r"(?:仍旧|依然|还|仍)?(?:停在|停于|指着|指向|定格在|显示|走到|读数为)"
@@ -33,14 +41,14 @@ def time_sources(question):
     return left, source, event
 
 
-def _event_text(text):
+def _event_text(text, stamp=TIME):
     # Keep the subject and action adjacent even when a timestamp separates them.
-    text = TIME.sub("", text)
+    text = stamp.sub("", text)
     return re.sub(r"凌晨|上午|下午|晚上|在|于|为|的|了", "", text)
 
 
-def _matches(event, text):
-    normalized = _event_text(text)
+def _matches(event, text, stamp=TIME):
+    normalized = _event_text(text, stamp)
     return len(event) >= 2 and all(event[i : i + 2] in normalized for i in range(len(event) - 1))
 
 
@@ -69,14 +77,10 @@ def _direct_match(left, event, term, first, second):
         if not description or term not in first or term not in second:
             return False
         parts = list(description.groups())
-    return all(_matches(part, text) for part in parts for text in (first, second))
+    return all(_matches(part, text, STAMP) for part in parts for text in (first, second))
 
 
-def compare_times(term, question, sentences):
-    """Both local and model choices need two distinct sources for the same event."""
-    sources = time_sources(question)
-    if not sources:
-        return []
+def _comparisons(term, sources, sentences):
     left, source, event = sources
     readings = [
         (span, text)
@@ -102,10 +106,63 @@ def compare_times(term, question, sentences):
             # reading when an earlier paragraph repeats the same observation.
             for first, reading in reversed(readings):
                 if first not in {claim, second} and pattern.search(reading):
-                    return [claim, first, second]
+                    yield [claim, first, second], (reading, record)
         for first, text in readings:
             if first == second or source in text:
                 continue
             if _direct_match(left, event, term, text, record):
-                return [first, second]
-    return []
+                yield [first, second], (text, record)
+
+
+def _unique_path(term, sources, reliable):
+    """Conflict among readings of the same source invalidates every candidate pair."""
+    pairs = _comparisons(term, sources, reliable)
+    path, readings = next(pairs, ([], ()))
+    if path:
+        # The sources may disagree with each other, but a model must not be
+        # able to hide contradictory readings of the same source by omission.
+        values = [STAMP.findall(line) for line in readings]
+        if any(len(value) != 1 for value in values):
+            return None
+        for _, other in pairs:
+            if [STAMP.findall(line) for line in other] != values:
+                return None
+    return path
+
+
+def assess(term, question, sentences, by_span):
+    """Check opposing records independently, including when one side is still missing."""
+    sources = time_sources(question)
+    if not sources:
+        return ReviewResult("unverified")
+    left, right, event = sources
+    if left == right:
+        return ReviewResult("unverified")
+    reliable = [(span, line) for span, line in sentences if not UNCONFIRMED.search(line)]
+    leads = []
+    for side in (left, right):
+        values = set()
+        for span, line in reliable:
+            if side not in line or label(line) in {"REPORTED", "GUESS"}:
+                continue
+            if not event or not all(_matches(part, line, STAMP) for part in event.split("的")):
+                continue
+            stamps = STAMP.findall(line)
+            values.update(stamps)
+            if len(stamps) == 1:
+                leads.append(span)
+        if len(values) > 1:
+            return ReviewResult("conflict")
+    path = _unique_path(term, sources, reliable)
+    if path is None:
+        return ReviewResult("conflict")
+    if path:
+        return path
+    if not leads:
+        return ReviewResult("unverified")
+    return ReviewResult(
+        "missing_fact",
+        missing_facts=("time_source",),
+        source_ids=(by_span[leads[0]],),
+        allowed_actions=("search",),
+    )

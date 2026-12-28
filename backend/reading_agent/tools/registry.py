@@ -4,12 +4,17 @@ from ..contracts import Rejected
 from ..evidence.checks.joint import prioritize_group
 from ..evidence.checks.relations import relation_filter
 from ..guardrails.budget import MAX_CHARS, MAX_QUOTES, SearchWindow
+from .events import event_edges
 
 READ_TOOLS = ("search", "person", "relations", "memory")
 
 
 def lookup(target, name, *, question, relation_question, single, plain, window: SearchWindow):
     edges = []
+    if name in {"memory", "search"} and target.term:
+        result = event_edges(target, question, indexed=name == "memory")
+        if result is not None:
+            return [(e["start"], e["end"]) for e in result], result
     if plain and name == "search":
         hits = target.search(question, MAX_QUOTES, MAX_CHARS)
         spans = prioritize_group(target.term, question, target.prefix.text, hits)
