@@ -10,7 +10,7 @@ import httpx
 
 from ..guardrails.scope import check_before_send
 from .provider import WorkflowModel
-from .schemas import output_schema
+from .schemas import message_data, output_schema
 
 
 def load_external_model(path: Path):
@@ -80,7 +80,10 @@ class ExternalModel(WorkflowModel):
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+                {
+                    "role": "user",
+                    "content": json.dumps(message_data(schema, data), ensure_ascii=False),
+                },
             ],
             "response_format": {"type": "json_object"},
         }

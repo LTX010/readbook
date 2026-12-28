@@ -3,11 +3,17 @@
 import re
 
 from ..contracts import Rejected, Span, ToolAction
-from ..evidence.checks import direct, numbered
+from ..evidence.checks import direct, handoff, numbered, roles
+from ..evidence.checks.references import certain
+from ..evidence.checks.relations import relation_filter
+from ..evidence.checks.role_chain import review_occupations
+from ..evidence.checks.support import question_parts
 from ..guardrails.scope import ScopeGuard
+from ..language import DENY
 from ..llm.provider import AutonomousModel
 from ..llm.schemas import TaskPlan
 from ..memory.events import request as event_request
+from ..memory.extract import literal_links
 from ..memory.proof import enabled as memory_enabled
 from ..observations import observer
 from ..tasks.question import FIRST, PREVIOUS, question_subject
@@ -53,14 +59,18 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
     tools.calls.append("understand")
     if trace := observer.get():
         trace.call("understand")
-    raw = await model.understand(
-        {
-            "question": session.question,
-            "anchor": anchor,
-            "tools": offered,
-            "remaining": session.remaining,
-        }
-    )
+    payload = {
+        "question": session.question,
+        "anchor": anchor,
+        "tools": offered,
+        "remaining": session.remaining,
+    }
+    # Two relations and an attribute can be phrased as only two questions.
+    # The existing coverage contract needs three facts. The model determines
+    # their wording and how to find them, and can still finish early.
+    if review_occupations(session.question, {}) is not None:
+        payload["minimum_goals"] = 3
+    raw = await model.understand(payload)
     session.checkpoint(guard)
     plan = TaskPlan.model_validate(raw)
     if trace:
@@ -82,6 +92,45 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
 
 def task_payload(session):
     return {**session.payload(), "goals": list(session.plan.goals), "intent": session.plan.intent}
+
+
+def followup_terms(session):
+    """Offer literal endpoints even for tools that returned passages without edges."""
+    step = session.observations[-1]
+    who = step["term"]
+    parts = question_parts(session.question)
+    if not who or not parts or step["tool"] not in {"search", "person", "relations"}:
+        return {}
+    seen = {s["term"] for s in session.observations}
+    # A later question may reverse the direction of the first relation.
+    clause = parts[min(len(session.observations), len(parts)) - 1]
+    _, incoming = relation_filter(who, clause)
+    _, request = session.role
+    options, preferred = {}, {}
+    for eid in step["ids"]:
+        line = session.quote(eid)
+        pairs = [(a, b) for a, _, b, _, _ in literal_links(line, [(0, len(line))], who)]
+        if certain(line) and not DENY.search(line):
+            pairs.extend((a, b) for _, a, _, _, b in handoff.transfers(line))
+        pairs.extend((e["subject"], e["object"]) for e in step.get("links", ()) if e["id"] == eid)
+        if request:
+            for role in request.roles:
+                pairs.extend((who, name) for name in roles.bindings(who, role, line))
+        for actor, recipient in pairs:
+            if who not in (actor, recipient):
+                continue
+            term = recipient if who == actor else actor
+            if (
+                term in seen
+                or term not in line
+                or not 1 <= len(term) <= 24
+                or any(c.isspace() for c in term)
+            ):
+                continue
+            options.setdefault(eid, set()).add(term)
+            if incoming is not None and (who == recipient) == incoming:
+                preferred.setdefault(eid, set()).add(term)
+    return {eid: sorted(terms) for eid, terms in (preferred or options).items()}
 
 
 async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: int, *, source=None):
@@ -134,6 +183,13 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         clues = numbered.identifiers(session.question, payload["evidence"])
         tools = ("search", "person") if session.tools.term else ("search",)
         payload.update(tools=tools, reference_terms=clues)
+    elif (
+        source is None
+        and session.observations
+        and len(session.plan.goals) > 1
+        and (terms := followup_terms(session))
+    ):
+        payload["followup_terms"] = terms
     if trace := observer.get():
         trace.call("replan" if source is not None else "act")
     raw = await model.act(payload)

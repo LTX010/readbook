@@ -14,7 +14,7 @@ from ..memory.extract import valid_relation
 from ..observations import observer
 from .prompts.extract import EXTRACT
 from .provider import WorkflowModel
-from .schemas import Analysis, Links, Reflection, TaskPlan, output_schema
+from .schemas import Analysis, Links, Reflection, TaskPlan, message_data, output_schema
 
 PROBE_INTERVAL = 10
 
@@ -66,7 +66,10 @@ class Model(WorkflowModel):
             "max_tokens": tokens,
             "messages": [
                 {"role": "system", "content": prompt},
-                {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+                {
+                    "role": "user",
+                    "content": json.dumps(message_data(schema, data), ensure_ascii=False),
+                },
             ],
             "response_format": {
                 "type": "json_schema",
