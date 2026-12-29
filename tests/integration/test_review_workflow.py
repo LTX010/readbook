@@ -19,6 +19,7 @@ QUESTION = "赵青把铜铃交给了谁，接手者将它藏在哪里？"
 ROOT = {"tool": "relations"}
 FOLLOW = {"tool": "search", "source": "E1", "term": "宋山"}
 END = {"tool": "finish"}
+REPLAN = {"status": "REPLAN", "source": "E1", "missing_goal": 2}
 SEARCH = {"tool": "search"}
 TICKET = "车票写着客车八点到站。"
 LOG = "车站日志记载客车九点到站。"
@@ -43,19 +44,25 @@ class Model:
         self.plans = []
         self.selections = []
         self.stages = []
+        self.analyses = []
 
     async def understand(self, data):
         self.stages.append("understand")
         return {"intent": "chain", "goals": ["人物", "动作"], "anchor": self.anchor}
 
     async def act(self, data):
-        self.stages.append("review_search" if data.get("review") else "act")
+        self.stages.append("review_search" if data["replan_source"] is not None else "act")
         self.plans.append(data)
         return next(self.actions)
 
     async def analyze(self, data):
         self.stages.append("analyze")
-        return {"support": [list(data["evidence"])] * 2}
+        self.analyses.append(data)
+        # The two scripted goals refer only to the two statements, never
+        # intervening paragraphs returned by the retrieval window.
+        ids = {line: i for i, line in data["evidence"].items()}
+        first, second = (TICKET, LOG) if self.anchor == "车票" else (HAND, HIDE)
+        return {"support": [[ids[line]] if line in ids else [] for line in (first, second)]}
 
     async def reflect(self, data):
         self.stages.append("reselect" if data.get("review") else "reflect")
@@ -90,13 +97,22 @@ def ask(tmp_path, monkeypatch):
 @pytest.mark.parametrize("selected", [False, True])
 @pytest.mark.parametrize("choice", [answer("G1"), answer("E2", "E1"), answer("E1")])
 def test_early_finish_permits_only_a_sourced_search(ask, selected, choice):
-    model = Model(choice, actions=[ROOT, END, FOLLOW])
+    model = Model(REPLAN, choice, actions=[ROOT, END, FOLLOW])
     result = ask(model, selected=selected)
-    assert model.stages == ["understand", "act", "act", "review_search", "analyze", "reflect"]
-    review = model.plans[-1]
-    assert review["tools"] == ("search",)
-    assert review["review"]["missing_facts"] == ["recipient_action"]
-    assert review["review"]["source_ids"] == ["E1"]
+    assert model.stages == [
+        "understand",
+        "act",
+        "act",
+        "analyze",
+        "reflect",
+        "review_search",
+        "analyze",
+        "reflect",
+    ]
+    assert model.plans[-1]["replan_source"] == "E1"
+    assert model.plans[-1]["goal"] == 2
+    assert model.selections[0]["support"] == [["E1"], []]
+    assert model.selections[1]["can_replan"] is False
     assert result["fallback"] is None
     assert len(result["steps"]) == 2
     assert result["steps"][1]["source"] == "E1"
@@ -110,7 +126,7 @@ def test_independent_reselection(ask, selected, second):
     result = ask(model, selected=selected)
     assert len(model.plans) == 2 and len(model.selections) == 2
     first, retry = model.selections
-    assert first == {k: v for k, v in retry.items() if k != "review"}
+    assert {**first, "can_replan": False} == {k: v for k, v in retry.items() if k != "review"}
     assert retry["review"]["missing_ids"] == ["E2"]
     assert not retry["can_replan"]
     assert len(result["steps"]) == 2 and result["fallback"] is None
@@ -148,10 +164,15 @@ def test_no_implicit_retry(ask, monkeypatch, local, flag, choice):
         (TimeoutError(), "timeout"),
     ],
 )
-def test_reselection_fault_restarts_independent_rules(ask, failure, reason):
+def test_reselection_blocks_unsafe_ids_and_restarts_only_on_service_failure(ask, failure, reason):
     expected = ask()
     model = Model(answer("E2"), failure)
     result = ask(model)
+    if reason == "invalid_selection":
+        assert result["engine"] == "model" and not result["fallback"]
+        assert result["status"] == "INSUFFICIENT" and not result["items"]
+        assert len(model.selections) == 2
+        return
     assert result["engine"] == "rules" and result["fallback"] == reason
     assert result["items"] == expected["items"] and len(result["items"]) == 2
     assert result["steps"] == expected["steps"]
@@ -160,9 +181,9 @@ def test_reselection_fault_restarts_independent_rules(ask, failure, reason):
 
 @pytest.mark.parametrize("action", [END, FOLLOW, {**FOLLOW, "term": "赵青"}])
 def test_repair_without_new_evidence(ask, action):
-    model = Model(actions=[ROOT, END, action])
+    model = Model(REPLAN, actions=[ROOT, END, action])
     result = ask(model, cursor=len(HAND))
-    assert not model.selections and not result["items"] and not result["fallback"]
+    assert len(model.selections) == 1 and not result["items"] and not result["fallback"]
     assert len(model.plans) == 3
     assert not any(HIDE in str(p) for p in model.plans)
 
@@ -170,14 +191,14 @@ def test_repair_without_new_evidence(ask, action):
 def test_disabled_search_and_forged_repair(ask, monkeypatch):
     for action in (
         {**FOLLOW, "source": "E9"},
-        {**FOLLOW, "tool": "relations"},
+        {**FOLLOW, "tool": "delete"},
         {**FOLLOW, "term": "假词"},
     ):
-        result = ask(Model(actions=[ROOT, END, action]))
-        assert result["fallback"] == "invalid_action"
+        result = ask(Model(REPLAN, actions=[ROOT, END, action]))
+        assert not result["items"] and result["fallback"] is None
     monkeypatch.setenv("ENABLE_REVIEW_SEARCH", "0")
-    model = Model(actions=[ROOT, END])
-    assert not ask(model)["items"] and not model.selections
+    model = Model(REPLAN, actions=[ROOT, END])
+    assert not ask(model)["items"] and not model.selections[0]["can_replan"]
 
 
 @pytest.mark.parametrize(
@@ -189,10 +210,12 @@ def test_disabled_search_and_forged_repair(ask, monkeypatch):
         "宋山此前把铜铃藏在地窖。",
     ],
 )
-def test_unselected_conflict_precedes_model_decision(ask, tail):
-    model = Model()
+def test_unselected_conflict_is_shown_to_model(ask, tail):
+    model = Model({"status": "CONFLICT"})
     result = ask(model, text=f"{HAND}\n{tail}\n{HIDE}")
-    assert not result["items"] and not result["fallback"] and not model.selections
+    assert not result["items"] and not result["fallback"]
+    assert set(model.analyses[0]["evidence"].values()) == {HAND, tail, HIDE}
+    assert model.analyses[0]["evidence"] == model.selections[0]["evidence"]
 
 
 @pytest.mark.parametrize("selected", [False, True])
@@ -200,10 +223,10 @@ def test_time_source_review_then_first_selection(ask, selected):
     gap = "\n" + "旅人停住了脚步。\n" * 40
     text = TICKET + gap + LOG
     follow = {**FOLLOW, "term": "到站"}
-    model = Model(answer("G1"), actions=[{"tool": "person"}, END, follow], anchor="车票")
+    model = Model(REPLAN, answer("G1"), actions=[{"tool": "person"}, END, follow], anchor="车票")
     result = ask(model, text=text, q=WHEN, selected=selected)
-    assert model.plans[-1]["review"]["missing_facts"] == ["time_source"]
-    assert len(model.selections) == 1
+    assert model.plans[-1]["replan_source"] == "E1"
+    assert len(model.selections) == 2
     assert [i["text"] for i in result["items"]] == [TICKET, LOG]
     assert ask(q=WHEN, text=text, selected=selected)["items"] == result["items"]
 
@@ -211,11 +234,11 @@ def test_time_source_review_then_first_selection(ask, selected):
 @pytest.mark.parametrize("other", ["十点", "下午九点", "九点十五分"])
 def test_unselected_time_conflict(ask, other):
     text = "\n".join([TICKET, LOG, LOG.replace("九点", other)])
-    model = Model(actions=[SEARCH, END], anchor="车票")
+    model = Model({"status": "CONFLICT"}, actions=[SEARCH, END], anchor="车票")
     for adapter in (None, model):
         result = ask(adapter, text=text, q=WHEN)
         assert not result["items"] and result["fallback"] is None
-    assert not model.selections
+    assert set(model.selections[0]["evidence"].values()) == set(text.splitlines())
 
 
 @pytest.mark.parametrize("stage", ["review_search", "reflect", "reselect"])
@@ -223,7 +246,7 @@ def test_unselected_time_conflict(ask, other):
 def test_scope_failure_beats_simultaneous_timeout(ask, stage, code, status, monkeypatch):
     original = Store.meta
     model = Model(
-        answer("E1"),
+        REPLAN if stage == "review_search" else answer("E1"),
         TimeoutError(),
         actions=[ROOT, END, FOLLOW] if stage == "review_search" else [ROOT, FOLLOW],
     )
@@ -255,6 +278,15 @@ def test_speaker_context_is_required_but_not_displayed(tmp_path, highlight, monk
         for choice in ("group", "reply", "context", "rules"):
             model = Model(actions=[SEARCH, END], anchor="周岚") if choice != "rules" else None
             if model:
+
+                async def analyze(data):
+                    ids = {v: k for k, v in data["evidence"].items()}
+                    return {
+                        "support": [[ids[PROMPT], ids[REPLY]], [ids[REPLY]]],
+                        "context": [ids[PROMPT]],
+                    }
+
+                model.analyze = analyze
 
                 async def choose(data, choice=choice):
                     group = data["evidence_groups"]["G1"]
@@ -346,6 +378,11 @@ def test_unrelated_member_blocks_reselection(ask, selected):
         extra = next(i for i, line in data["evidence"].items() if "钟声" in line)
         return answer("E1", extra)
 
+    async def analyze(data):
+        ids = {v: k for k, v in data["evidence"].items()}
+        return {"support": [[ids[HAND]], [ids[HIDE]]]}
+
+    model.analyze = analyze
     model.reflect = unrelated
     result = ask(model, text=f"{BOOK}\n宋山听到了钟声。", selected=selected)
     assert not result["items"] and not result["fallback"]
@@ -363,9 +400,9 @@ def test_first_not_last_arrival(ask, selected):
 
 @pytest.mark.parametrize("selected", [True, False])
 def test_no_approval_for_missing_or_contradictory_second_half(ask, selected):
-    model = Model(actions=[ROOT, END])
+    model = Model(answer(), actions=[ROOT, END])
     result = ask(model, selected=selected, q="赵青把铜铃交给谁，接手者把银铃藏在哪里？")
-    assert not result["items"] and result["fallback"] is None and not model.selections
+    assert not result["items"] and result["fallback"] is None and len(model.selections) == 1
 
 
 @pytest.mark.parametrize("selected", [True, False])
@@ -393,7 +430,7 @@ def test_named_threshold_speaker_is_independent_of_search_anchor(ask, term):
 
 
 def test_duplicate_correction_does_not_charge_a_lookup(ask):
-    model = Model(actions=[SEARCH, END, {**FOLLOW, "term": "赵青"}])
+    model = Model(REPLAN, actions=[SEARCH, END, {**FOLLOW, "term": "赵青"}])
     result = ask(model, cursor=len(HAND))
     assert len(result["steps"]) == 1 and len(model.plans) == 3
     assert not result["fallback"] and not result["items"]
@@ -406,18 +443,18 @@ def test_existing_group_when_search_budget_is_exhausted(ask, monkeypatch):
     assert result["status"] == "EVIDENCE" and len(result["steps"]) == 2
     assert model.selections[0]["remaining"] == 0
     monkeypatch.setattr("backend.reading_agent.runtime.state.MAX_STEPS", 1)
-    model = Model(actions=[ROOT])
+    model = Model(answer(), actions=[ROOT])
     result = ask(model)
-    assert not result["items"] and not model.selections and len(model.plans) == 1
+    assert not result["items"] and not model.selections[0]["can_replan"] and len(model.plans) == 1
 
 
 def test_long_gap_rewind_and_replaced_suffix(ask):
     lead = HAND + "\n" + "远处飘起了雨。\n" * 500 + "第十章 归来\n"
     for tail in (HIDE, "宋山把铜铃交给了别的旅客。"):
-        model = Model(actions=[ROOT, END, FOLLOW])
+        model = Model(REPLAN, answer(), actions=[ROOT, END, FOLLOW])
         result = ask(model, text=lead + tail, cursor=len(lead))
-        assert not result["items"] and not model.selections
-        assert all(tail not in str(p) for p in model.plans)
+        assert not result["items"] and len(model.selections) == 2
+        assert all(tail not in str(p) for p in model.plans + model.analyses + model.selections)
     result = ask(Model(answer("G1")), text=lead + HIDE)
     assert [i["start"] for i in result["items"]] == [0, len(lead)]
     assert result["items"][-1]["line"] == lead.count("\n") + 1

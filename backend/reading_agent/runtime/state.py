@@ -1,6 +1,7 @@
 """Mutable state is owned by one model or fallback attempt."""
 
 from copy import deepcopy
+from functools import cached_property
 from time import monotonic
 
 from ..contracts import (
@@ -17,12 +18,13 @@ from ..evidence.pool import EvidencePool
 from ..guardrails.actions import authorize, resolve
 from ..guardrails.budget import MAX_CHARS, MAX_CITATIONS, MAX_QUOTES, MAX_STEPS, search_window
 from ..guardrails.scope import check_before_send
+from ..language import VERBS
 from ..llm.schemas import TaskPlan
 from ..observations import observer
 from ..tasks.question import followup, needs_third_lookup, route
 from ..telemetry import public_steps
 from ..tools.registry import lookup
-from .recall import search_candidates
+from .recall import offline_candidates
 
 
 class Session(EvidencePool):
@@ -31,19 +33,39 @@ class Session(EvidencePool):
         self.plan: TaskPlan | None = None
         self.replans = 0
         self.corrections_closed = False
+        self.incomplete_context = False
         self.question = question
-        self.cleaned_question = direct.clean(question)
-        self.role = direct.role_query(self.cleaned_question)
-        self.handoff = handoff.request(question)
-        self.followup = followup(question)
-        self.requires_third = bool(self.followup and needs_third_lookup(self.followup[2]))
         super().__init__(tools.prefix.scope, getattr(tools, "processing_version", None))
         self.event_proof = None
         self.coverage = ReviewResult("not_applicable")
         self.started = monotonic()
         self.deadline = None
         self.observations: list[Observation] = []
+        self.search_hints: dict[int, tuple[str, ...]] = {}
+        self.search_events = {}
         self.seen = set()
+
+    # Offline rules and the relation tool use these on demand. Constructing
+    # a session must not infer a subject or influence the planner's choices.
+    @cached_property
+    def cleaned_question(self):
+        return direct.clean(self.question)
+
+    @cached_property
+    def role(self):
+        return direct.role_query(self.cleaned_question)
+
+    @cached_property
+    def handoff(self):
+        return handoff.request(self.question)
+
+    @cached_property
+    def followup(self):
+        return followup(self.question)
+
+    @cached_property
+    def requires_third(self):
+        return bool(self.followup and needs_third_lookup(self.followup[2]))
 
     def checkpoint(self, guard=None):
         # A synchronous tool or controlled adapter may not yield to asyncio.
@@ -91,10 +113,19 @@ class Session(EvidencePool):
         return self.tools.prefix.text[a:b]
 
     def _context(self):
+        if not self.within_scope(self.spans.values(), self.scope.cursor):
+            raise Rejected("invalid_source")
         return {
+            "origins": {
+                eid: [list(o.dependencies) for o in self.visible_origins(eid, self.scope.cursor)]
+                for eid in self.spans
+            },
+            "incomplete_context": self.incomplete_context,
             "anchor": self.tools.term,
             "question": self.question,
             "remaining": self.remaining,
+            "remaining_chars": MAX_CHARS - self.chars,
+            "remaining_quotes": MAX_QUOTES - len(self.spans),
             "observations": deepcopy(self.observations),
             "evidence": {eid: self.quote(eid) for eid in self.spans},
             "reading_order": sorted(self.spans, key=self.spans.get),
@@ -144,13 +175,14 @@ class Session(EvidencePool):
     def resolve(self, action):
         return resolve(self.tools, self.spans, action)
 
-    def execute(self, action: ToolAction, *, single=False, relation_question=""):
+    def execute(self, action: ToolAction, *, single=False, relation_question="", goal=None):
         self.checkpoint()
         if not self.remaining:
             raise Rejected("budget")
         target = self.resolve(action)
         name = action.tool
-        authorize(action, target, self.seen)
+        for_model = self.plan is not None
+        authorize(action, target, self.seen, root=self.tools if for_model else None)
 
         plain = (
             self.plan is None
@@ -173,7 +205,9 @@ class Session(EvidencePool):
         )
         if name == "relations" and action.source and self.followup and not relation_question:
             relation_question = self.followup[2]
-        spans = search_candidates(self, target, window) if name == "search" else None
+        spans = (
+            offline_candidates(self, target, window) if name == "search" and not for_model else None
+        )
         if spans is None:
             spans, edges = lookup(
                 target,
@@ -183,6 +217,9 @@ class Session(EvidencePool):
                 single=single,
                 plain=plain,
                 window=window,
+                for_model=for_model,
+                query_terms=action.query_terms,
+                search_events=self.search_events,
             )
         else:
             edges = []
@@ -190,8 +227,11 @@ class Session(EvidencePool):
         if proof is not None and proof.outcome != "not_applicable":
             self.event_proof = proof
         self.checkpoint()
+        if self.plan is not None and getattr(edges, "outcome", None) == "error":
+            raise Rejected("invalid_source")
         if target.prefix.scope != self.scope:
             raise Rejected("invalid_action")
+        previous = set(self.spans)
         ids = self.register_evidence(
             spans,
             cursor=target.prefix.scope.cursor,
@@ -207,18 +247,49 @@ class Session(EvidencePool):
             "source": action.source,
             "ids": list(ids.values()),
         }
+        if for_model:
+            if goal is not None:
+                step["goal"] = goal
+            step["new_ids"] = [eid for eid in step["ids"] if eid not in previous]
+            if name == "search":
+                step["rewritten"] = bool(action.query_terms)
+                if action.query_terms:
+                    # Recall prior hints only for subsequent planning, never as evidence.
+                    self.search_hints[len(self.observations)] = tuple(action.query_terms)
         step["outcome"] = "hit" if ids else "miss"
         outcome = getattr(edges, "outcome", None)
-        if outcome is not None:
+        if outcome is not None and not (
+            for_model and name == "search" and outcome in {"hit", "miss"}
+        ):
             step["outcome"] = outcome
         elif name == "memory" and not ids and not target.memory_ready():
             step["outcome"] = "not_ready"
-        if name in {"relations", "memory"}:
-            step["links"] = [
-                {**{k: edge[k] for k in ("subject", "predicate", "object")}, "id": ids[span]}
-                for edge in edges
-                if (span := (edge["start"], edge["end"])) in ids
-            ]
+        # A conflict without both sides cannot establish a unique answer.
+        if (
+            self.plan is not None
+            and outcome == "conflict"
+            and (not proof or len(set(proof.spans)) < 2 or not set(proof.spans) <= ids.keys())
+        ):
+            self.incomplete_context = True
+        if name in {"relations", "memory"} and outcome != "conflict":
+            step["links"] = []
+            for edge in edges:
+                eid = ids.get((edge["start"], edge["end"]))
+                if not eid:
+                    continue
+                # Indexed event proofs have already been checked against their
+                # source. Ordinary relation rows must also be literal before send.
+                if self.plan is not None and proof is None:
+                    line = self.quote(eid)
+                    if edge.get("predicate") not in VERBS or any(
+                        not isinstance(edge.get(k), str) or not edge[k] or edge[k] not in line
+                        for k in ("subject", "object")
+                    ):
+                        raise Rejected("invalid_source")
+                step["links"].append(
+                    {"id": eid, **{k: edge[k] for k in ("subject", "predicate", "object")}}
+                )
+
         self.observations.append(step)
         if trace := observer.get():
             hits = tuple(
@@ -230,6 +301,13 @@ class Session(EvidencePool):
                 )
                 for eid in step["ids"]
             )
-            trace.step(name, action.source, hits, self.remaining, step.get("outcome"))
+            trace.step(
+                name,
+                action.source,
+                hits,
+                self.remaining,
+                step.get("outcome"),
+                bool(action.query_terms),
+            )
         self.checkpoint()
         return step

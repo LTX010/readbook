@@ -207,9 +207,9 @@ def test_ambiguous_or_unreliable_role_cannot_start_a_chain(store, fact):
     assert not run(ReadingAgent(store), key, rev, Q)["items"]
 
 
-def checked_answers(store, text, question):
+def checked_answers(store, text, question, *, decision="members"):
     key, rev = open_book(store, text)
-    for adapter in (None, ControlledReader()):
+    for adapter in (None, ControlledReader(choice=decision)):
         result = run(ReadingAgent(store, adapter), key, rev, question)
         assert not result["fallback"]
         yield [item["text"] for item in result["items"]]
@@ -234,20 +234,26 @@ def checked_answers(store, text, question):
     ],
 )
 def test_descriptor_does_not_supply_a_name(store, name):
-    for answer in checked_answers(store, f"江平的老师是{name}。", "江平的老师叫什么名字？"):
+    for answer in checked_answers(
+        store, f"江平的老师是{name}。", "江平的老师叫什么名字？", decision="abstain"
+    ):
         assert not answer
 
 
 @pytest.mark.parametrize("name", ["周泽", "林一帆", "司马青云"])
 def test_descriptor_does_not_hide_a_named_person(store, name):
     definition = f"江平的老师是{name}。"
-    for answer in checked_answers(store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？"):
+    for answer in checked_answers(
+        store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？", decision="last_in_book"
+    ):
         assert answer == [definition]
 
 
 def test_title_can_link_an_explicit_actor_but_cannot_supply_a_name(store):
     facts = ["江平的老师是王老师。", "王老师把钥匙交给了叶松。"]
-    for answer in checked_answers(store, "\n".join(facts), "江平的老师叫什么名字？"):
+    for answer in checked_answers(
+        store, "\n".join(facts), "江平的老师叫什么名字？", decision="abstain"
+    ):
         assert not answer
     for answer in checked_answers(store, "\n".join(facts), "江平的老师把钥匙交给了谁？"):
         assert answer == facts
@@ -269,7 +275,9 @@ def test_title_can_link_an_explicit_actor_but_cannot_supply_a_name(store):
 )
 def test_unnamed_item_is_not_a_delivery_answer(store, item, valid):
     fact = f"张雨把{item}交给了江平。"
-    for answer in checked_answers(store, fact, "张雨把什么交给了江平？"):
+    for answer in checked_answers(
+        store, fact, "张雨把什么交给了江平？", decision="members" if valid else "abstain"
+    ):
         assert answer == ([fact] if valid else [])
 
 
@@ -284,7 +292,9 @@ def test_unnamed_item_is_not_a_delivery_answer(store, item, valid):
 )
 def test_interval_needs_explicit_activity(store, lines, valid):
     q = "齐雨从开始训练到结束训练过了多久？"
-    for answer in checked_answers(store, "\n".join(lines), q):
+    for answer in checked_answers(
+        store, "\n".join(lines), q, decision="members" if valid else "abstain"
+    ):
         assert answer == (lines if valid else [])
 
 
@@ -292,7 +302,9 @@ def test_bare_start_and_end_are_valid_when_the_subject_is_the_activity(store):
     lines = ["校队训练九点开始。", "校队训练十点结束。"]
     for answer in checked_answers(store, "\n".join(lines), "从开始训练到结束训练相隔多久？"):
         assert answer == lines
-    for answer in checked_answers(store, "\n".join(lines), "从开始值班到结束值班相隔多久？"):
+    for answer in checked_answers(
+        store, "\n".join(lines), "从开始值班到结束值班相隔多久？", decision="abstain"
+    ):
         assert not answer
 
 
@@ -300,16 +312,16 @@ def test_repeated_identity_is_corroboration_and_keeps_followup_budget(store):
     definitions = ["江平的助手是张雨。", "张雨是江平的助手。"]
     fact = "张雨把密信交给了陆晨。"
     text = "\n第二章 航行\n".join(definitions * 5 + [fact])
-    for answer in checked_answers(store, text, "江平的助手是谁？"):
+    for answer in checked_answers(store, text, "江平的助手是谁？", decision="first"):
         assert len(answer) == 1 and answer[0] in definitions
-    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？", decision="pair"):
         assert len(answer) == 2 and answer[0] in definitions and answer[1] == fact
 
 
 @pytest.mark.parametrize("other", ["江平的助手是林静。", "林静是江平的助手。"])
 def test_repeated_name_does_not_hide_an_older_conflict(store, other):
     text = other + "\n" + "江平的助手是张雨。\n" * 12 + "张雨把密信交给陆晨。"
-    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？", decision="conflict"):
         assert not answer
 
 
@@ -565,7 +577,9 @@ class ControlledReader:
 
     ready = True
 
-    def __init__(self, hops=(), *, tool="search", choice="members"):
+    def __init__(self, hops=(), *, tool="search", choice="members", hints=(), anchor=""):
+        self.anchor = anchor
+        self.hints = hints
         self.hops = hops
         self.tool = tool
         self.choice = choice
@@ -576,7 +590,7 @@ class ControlledReader:
         self.stages.append("understand")
         self.payloads.append(data)
         return {
-            "anchor": data["anchor"],
+            "anchor": data["anchor"] or self.anchor,
             "intent": "previous" if self.tool == "previous" else "search",
             "goals": ["起点", "关联", "结果"][: max(2, len(self.hops) + 1)],
         }
@@ -585,26 +599,51 @@ class ControlledReader:
         self.stages.append("act")
         self.payloads.append(data)
         assert sum(map(len, data["evidence"].values())) <= MAX_CHARS
+        extra = {"query_terms": [self.hints[data["goal"] - 1]]} if self.hints else {}
         if not data["observations"]:
-            return {"tool": self.tool}
+            return {"tool": self.tool, **extra}
         i = len(data["observations"]) - 1
         if i >= len(self.hops):
             return {"tool": "finish"}
         before, term = self.hops[i]
         source = next(k for k, v in data["evidence"].items() if v == before)
         assert source in data["observations"][-1]["ids"]
-        return {"tool": "search", "source": source, "term": term}
+        return {"tool": "search", "source": source, "term": term, **extra}
 
     async def analyze(self, data):
         self.stages.append("analyze")
         self.payloads.append(data)
-        return {"support": [list(data["evidence"]) for _ in data["goals"]]}
+        pool = data["evidence"]
+        ids = list(pool)
+        if self.hints:
+            # One explicit link per step. Neighbouring paragraphs, repeated
+            # questions and earlier observations are not additional answers.
+            support = []
+            for hint, step in zip(self.hints, data["observations"], strict=True):
+                matches = [i for i in step["ids"] if step["term"] in pool[i] and hint in pool[i]]
+                support.append(matches[:1])
+            return {"support": support}
+        if self.choice == "last_in_book":
+            ids = data["reading_order"][-1:]
+        elif self.choice == "first":
+            ids = ids[:1]
+        elif self.choice == "pair":
+            ids = ids[:2]
+        # The scripted chain has one distinct fact per hop. An earlier
+        # reading position can remove its last observation.
+        if self.hops and len(ids) < len(data["goals"]):
+            ids = []
+        if self.choice in {"abstain", "conflict"}:
+            ids = []
+        return {"support": [ids for _ in data["goals"]]}
 
     async def reflect(self, data):
         self.stages.append("reflect")
         self.payloads.append(data)
         if self.choice == "timeout":
             raise TimeoutError
+        if not data["can_select"]:
+            return {"status": "CONFLICT" if self.choice == "conflict" else "INSUFFICIENT"}
         ids = data["joint_candidates"]["G1"]
         if self.choice == "group":
             ids = ["G1"]
@@ -622,16 +661,20 @@ def test_two_sourced_model_hops_and_independent_fallback(store, choice):
     model = ControlledReader(
         [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟" if choice != "bad_source" else "越权")],
         choice=choice,
+        anchor="江平",
+        hints=("领航员是", "助手", "借给"),
     )
     result = run(ReadingAgent(store, model), key, rev, Q)
-    assert model.payloads[0]["anchor"] == "江平"
+    assert model.payloads[0]["anchor"] == "" and model.payloads[1]["anchor"] == "江平"
     assert all(data["question"] == Q for data in model.payloads)
     assert model.stages[:4] == ["understand", "act", "act", "act"]
-    assert result["fallback"] == {"timeout": "timeout", "bad_source": "invalid_action"}.get(choice)
+    assert result["fallback"] == ("timeout" if choice == "timeout" else None)
+    if choice == "bad_source":
+        assert not result["items"] and len(result["steps"]) == 2
+        return
     assert [i["text"] for i in result["items"]] == ([] if choice == "partial" else GIVEN)
     assert len(result["steps"]) == 3
-    if choice != "bad_source":
-        assert model.stages[-2:] == ["analyze", "reflect"]
+    assert model.stages[-2:] == ["analyze", "reflect"]
 
 
 def test_direct_model_actions_use_only_the_read_prefix(store):
@@ -639,7 +682,11 @@ def test_direct_model_actions_use_only_the_read_prefix(store):
     traces = []
     for suffix in [GIVEN[-1], "航线发生了变化。"]:
         key, rev = open_book(store, prefix + suffix, len(prefix))
-        model = ControlledReader([(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")])
+        model = ControlledReader(
+            [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")],
+            anchor="江平",
+            hints=("领航员是", "助手", "借给"),
+        )
         result = run(ReadingAgent(store, model), key, rev, Q)
         assert result["status"] == "INSUFFICIENT" and not result["fallback"]
         assert "顾琪" not in str(model.payloads)
@@ -654,6 +701,19 @@ def test_question_owner_and_actual_actor_are_distinct(
     store, monkeypatch, memory, selection, engine
 ):
     monkeypatch.setenv("ENABLE_EVENT_MEMORY", "0" if memory == "off" else "1")
+
+    class TeacherReader(ControlledReader):
+        async def analyze(self, data):
+            self.stages.append("analyze")
+            self.payloads.append(data)
+            action = "寄给" if "寄给" in data["question"] else "借给"
+            return {
+                "support": [
+                    [i for i, v in data["evidence"].items() if "老师" in v],
+                    [i for i, v in data["evidence"].items() if action in v],
+                ]
+            }
+
     text = "许安是陈星的老师。\n许安把笔借给江兰。"
     key, rev = open_book(store, text)
     for cursor, verb, accepted in [
@@ -668,16 +728,16 @@ def test_question_owner_and_actual_actor_are_distinct(
             while job := store.claim():
                 store.finish(job, [])
         question = f"陈星的老师把笔{verb}给谁？"
-        model = ControlledReader() if engine == "model" else None
+        model = TeacherReader(anchor="陈星") if engine == "model" else None
         result = run(ReadingAgent(store, model), key, rev, question, selection)
         assert result["engine"] == engine and result["fallback"] is None
         assert [(i["start"], i["end"]) for i in result["items"]] == (
             [(0, 9), (10, 19)] if accepted else []
         )
         if model:
-            assert model.payloads[0]["anchor"] == "陈星"
+            assert model.payloads[1]["anchor"] == "陈星"
             assert model.stages[:3] == ["understand", "act", "act"]
-            assert ("reflect" in model.stages) == accepted
+            assert "reflect" in model.stages
             if cursor == 9:
                 assert "江兰" not in str(model.payloads)
 
@@ -701,7 +761,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
     ]:
         if store.meta(key)["cursor"] != cursor:
             rev = store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))["revision"]
-        model = ControlledReader(tool="previous") if engine == "model" else None
+        model = ControlledReader(tool="previous", anchor="银钥匙") if engine == "model" else None
         q = "上次在哪提到？" if selection else "银钥匙上次在哪提到？"
         result = run(ReadingAgent(store, model), key, rev, q, selection)
         assert result["engine"] == engine and result["fallback"] is None
@@ -710,7 +770,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
             [] if expected is None else [lines[expected]]
         )
         if model:
-            assert model.payloads[0]["anchor"] == "银钥匙"
+            assert model.payloads[1]["anchor"] == "银钥匙"
             assert ("reflect" in model.stages) == (expected is not None)
 
 
@@ -719,7 +779,7 @@ def test_search_does_not_authorize_an_arbitrary_previous_occurrence(store):
     model = ControlledReader()
     result = run(ReadingAgent(store, model), key, rev, "山泉上次在哪提到？")
     assert not result["items"] and not result["fallback"]
-    assert "reflect" not in model.stages
+    assert "reflect" in model.stages
 
 
 @pytest.mark.parametrize("prompt", ["上次在哪提到？", "上回在哪提及？", "第一次提到谁？"])
@@ -759,12 +819,16 @@ def test_recipient_help_and_role_require_three_links(store, selected, model):
     for at, expected in [(len(text), [first, help_line, post]), (text.index(post), [])]:
         if store.meta(key)["cursor"] != at:
             rev = store.progress(key, Change(revision=rev, cursor=at, confirm=True))["revision"]
-        adapter = ControlledReader([(first, "许卓"), (help_line, "林晴")]) if model else None
+        adapter = (
+            ControlledReader([(first, "许卓"), (help_line, "林晴")], anchor="叶丹")
+            if model
+            else None
+        )
         result = run(ReadingAgent(store, adapter), key, rev, q, selection)
         assert result["fallback"] is None
         assert [i["text"] for i in result["items"]] == expected
         if adapter:
-            assert adapter.payloads[0]["anchor"] == "叶丹"
-            assert ("reflect" in adapter.stages) == bool(expected)
+            assert adapter.payloads[1]["anchor"] == "叶丹"
+            assert "reflect" in adapter.stages
             if not expected:
                 assert post not in str(adapter.payloads)

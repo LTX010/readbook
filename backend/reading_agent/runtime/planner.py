@@ -1,66 +1,44 @@
-"""Translate a scoped request and accumulated evidence into the next tool action."""
-
-import re
+"""Let the model choose each lookup within an immutable, request-local scope."""
 
 from ..contracts import Rejected, Span, ToolAction
-from ..evidence.checks import direct, numbered
+from ..guardrails.actions import ActionScope
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
 from ..llm.schemas import TaskPlan
-from ..memory.events import request as event_request
-from ..memory.proof import enabled as memory_enabled
 from ..observations import observer
-from ..tasks.question import FIRST, PREVIOUS, question_subject
-from ..tools.registry import READ_TOOLS
+from ..tools.registry import READ_TOOLS, enabled_tools
 
 
-def literal_subject(question, prefix):
-    """Locate a root query term without looking beyond the confirmed prefix."""
-    event = event_request(question)
-    candidate = event.term if event and event.by_item else question_subject(question)
-    if (title := re.match(r"《[^《》\s]{1,22}》", question)) and title[0] in prefix.text:
-        return title[0]
-    if not candidate:
-        return ""
-    # The subject matcher may include a verb phrase before a possessive.
-    # Strip it only if a subject and action are actually separated in the question.
-    for part in (candidate, re.split("赠|递|送|借|交|救|转|托|捐|寄|用|以|拿", candidate, 1)[0]):
-        if len(part) >= 2 and part in prefix.text:
-            return part
-    return ""
-
-
-def previous_lookup(question, anchor):
-    """Narrow the plan only for a standalone occurrence lookup."""
-    return bool(
-        anchor and direct.PREVIOUS_MENTION.fullmatch(direct.clean(question).removeprefix(anchor))
-    )
+def capabilities(names):
+    return {name: READ_TOOLS[name] for name in names}
 
 
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):
-    """A model may propose an anchor, but only the prefix can grant it."""
+    """Only a reader selection comes pre-bound. The model may leave the root empty."""
     tools = session.tools
-    anchor = tools.term or literal_subject(session.question, tools.prefix)
-    offered = tuple(t for t in READ_TOOLS if t != "memory" or memory_enabled())
-    if previous_lookup(session.question, anchor):
-        offered = ("previous", "search")
+    offered = enabled_tools()
     tools.calls.append("understand")
     if trace := observer.get():
         trace.call("understand")
+        trace.options(offered, (), session.remaining)
     raw = await model.understand(
         {
             "question": session.question,
-            "anchor": anchor,
+            "anchor": tools.term,
             "tools": offered,
+            "capabilities": capabilities(offered),
             "remaining": session.remaining,
         }
     )
-    guard.recheck()
+    session.checkpoint(guard)
     plan = TaskPlan.model_validate(raw)
     if trace:
         trace.validated(plan.intent)
-    if tools.sel is None and (plan.anchor or anchor):
-        proposed = plan.anchor or anchor
+    positions = {p.goal for p in plan.positions}
+    if len(positions) != len(plan.positions) or any(i > len(plan.goals) for i in positions):
+        raise Rejected("invalid_action")
+    if tools.sel is None and plan.anchor:
+        proposed = plan.anchor
         if proposed not in session.question or any(c.isspace() for c in proposed):
             raise Rejected("invalid_action")
         start = tools.prefix.text.rfind(proposed)
@@ -70,72 +48,53 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
 
 
 def task_payload(session):
-    return {**session.payload(), "goals": list(session.plan.goals), "intent": session.plan.intent}
+    return {
+        **session.payload(),
+        "goals": list(session.plan.goals),
+        "intent": session.plan.intent,
+        "positions": [p.model_dump() for p in session.plan.positions],
+    }
 
 
-async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: int, *, source=None):
-    """Ask for exactly one action. Goals never authorize arbitrary terms."""
-    session.tools.calls.append("replan" if source is not None else "plan")
-    current = session.plan.goals[goal - 1]
-    tools = READ_TOOLS if session.tools.term or session.spans else ("search",)
-    if not memory_enabled():
-        tools = tuple(t for t in tools if t != "memory")
-    if session.tools.term or session.spans:
-        # A relationship edge does not describe a person's profession.
-        if session.spans and re.search(
-            "职务|职位|职业|职称|担任|任职|工作岗位|地点|藏在|藏哪|去向|位置|哪里|何处", current
-        ):
-            tools = ("search", "person")
-        # A follow-up about an earlier appearance refers to the newly
-        # observed name, even when the question omits an ordinal.
-        prior = session.spans and re.search("之前.{0,8}(?:出现|提到|提及)", session.question)
-        if prior or FIRST.search(session.question):
-            tools = (*tools, "first")
-        if prior or PREVIOUS.search(session.question):
-            tools = (*tools, "previous")
-    # An edge from the owner says nothing about an action performed by their
-    # teacher or relative. Locate the actual actor before following an edge.
-    owner, role = session.role
-    if not session.observations and session.tools.term:
-        if role and owner == session.tools.term:
-            tools = ("search", "person")
-        elif previous_lookup(session.question, session.tools.term):
-            tools = ("previous", "search")
+async def plan_step(
+    session,
+    model: AutonomousModel,
+    guard: ScopeGuard,
+    goal: int,
+    *,
+    source=None,
+    rewrite_only=False,
+):
+    """Authorize by route and live sources, never by question or goal phrasing."""
+    session.checkpoint(guard)
+    if not session.remaining:
+        return None
     payload = {
         **task_payload(session),
         "goal": goal,
-        "current_goal": current,
-        "tools": tools,
+        "current_goal": session.plan.goals[goal - 1],
+        "tools": enabled_tools(),
         "replan_source": source,
+        "rewrite_only": rewrite_only,
     }
-    query = event_request(session.question, session.tools.term)
-    if "memory" in tools and query and query.term == session.tools.term:
-        # Describe tool scope from the question alone. This is not a probe and
-        # must be identical whether or not the index knows an alias or action.
-        payload["memory_capability"] = (
-            "优先用 memory 按物品查交接和顺序，未覆盖再查原文"
-            if query.by_item
-            else "优先用 memory 核对动作、同行与别名出处，未覆盖再查原文"
-        )
-    if numbered.reference(session.question):
-        # These questions require an exact identifier from a returned passage.
-        # Relation and actor indices cannot supply a subsequent object's use.
-        clues = numbered.identifiers(session.question, payload["evidence"])
-        tools = ("search", "person") if session.tools.term else ("search",)
-        payload.update(tools=tools, reference_terms=clues)
+    access = ActionScope.from_context(payload)
+    payload.update(
+        tools=access.tools,
+        capabilities=capabilities(access.tools),
+        root_tools=access.root,
+        source_tools=access.follow,
+        allowed_sources=access.sources,
+    )
+    for i, hints in session.search_hints.items():
+        payload["observations"][i]["query_terms"] = list(hints)
+    session.tools.calls.append("replan" if source is not None else "plan")
     if trace := observer.get():
         trace.call("replan" if source is not None else "act")
+        trace.options(access.root, access.follow, session.remaining)
     raw = await model.act(payload)
-    guard.recheck()
+    session.checkpoint(guard)
     action = ToolAction.model_validate(raw)
     if trace:
         trace.validated(action.tool)
-    if action.tool == "finish":
-        if action.source or action.term:
-            raise Rejected("invalid_action")
-        return None
-    if action.tool not in tools:
-        raise Rejected("invalid_action")
-    if source is not None and action.source != source:
-        raise Rejected("invalid_action")
-    return action
+    access.check(action)
+    return None if action.tool == "finish" else action

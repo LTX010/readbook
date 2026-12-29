@@ -196,13 +196,19 @@ class Prefix:
         self._bm25.update(self.text, search_passages, heading=HEADING)
         yield from self._bm25.matching(self.text, words, required)
 
-    def candidates(self, sel, question, limit=8, budget=2200, cues=()):
+    def keyword_candidates(self, terms, limit, *, anchor=""):
+        self._bm25.update(self.text, search_passages, heading=HEADING)
+        return self._bm25.keyword_hits(self.text, terms, limit, anchor=anchor)
+
+    def candidates(self, sel, question, limit=8, budget=2200, cues=(), *, for_model=False):
         term = self.selection(sel)
         if limit <= 0 or budget <= 0:
             return []
         if question:
             self._bm25.update(self.text, search_passages, heading=HEADING)
-            ranked = self._bm25.rank(self.text, term, question, sel.start, limit, cues)
+            ranked = self._bm25.rank(
+                self.text, term, question, sel.start, limit, cues, for_model=for_model
+            )
         else:
             ranked = self._relation_context(sel, term)
         chosen = []

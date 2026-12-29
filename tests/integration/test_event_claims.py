@@ -57,15 +57,31 @@ class Selector:
         self.tool = tool
 
     async def understand(self, data):
-        return {"intent": "search", "goals": ["查原句"], "anchor": data["anchor"]}
+        return {
+            "intent": "search",
+            "goals": ["查原句"],
+            "anchor": data["anchor"] or data["question"][:2],
+        }
 
     async def act(self, data):
         return {"tool": self.tool}
 
     async def analyze(self, data):
-        return {"support": [list(data["evidence"])]}
+        # Plain retrieval includes earlier transfers. Select the requested
+        # latest record explicitly instead of accepting every candidate.
+        ids = data["reading_order"]
+        if data["question"] == LAST:
+            ids = ids[-1:]
+        return {"support": [ids]}
 
     async def reflect(self, data):
+        if any(step["outcome"] == "conflict" for step in data["observations"]):
+            if data["incomplete_context"]:
+                assert not data["can_select"]
+            else:
+                assert RESCUE in data["evidence"].values() and LINK in data["evidence"].values()
+                assert len(data["evidence"]) == 3
+            return {"status": "CONFLICT"}
         if not data.get("joint_candidates"):
             return {"status": "INSUFFICIENT"}
         return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
@@ -305,3 +321,34 @@ def test_a_quoted_action_cannot_be_linked_to_a_real_identity(store, suffix):
     for tool in (None, "memory", "search"):
         assert not ask(store, key, tool=tool)
     assert not list(store.events(store.visible(key, 1), "云枝"))
+
+
+@pytest.mark.parametrize("tool", ["memory", "search"])
+def test_invalid_event_stops_before_model_analysis(store, tool):
+    key = add(store, RESCUE + "\n" + LINK)
+    with store.db:
+        store.db.execute(
+            "UPDATE events SET kind='REPORTED' WHERE start=0 AND event_version=?", (EVENT_VERSION,)
+        )
+    agent = ReadingAgent(store, Selector(tool))
+    result = asyncio.run(agent.run(key, 1, None, WHO))
+    assert not result["fallback"] and result["engine"] == "model"
+    if tool == "memory":
+        assert not result["items"] and "analyze" not in result["tools"]
+    else:
+        # A fresh literal search is independently grounded and never reads the damaged row.
+        assert [q["text"] for q in result["items"]] == [RESCUE, LINK]
+
+
+def test_incomplete_memory_conflict_cannot_authorize_a_one_sided_answer(store, monkeypatch):
+    key = add(store, RESCUE + "\n" + LINK + "\n陆平否认青禾是自己的化名。")
+    # The first step reserves half of the quote budget for follow-ups.
+    monkeypatch.setattr("backend.reading_agent.guardrails.budget.MAX_QUOTES", 2)
+
+    class Partial(Selector):
+        async def reflect(self, data):
+            assert data["incomplete_context"] and not data["can_select"]
+            return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+
+    result = asyncio.run(ReadingAgent(store, Partial("memory")).run(key, 1, None, WHO))
+    assert "reflect" in result["tools"] and not result["items"] and not result["fallback"]

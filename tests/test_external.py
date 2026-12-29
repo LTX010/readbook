@@ -74,6 +74,8 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
             edge = data["observations"][0]["links"][0]
             return reply({"tool": "relations", "source": edge["id"], "term": edge["object"]})
         if len(requests) == 4:
+            assert "alternatives" in system["content"] and "context" in system["content"]
+            assert data["origins"]["E2"] == [["E1"]]
             return reply({"support": [["E1"], ["E2"]]})
         assert data["support"] == [["E1"], ["E2"]]
         assert "INSUFFICIENT" in system["content"]
@@ -120,7 +122,9 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
         ("bad_id", "invalid_selection"),
     ],
 )
-def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failure, reason):
+def test_provider_errors_do_not_retry_forbidden_actions(
+    tmp_path, monkeypatch, caplog, failure, reason
+):
     enable(monkeypatch)
     calls = []
 
@@ -148,8 +152,12 @@ def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failur
     with TestClient(create_app(tmp_path, samples=False)) as c:
         path, body = prepare(c)
         result = c.post(path + "/ask", json=body).json()
-        assert result["engine"] == "rules" and result["fallback"] == reason
-        assert [i["text"] for i in result["items"]] == READ.splitlines()
+        if failure in {"bad_tool", "bad_id"}:
+            assert result["engine"] == "model" and result["fallback"] is None
+            assert result["status"] == "INSUFFICIENT" and not result["items"]
+        else:
+            assert result["engine"] == "rules" and result["fallback"] == reason
+            assert [i["text"] for i in result["items"]] == READ.splitlines()
         assert KEY not in str(result) and KEY not in caplog.text
         assert len(calls) == {"bad_id": 4, "bad_tool": 2}.get(failure, 1)
 
@@ -203,3 +211,35 @@ def test_invalid_credentials_rejected_without_echo():
 def test_loopback_gateway_supports_http():
     model = ExternalModel(base_url="http://127.0.0.1:9000/v1", api_key=KEY, model=NAME)
     asyncio.run(model.close())
+
+
+def test_external_model_can_rewrite_search_without_exposing_terms_in_ask(tmp_path, monkeypatch):
+    enable(monkeypatch)
+    calls = []
+
+    async def handle(transport, request):
+        body = json.loads(request.content)
+        system, user = body["messages"]
+        data = json.loads(user["content"])
+        assert "密室" not in str(data)
+        calls.append(data)
+        if len(calls) == 1:
+            return reply({"intent": "search", "anchor": "陆桥", "goals": ["收信人"]})
+        if len(calls) == 2:
+            assert "query_terms" in system["content"]
+            return reply({"tool": "search", "query_terms": ["原文同义词", "交给"]})
+        assert "原文同义词" not in str(data)
+        assert data["observations"][0]["new_ids"] and data["observations"][0]["rewritten"]
+        eid = next(i for i, line in data["evidence"].items() if line.startswith("陆桥"))
+        if len(calls) == 3:
+            return reply({"support": [[eid]]})
+        return reply({"status": "EVIDENCE", "items": [{"id": eid, "kind": "QUOTE"}]})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    with TestClient(create_app(tmp_path, samples=False)) as client:
+        path, body = prepare(client)
+        result = client.post(path + "/ask", json={**body, "question": "陆桥把信交给谁？"}).json()
+    assert len(calls) == 4 and result["engine"] == "model" and result["fallback"] is None
+    assert [q["text"] for q in result["items"]] == [READ.splitlines()[0]]
+    assert "原文同义词" not in str(result) and "query_terms" not in str(result)
+    assert set(result["steps"][0]) == {"tool", "source", "ids"}

@@ -33,12 +33,16 @@ def ask(tmp_path):
         db.db.close()
 
 
-def selector(*ids):
+async def missing_support(data):
+    return {"support": [[] for _ in data["goals"]]}
+
+
+def selector(*ids, anchor=None):
     async def reflect(data):
         choices = ids or data["evidence"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in choices]}
 
-    return WorkflowStub(reflect=reflect, steps=3, intent="chain")
+    return WorkflowStub(reflect=reflect, steps=3, intent="chain", anchor=anchor)
 
 
 @pytest.mark.parametrize("mode", ["local", "plan", "partial", "fallback"])
@@ -49,16 +53,16 @@ def test_direct_chain_uses_observed_recipient(ask, mode):
             return {"tool": "relations"}
         assert data["evidence"]["E1"] == FIRST
         if mode == "fallback":
-            return {"tool": "relations", "source": "E1", "term": "书外角色"}
+            raise TimeoutError
         if len(data["observations"]) == 1:
             return {"tool": "relations", "source": "E1", "term": "江河"}
         return {"tool": "finish"}
 
-    model = selector("E2") if mode == "partial" else selector("E1", "E2")
+    model = selector(*(["E2"] if mode == "partial" else ["E1", "E2"]), anchor="程青")
     model.act = act
     answer = ask(STORY, CHAIN, None if mode == "local" else model)
     assert answer["intent"] == "chain"
-    assert answer["fallback"] == ("invalid_action" if mode == "fallback" else None)
+    assert answer["fallback"] == ("timeout" if mode == "fallback" else None)
     assert answer["engine"] == ("model" if mode in {"plan", "partial"} else "rules")
     first, second = answer["steps"]
     assert first["tool"] == second["tool"] == "relations"
@@ -86,6 +90,7 @@ def test_direct_search_is_not_proof_even_when_model_selects_it(ask, text, questi
 
     model = selector()
     model.act = act
+    model.analyze = missing_support
     for engine in (None, model):
         answer = ask(text, question, engine)
         assert answer["engine"] == ("model" if engine else "rules")
@@ -113,8 +118,9 @@ def test_direct_scope_is_independent_of_unread_suffix(ask):
             return {"tool": "relations", "source": "E1", "term": "江河"}
         return {"tool": "finish"}
 
-    model = selector("E1")
+    model = selector("E1", anchor="程青")
     model.act = act
+    model.analyze = missing_support
     for suffix in (SECOND, "江河把木牌烧毁了。"):
         result = ask(FIRST + "\n" + suffix, CHAIN, model, len(FIRST) + 1)
         assert result["status"] == "INSUFFICIENT" and result["fallback"] is None
@@ -134,8 +140,8 @@ def test_unbound_tool_needs_a_source(ask, tool):
     model = selector()
     model.act = act
     answer = ask("白露捡起了伞。", "谁捡起了伞？", model)
-    assert answer["fallback"] == "invalid_action"
-    assert answer["engine"] == "rules" and answer["items"][0]["text"] == "白露捡起了伞。"
+    assert answer["fallback"] is None and answer["engine"] == "model"
+    assert not answer["items"] and not answer["steps"]
 
 
 def test_unbound_search_can_follow_a_quote_but_not_substitute_an_unrelated_hit(ask):
@@ -150,8 +156,12 @@ def test_unbound_search_can_follow_a_quote_but_not_substitute_an_unrelated_hit(a
         assert data["evidence"]["E2"] == "白露在山下。"
         return {"tool": "finish"}
 
+    async def analyze(data):
+        return {"support": [["E1"] for _ in data["goals"]]}
+
     for eid in ("E1", "E2"):
         model = selector(eid)
+        model.analyze = analyze
         model.act = act
         result = ask(text, "谁捡起了伞？", model)
         assert result["engine"] == "model" and result["fallback"] is None

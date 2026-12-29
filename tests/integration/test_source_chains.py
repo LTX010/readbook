@@ -39,7 +39,7 @@ def test_numbered_object_keeps_its_identity(tmp_path, sel, next_line, valid):
             )
 
 
-def test_decoder_cannot_append_a_goal_to_the_person():
+def test_decoder_constrains_the_source_but_leaves_the_literal_term_to_the_model():
     schema = action_schema(
         {
             "tools": ["search", "person"],
@@ -51,10 +51,15 @@ def test_decoder_cannot_append_a_goal_to_the_person():
             ],
         }
     )
-    root, follow = schema["anyOf"]
+    root, search, follow = schema["anyOf"]
+    assert "enum" not in search["properties"]["term"]
+    assert search["properties"]["term"]["minLength"] == 1
+    assert search["properties"]["tool"]["enum"] == ["search"]
+    assert "query_terms" not in follow["properties"]
     assert root["properties"]["tool"]["enum"] == ["finish"]
     assert follow["properties"]["source"]["enum"] == ["E1"]
-    assert follow["properties"]["term"]["enum"] == ["丁可"]
+    assert "enum" not in follow["properties"]["term"]
+    assert follow["properties"]["term"]["maxLength"] == 24
 
 
 def test_duplicate_stops_search_but_still_requires_explicit_selection(tmp_path):
@@ -115,6 +120,8 @@ class SingleChoice:
 
     async def reflect(self, payload):
         self.selects += 1
+        if self.eid is None:
+            return {"status": "INSUFFICIENT"}
         return {
             "status": "EVIDENCE",
             "items": [{"id": self.eid if self.selects == 1 else "G1", "kind": "QUOTE"}],
@@ -143,7 +150,7 @@ def test_most_recent_transfer_is_not_a_mention(tmp_path, monkeypatch, enabled, s
 
 
 def test_planner_must_keep_specific_item(tmp_path):
-    result = replay(tmp_path, TRANSFERS, LAST, SingleChoice("钥匙", "previous"))
+    result = replay(tmp_path, TRANSFERS, LAST, SingleChoice("钥匙", "previous", None))
     assert result["status"] == "INSUFFICIENT" and not result["items"] and not result["fallback"]
 
 
@@ -152,14 +159,14 @@ def test_short_item_lookup_excludes_unrelated_transfers(tmp_path):
     # selectable copper-key record and inventing it must abandon the attempt.
     model = SingleChoice("钥匙", "search", "E2")
     result = replay(tmp_path, TRANSFERS, LAST, model)
-    assert result["fallback"] == "invalid_selection" and result["engine"] == "rules"
-    assert [q["text"] for q in result["items"]] == [TRANSFERS.splitlines()[-1]]
+    assert not result["fallback"] and result["engine"] == "model"
+    assert result["status"] == "INSUFFICIENT" and not result["items"]
 
 
 @pytest.mark.parametrize("tool", ["search", "relations", "memory"])
 @pytest.mark.parametrize("extra", ["接手者是否签收？", "接手者住在哪个城市？"])
 def test_model_cannot_drop_second_part_of_question(tmp_path, tool, extra):
-    model = SingleChoice("周岚", tool)
+    model = SingleChoice("周岚", tool, None)
     result = replay(tmp_path, TRANSFERS.splitlines()[0], "周岚把银钥匙交给谁，" + extra, model)
     assert model.calls == 1 and not result["fallback"]
     assert result["status"] == "INSUFFICIENT" and not result["items"]
@@ -186,8 +193,13 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
 
     class Choice(SingleChoice):
         async def understand(self, payload):
-            assert payload["anchor"] == "叶航"
+            assert payload["anchor"] == ("叶航" if sel else "")
             return await super().understand(payload)
+
+        async def analyze(self, payload):
+            by_line = {v: k for k, v in payload["evidence"].items()}
+            required = [by_line[first], by_line[last]] if last in by_line else []
+            return {"support": [required]}
 
         async def reflect(self, payload):
             self.selects += 1
@@ -207,7 +219,7 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
             model = Choice("", "search")
             result = asyncio.run(ReadingAgent(store, model).run(key, rev, sel, question))
             assert model.calls == 1 and not result["fallback"]
-            assert model.selects == int(cursor == len(text))
+            assert model.selects == 1
             expected = [first, last] if not omit and cursor == len(text) else []
             assert [item["text"] for item in result["items"]] == expected
 
@@ -221,29 +233,39 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
 def test_follow_up_still_needs_evidence_in_a_fresh_rules_session(tmp_path, sep, sel, fail, tail):
     text = "《信使》中的窗花来自松云镇的许家工坊。"
     q = "《信使》中的窗花来自哪家工坊" + sep + tail + "？"
-    model = SingleChoice("", "first") if fail else None
+
+    class Unavailable(SingleChoice):
+        async def act(self, payload):
+            raise TimeoutError
+
+    model = Unavailable("", "search") if fail else None
     result = replay(tmp_path, text, q, model=model, sel=sel)
-    assert result["fallback"] == ("invalid_action" if fail else None)
+    assert result["fallback"] == ("timeout" if fail else None)
     assert result["engine"] == "rules"
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
 
 
-def test_a_title_must_be_visible_to_serve_as_a_literal_subject():
-    from backend.reading_agent.runtime.planner import literal_subject
-    from backend.text import Prefix
+@pytest.mark.parametrize("visible", [True, False])
+def test_a_model_supplied_title_must_be_visible_to_serve_as_an_anchor(tmp_path, visible):
+    class Title(SingleChoice):
+        async def act(self, payload):
+            assert payload["anchor"] == ("《花月》" if visible else "")
+            return {"tool": "finish"}
 
     question = "《花月》在哪一家报社连载？"
-    assert literal_subject(question, Prefix("《花月》在晚报连载。", None, [])) == "《花月》"
-    assert literal_subject(question, Prefix("他打开当天的晚报。", None, [])) == ""
+    text = "《花月》在晚报连载。" if visible else "他打开当天的晚报。"
+    answer = replay(tmp_path, text, question, Title("《花月》", "finish"))
+    assert not answer["fallback"] and not answer["items"]
 
 
-def test_previous_only_narrows_a_standalone_position_request():
-    from backend.reading_agent.runtime.planner import previous_lookup
+def test_standalone_position_check_is_only_for_verifying_provenance():
+    from backend.reading_agent.evidence.positions import explicit_position
 
-    assert previous_lookup("花船上次在哪提到？", "花船")
-    assert previous_lookup("上次在哪提到？", "花船")
-    assert not previous_lookup("上次在哪提到？", "")
-    assert not previous_lookup("花船上次在哪提到？当时是谁在划船？", "花船")
+    assert explicit_position("花船上次在哪提到？", "花船") == "previous"
+    assert explicit_position("上次在哪提到？", "花船") == "previous"
+    assert explicit_position("花船上次在哪提到？", "") == "previous"
+    assert not explicit_position("上次在哪提到？", "")
+    assert not explicit_position("花船上次在哪提到？当时是谁在划船？", "花船")
 
 
 @pytest.mark.parametrize("change", ["", "subject", "medium", "action", "negation"])

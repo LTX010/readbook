@@ -1,5 +1,7 @@
 """Search, relationship and position lookups for a single reading snapshot."""
 
+from itertools import zip_longest
+
 from ...text import Prefix
 from ..contracts import FactLookup, Span
 from ..evidence.citations import citations
@@ -8,7 +10,7 @@ from ..language import ASK_SPEECH, SPEECH_MARKERS
 from .events import remembered_events
 from .person import person_passages
 from .relations import lookup_relations
-from .unbound import plot_candidates
+from .unbound import plot_candidates, question_hits
 
 
 class ReadingTools:
@@ -52,12 +54,40 @@ class ReadingTools:
         self.calls.append("mentions")
         return self.prefix.mentions(self.sel, before)
 
-    def search(self, question, limit=MAX_QUOTES, budget=MAX_CHARS):
+    def search(self, question, limit=MAX_QUOTES, budget=MAX_CHARS, *, query_terms=None):
         self.calls.append("search")
+        if query_terms is not None:
+            return self._model_search(question, query_terms, limit, budget)
         if self.sel is None:
             return plot_candidates(self.prefix, question, limit, budget)
         cues = SPEECH_MARKERS if ASK_SPEECH.search(question) else ()
         return self.prefix.candidates(self.sel, question, limit, budget, cues)
+
+    def _model_search(self, question, hints, limit, budget):
+        """Keep the original ranking alongside a bounded, optional rewrite."""
+        if limit <= 0 or budget <= 0:
+            return []
+        if self.sel is None:
+            original = question_hits(self.prefix, question, limit)
+        else:
+            original = self.prefix.candidates(self.sel, question, limit, budget, for_model=True)
+        expanded = (
+            self.prefix.keyword_candidates(hints, 2 * limit, anchor=self.term) if hints else []
+        )
+        # Alternate ranked hits instead of comparing scores from different queries.
+        # Never collapse identical sentences at distinct reading positions.
+        spans = []
+        for pair in zip_longest(original, expanded):
+            for span in pair:
+                if span is None or span in spans:
+                    continue
+                size = span[1] - span[0]
+                if size <= budget:
+                    spans.append(span)
+                    budget -= size
+                    if len(spans) == limit:
+                        return spans
+        return spans
 
     def person(self, limit=MAX_QUOTES):
         self.calls.append("person")

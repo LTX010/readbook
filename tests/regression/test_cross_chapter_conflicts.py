@@ -126,11 +126,13 @@ def test_numbered_counterevidence_and_action_binding():
 
 
 class SelectGroup:
-    """Always select the server's group if one is offered."""
+    """The fixture decides from visible candidates, including contrary statements."""
 
     ready = True
 
-    def __init__(self, hops):
+    def __init__(self, hops, conflict):
+        self.conflict = conflict
+        self.reviewed = False
         self.hops = hops
         self.selected = False
 
@@ -152,6 +154,9 @@ class SelectGroup:
         return {"support": [list(data["evidence"]) for _ in data["goals"]]}
 
     async def reflect(self, data):
+        self.reviewed = True
+        if self.conflict in data["evidence"].values():
+            return {"status": "CONFLICT"}
         self.selected = True
         return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
 
@@ -176,12 +181,12 @@ def test_conflict_blocks_group_until_rollback(
         key = store.add("story.txt", text.encode())["id"]
         for cursor, expected in [(len(text), []), (len(visible), facts)]:
             rev = advance(store, key, cursor)
-            model = SelectGroup(hops) if use_adapter else None
+            model = SelectGroup(hops, conflict) if use_adapter else None
             result = asyncio.run(ReadingAgent(store, model).run(key, rev, selection, question))
             assert result["fallback"] is None
             assert [item["text"] for item in result["items"]] == expected
             if model:
-                assert model.selected == bool(expected)
+                assert model.reviewed and model.selected == bool(expected)
 
 
 @pytest.mark.parametrize("selection", [None, Span(101, 103)])

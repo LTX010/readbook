@@ -102,7 +102,12 @@ def test_valid_id_is_not_enough_even_after_fallback(store, failure):
             raise TimeoutError
         return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
 
-    result = ask(store, book, "请柬", "是谁印的请柬？", len(text), WorkflowStub(reflect=reflect))
+    async def analyze(data):
+        return {"support": [[]]}  # The invitation changes hands, its printer is unknown.
+
+    model = WorkflowStub(reflect=reflect)
+    model.analyze = analyze
+    result = ask(store, book, "请柬", "是谁印的请柬？", len(text), model)
     assert result["fallback"] == ("timeout" if failure else None)
     assert result["engine"] == ("rules" if failure else "model")
     assert result["status"] == "INSUFFICIENT" and not result["items"]

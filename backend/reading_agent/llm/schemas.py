@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from ..contracts import Strict, ToolAction
+from ..guardrails.actions import ActionScope
 from ..guardrails.budget import MAX_CITATIONS, MAX_QUOTES, MAX_STEPS
 
 
@@ -29,18 +30,32 @@ Goal = Annotated[str, Field(min_length=1, max_length=100)]
 EvidenceIds = Annotated[list[str], Field(max_length=MAX_QUOTES)]
 
 
+class PositionGoal(Strict):
+    """A location claim to verify, not permission to use a tool."""
+
+    goal: int = Field(ge=1, le=MAX_STEPS - 1)
+    tool: Literal["first", "previous"]
+    target: Literal["anchor", "source"]
+
+
 class TaskPlan(Strict):
     """Describe the facts to verify. A subtask does not authorize a lookup."""
 
     intent: Literal["search", "person", "relations", "chain", "first", "previous"]
     goals: list[Goal] = Field(min_length=1, max_length=MAX_STEPS - 1)
     anchor: str = Field(default="", max_length=24)
+    positions: list[PositionGoal] = Field(default_factory=list, max_length=MAX_STEPS - 1)
+
+
+Support = Annotated[list[EvidenceIds], Field(max_length=MAX_STEPS - 1)]
 
 
 class Analysis(Strict):
-    """Candidate IDs per goal, in plan order. No free-form reasoning."""
+    """Each row is conjunctive. Alternatives replace the entire matrix."""
 
-    support: list[EvidenceIds] = Field(max_length=MAX_STEPS - 1)
+    support: Support
+    alternatives: list[Support] = Field(default_factory=list, max_length=2)
+    context: EvidenceIds = Field(default_factory=list)
 
 
 class Reflection(Strict):
@@ -53,63 +68,37 @@ class Reflection(Strict):
 
 
 def action_schema(data):
-    """A follow-up always pairs an evidence ID with a literal term."""
-    root = ToolAction.model_json_schema()
-    fields = root["properties"]
-    fields.pop("source")
-    fields.pop("term")
-    source = data["replan_source"]
-    # No anchored lookup is permitted during a sourced replan.
-    anchored = data["tools"] if not source and data["anchor"] else ()
-    fields["tool"]["enum"] = [*anchored, "finish"]
-    if not data["evidence"] or source == "":
-        if not data["anchor"]:
-            fields["tool"]["enum"] = ["search", "finish"]
-        return root
-    follow = ToolAction.model_json_schema()
-    fields = follow["properties"]
-    fields["tool"]["enum"] = list(data["tools"])
-    fields["source"]["enum"] = [source] if source else list(data["evidence"])
-    fields["term"]["minLength"] = 1
-    fields["source"].pop("default")
-    fields["term"].pop("default")
-    follow["required"] = ["tool", "source", "term"]
-    # For relational observations constrain a hop to an actual endpoint in
-    # the cited sentence. Do not let the decoder concatenate a goal and a name.
-    # Other passages retain arbitrary literal follow-ups, validated in resolve().
-    linked = {}
-    for eid, terms in data.get("reference_terms", {}).items():
-        if eid in fields["source"]["enum"]:
-            linked[eid] = set(terms)
-    for step in data.get("observations", []):
-        for edge in step.get("links", []):
-            eid = edge["id"]
-            if eid not in fields["source"]["enum"]:
-                continue
-            for endpoint in (edge["subject"], edge["object"]):
-                if (
-                    endpoint
-                    and endpoint != step["term"]
-                    and len(endpoint) <= 24
-                    and not any(x.isspace() for x in endpoint)
-                    and endpoint in data["evidence"][eid]
-                ):
-                    linked.setdefault(eid, set()).add(endpoint)
-    if not linked:
-        return {"anyOf": [root, follow]}
-    branches = [root]
-    free = []
-    for eid in fields["source"]["enum"]:
-        if eid not in linked:
-            free.append(eid)
+    """Use the same per-route permissions as the server, with no semantic term filter."""
+    scope = ActionScope.from_context(data)
+    base = ToolAction.model_json_schema()
+    hints = base["properties"].pop("query_terms")
+    branches = []
+    for sourced, tools in ((False, scope.root), (True, scope.follow)):
+        if sourced and not tools:
             continue
-        hop = deepcopy(follow)
-        hop["properties"]["source"]["enum"] = [eid]
-        hop["properties"]["term"]["enum"] = sorted(linked[eid])
-        branches.append(hop)
-    if free:
-        fields["source"]["enum"] = free
-        branches.append(follow)
+        branch = deepcopy(base)
+        fields = branch["properties"]
+        if sourced:
+            fields["source"] = {"type": "string", "enum": list(scope.sources)}
+            fields["term"].pop("default")
+            fields["term"]["minLength"] = 1
+            branch["required"] = ["tool", "source", "term"]
+        else:
+            fields.pop("source")
+            fields.pop("term")
+        if "search" in tools:
+            search = deepcopy(branch)
+            search["properties"]["tool"]["enum"] = ["search"]
+            search["properties"]["query_terms"] = hints
+            if scope.rewrite_only:
+                search["required"].append("query_terms")
+            branches.append(search)
+        others = [tool for tool in tools if tool != "search"]
+        if not sourced:
+            others.append("finish")
+        if others:
+            fields["tool"]["enum"] = others
+            branches.append(branch)
     return {"anyOf": branches}
 
 
@@ -117,7 +106,7 @@ def reflection_schema(data):
     """Offer only the fields used by a given terminal decision or replan."""
     branches = []
     schema = {"anyOf": branches}
-    if data["evidence"] and all(data["support"]):
+    if data["evidence"] and all(data["support"]) and data.get("can_select", True):
         choices = [*data["evidence"], *data.get("joint_candidates", {})]
         selection = Reflection.model_json_schema()
         fields = selection["properties"]
@@ -172,10 +161,12 @@ def output_schema(model, data):
         schema["properties"] = {"anchor": fields.pop("anchor"), **fields}
         schema["required"] = ["anchor", "intent", "goals"]
     if model is Analysis:
-        fields["support"]["minItems"] = fields["support"]["maxItems"] = len(data["goals"])
-        ids = fields["support"]["items"]
-        # A list of distinct IDs can never exceed the registered candidate count.
+        support = fields["support"]
+        support["minItems"] = support["maxItems"] = len(data["goals"])
+        ids = support["items"]
         ids["maxItems"] = len(data["evidence"])
         if data["evidence"]:
             ids["items"]["enum"] = list(data["evidence"])
+        fields["alternatives"]["items"] = deepcopy(support)
+        fields["context"] = deepcopy(ids)
     return schema

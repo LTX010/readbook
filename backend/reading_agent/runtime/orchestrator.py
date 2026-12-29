@@ -12,22 +12,50 @@ from ..memory.events import request as event_request
 from ..memory.proof import enabled as memory_enabled
 from ..observations import observer
 from ..tasks.question import asks_for_future, direct_tools, route
-from .fallback import MODEL_FAILURES, failure_code, restart_local
+from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
 from .planner import plan_step, understand
-from .reflection import analyze, reflect, review_search, search_enabled
+from .reflection import analyze, reflect, search_enabled
 from .state import Session
 
 
-def execute_once(session, action):
+def execute_once(session, action, goal):
     """Reject a duplicate before lookup. Never turn it into a rule-based retry."""
     try:
-        session.execute(action)
+        session.execute(action, goal=goal)
     except Rejected as exc:
         if str(exc) != "duplicate":
             raise
         return False
     return True
+
+
+async def correct_lookup(session, model, guard, goal, source, *, rewrite_only=False):
+    """One correction budget shared with reflection and local re-selection."""
+    session.checkpoint(guard)
+    missing = ReviewResult("missing_fact", source_ids=(source,) if source else ())
+    eligible = bool(
+        session.remaining and session.replans < MAX_REPLANS and not session.corrections_closed
+    )
+    if not eligible or not search_enabled():
+        session.record_review(
+            "search", missing, eligible=eligible, reason="disabled" if eligible else "budget"
+        )
+        return False
+    session.record_review("search", missing, action="search", eligible=True)
+    session.replans += 1
+    session.coverage = ReviewResult("not_applicable")
+    action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
+    if action is None:
+        reason = "finish"
+    elif (rewrite_only and not action.query_terms) or not execute_once(session, action, goal):
+        reason = "duplicate"
+    elif not session.observations[-1]["new_ids"]:
+        reason = "no_new_evidence"
+    else:
+        return True
+    session.record_review("search", missing, reason=reason)
+    return False
 
 
 async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
@@ -40,66 +68,47 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         action = await plan_step(session, model, guard, goal)
         if action is None:
             break
-        if not execute_once(session, action):
-            # Stop retrieval. A complete, independently verified candidate group
-            # may still go to its first model selection under the same deadline.
-            review = review_candidates(session)
-            session.record_review("plan", review, reason="duplicate")
-            if review.code == "ready":
-                session.corrections_closed = True
-                break
-            return []
-        if session.observations[-1].get("outcome") == "conflict":
-            session.record_review("coverage", ReviewResult("conflict"))
-            return []
-        if not session.tools.term and not session.spans:
-            # The only permitted unbound lookup has already run.
+        if not execute_once(session, action, goal):
+            # No more actions after a duplicate, including corrections.
+            session.corrections_closed = True
+            session.record_review("plan", ReviewResult("not_applicable"), reason="duplicate")
+            break
+        if action.tool == "search" and not session.spans:
+            # A rewrite stays on the same authorized question. It has no source ID.
+            if not await correct_lookup(session, model, guard, goal, "", rewrite_only=True):
+                return []
+        elif not session.tools.term and not session.spans:
             break
 
-    while session.observations:
-        session.checkpoint()
-        review = session.coverage = review_candidates(session)
-        if review.code == "missing_fact":
-            eligible = bool(
-                session.remaining
-                and review.source_ids
-                and session.replans < MAX_REPLANS
-                and "search" in review.allowed_actions
-            )
-            if not eligible or not search_enabled():
-                session.record_review(
-                    "coverage",
-                    review,
-                    eligible=eligible,
-                    reason="disabled" if eligible else "budget",
-                )
-                return []
-            session.replans += 1
-            session.record_review("coverage", review, action="search", eligible=True)
-            action = await review_search(session, model, guard)
-        else:
-            if review.code not in {"ready", "not_applicable"}:
-                session.record_review("coverage", review, reason=review.code)
-                return []
-            session.record_review("coverage", review)
-            analysis = await analyze(session, model, guard)
-            retry, spans = await reflect(session, model, guard, analysis)
-            if retry is None:
-                return spans
-            session.checkpoint()
-            session.replans += 1
-            action = await plan_step(session, model, guard, retry.missing_goal, source=retry.source)
-        before = len(session.spans)
-        if action is None:
-            reason = "finish"
-        elif not execute_once(session, action):
-            reason = "duplicate"
-        elif len(session.spans) == before:
-            reason = "no_new_evidence"
-        else:
-            continue
-        session.record_review("search", review, reason=reason)
+    # A pending index or memory miss can still be reviewed at the original anchor.
+    if not session.spans and not (
+        session.tools.term
+        and session.observations
+        and session.observations[-1]["tool"] == "memory"
+        and session.observations[-1].get("outcome") in {"not_ready", "miss", "not_applicable"}
+    ):
         return []
+
+    while True:
+        analysis = await analyze(session, model, guard)
+        retry, spans = await reflect(session, model, guard, analysis)
+        if retry is None:
+            return spans
+        if not await correct_lookup(session, model, guard, retry.missing_goal, retry.source):
+            return []
+
+
+def model_citations(session, spans):
+    """Only project an exact, explicitly selected proof. Never consult the rule engine."""
+    if not spans:
+        return []
+    if not session.within_scope(spans, session.scope.cursor):
+        session.record_review("final", ReviewResult("safety_block"), reason="invalid_source")
+        return []
+    for group in session.coverage.groups:
+        required = [session.spans[eid] for eid in group.required_ids]
+        if len(spans) == len(required) and set(spans) == set(required):
+            return session.select(group.display_ids)
     return []
 
 
@@ -175,9 +184,20 @@ async def run_question(
             engine = "model"
         except MODEL_FAILURES as exc:
             guard.recheck()
-            fallback = failure_code(exc)
-            tools, intent, _ = local_request(tools, request)
-            session = restart_local(tools, question, fallback)
+            reason = safety_failure(exc)
+            if not session.within_scope(session.spans.values(), guard.snapshot.cursor):
+                reason = "invalid_source"
+            if reason:
+                session.record_review("final", ReviewResult("safety_block"), reason=reason)
+                engine, intent, spans = (
+                    "model",
+                    session.plan.intent if session.plan else "abstain",
+                    [],
+                )
+            else:
+                fallback = failure_code(exc)
+                tools, intent, _ = local_request(tools, request)
+                session = restart_local(tools, question, fallback)
     if engine == "rules":
         if trace:
             trace.begin("rules")
@@ -186,17 +206,13 @@ async def run_question(
             spans = run_rules(session, intent)
     if trace:
         trace.stage("initial", tuple(spans))
-    # The model cannot opt out of server-side checks by naming another intent.
     guard.recheck()
-    check_intent = route(question) if session.plan else intent
-    if session.coverage.code != "not_applicable":
+    if engine == "model":
+        verified = model_citations(session, spans)
+    elif session.coverage.code != "not_applicable":
         verified = verify_group(session, spans) if spans else []
     else:
-        verified = verify_selection(
-            session, spans, engine=engine, intent=check_intent, direct=request.selection is None
-        )
-        if session.plan and set(verified) != set(spans):
-            verified = []
+        verified = verify_selection(session, spans, intent=intent, direct=request.selection is None)
     if trace:
         trace.stage("verify_selection", tuple(verified))
     if not session.within_scope(verified, guard.snapshot.cursor):

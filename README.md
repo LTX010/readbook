@@ -59,7 +59,7 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 | --- | --- |
 | 关闭推理客户端，前台和后台均使用本地规则 | `ENABLE_INFERENCE=0` |
 | V2 允许一次本机漏选重选，默认关闭 | `ENABLE_LOCAL_RESELECTION=1` |
-| 关闭事件记忆或关闭复核补查，分别独立对照 | `ENABLE_EVENT_MEMORY=0` 或 `ENABLE_REVIEW_SEARCH=0` |
+| 关闭事件记忆，或关闭空结果重试与复核补查 | `ENABLE_EVENT_MEMORY=0` 或 `ENABLE_REVIEW_SEARCH=0` |
 | 连接其他本机端口或指定模型 | 设置 `SGLANG_BASE_URL` 或 `MODEL_NAME` |
 
 已有环境变量优先于默认值。修改后重启阅读器生效。首次使用本版本前，停写并备份书库或使用 SQLite 在线备份。首次打开会迁移到数据库版本 3，已完成的关系抽取保留，事件索引在后台补建。详见[迁移与回退](docs/AGENT_ARCHITECTURE.md#兼容与回滚)。
@@ -67,11 +67,14 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 ### 运行边界
 
 - [运行器](backend/reading_agent/runtime/orchestrator.py) 在本机问答中为模型排队、规划、分析、反思和补查共用 12 秒。请求期间进度变化会终止问答。明确拒答、冲突或校验不完整时显示依据不足。
-- [证据筛选](backend/reading_agent/evidence/checks/support.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
-- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节且未能在本轮修正时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
+- [工具规划](backend/reading_agent/runtime/planner.py) 由模型决定查询起点、工具和追查对象。直接提问可以不指定人名，划选时以读者选中的实际位置为准。服务端校验读点、原文来源和工具权限。首次和上次提及还会核对原词的真实位置。
+- [模型原文检索](backend/reading_agent/tools/search.py) 保留原问题检索，允许模型在同一动作中补充最多 3 个短词。例如问“交给谁”时，还能查“托付”“递给”。没有选区也能按物品、地点或动作查找。需要换人追查时，必须从已返回的原句定位这个人。首轮没找到原文时可以换词一次，与反思补查、本机重选共用一次机会。
+- [模型分析与反思](backend/reading_agent/runtime/reflection.py) 负责判断原句是否回答了每一问，核对同名、时间、归属和冲突。服务端验证编号、整组选择、来源与读点，按原文生成引文。模型可能选错真实存在的句子，请通过出处核对。
+- [离线证据筛选](backend/reading_agent/evidence/checks/support.py) 用于规则问答和服务故障后的独立规则会话。模型明确拒答、出现越权或伪造引用时直接停止。
+- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。规则路径检查各段是否能连成完整证据。见[离线推理复评](eval/doupo/agent.md)。
 - [时间对照](backend/reading_agent/evidence/checks/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
 - [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每个模型会话合计最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
-- [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。
+- [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型共用已读索引，无需额外安装依赖。
 - [文本工具](backend/text.py) 负责码点切片、检索和取证。[规则](backend/reading_agent/memory/extract.py) 提取有限的显式交付、帮助、同行和自称关系。对同名、隐含关系、复杂指代、长引语和多义问题可能漏检或误判，请核对原句。
 - [后台任务](backend/jobs.py) 按已读块处理，回退后按原文范围和使用过的最远输入位置过滤。[存储](backend/storage.py) 负责进度版本、队列恢复与删除联动。
 - [接口](backend/main.py) 提供 `/api/books` 和 `/api/health`。模型选证通过后返回 `engine=model` 和 `EVIDENCE`。本地规则找到原句时返回 `engine=rules` 和 `RAW_ONLY`。依据不足时返回 `INSUFFICIENT`。没有自动剧情摘要或自由对话。
