@@ -8,6 +8,7 @@ import pytest
 from backend.agent import ReadingAgent
 from backend.api.schemas import Change
 from backend.reading_agent.contracts import Span
+from backend.reading_agent.llm.schemas import reflection_schema
 from backend.reading_agent.runtime import orchestrator, state
 from backend.storage import Store
 from tests.agent.workflow import WorkflowStub
@@ -115,6 +116,7 @@ def test_joint_requirements_and_whole_alternatives_cannot_be_spliced(fixed, ids,
     "invalid",
     [
         {"support": [["E9"]]},
+        {"support": [["E9"]], "context": None},
         {"support": [["E1", "E1"]]},
         {"support": []},
         {"alternatives": [[["E7"]]]},
@@ -127,6 +129,26 @@ def test_invalid_declarations_stop_before_selection(fixed, invalid):
     judge = Judge(choose("E1"), **invalid)
     assert not fixed(judge)["items"]
     assert len(judge.inputs) == 1
+
+
+@pytest.mark.parametrize("fields", [{"source": "E9"}, {"items": choose("G9")["items"]}])
+def test_format_error_does_not_mask_forged_reflection_references(fixed, fields):
+    result = fixed(Judge({"status": "INVALID", **fields}))
+    assert result["status"] == "INSUFFICIENT" and not result["items"]
+
+
+def test_context_counts_toward_pool_but_not_display_limit(fixed):
+    lines = (GIVE, HIDE, "宋山取出铜铃。", "宋山把铜铃递给赵青。")
+    ids = ["E1", "E2", "E3", "E4"]
+    for choice in (choose("G1"), choose(*reversed(ids))):
+        judge = Judge(choice, support=[ids], context=["E1"])
+        result = fixed(judge, lines)
+        assert [item["text"] for item in result["items"]] == list(lines[1:])
+        schema = reflection_schema(judge.inputs[-1])
+        assert schema["anyOf"][0]["properties"]["items"]["maxItems"] == 4
+    for partial in (choose("E2", "E3", "E4"), choose("G1", "E1")):
+        assert not fixed(Judge(partial, support=[ids], context=["E1"]), lines)["items"]
+    assert not fixed(Judge(choose(*ids), support=[ids]), lines)["items"]
 
 
 @pytest.mark.parametrize("fault", ["expired", "cycle", "expired_and_timeout"])

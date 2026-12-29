@@ -32,7 +32,7 @@ class Session(EvidencePool):
         self.plan: TaskPlan | None = None
         self.replans = 0
         self.corrections_closed = False
-        self.incomplete_context = False
+        self._conflicts: dict[str, set[tuple[int, int]]] = {}
         self.question = question
         self.cleaned_question = direct.clean(question)
         self.role = direct.role_query(self.cleaned_question)
@@ -83,6 +83,15 @@ class Session(EvidencePool):
         trace.record_review(event)
 
     @property
+    def incomplete_context(self):
+        # The per-step window can omit a passage that a later lookup registers.
+        # Check every affected anchor against the full pool, including overflow.
+        return any(
+            len(spans) < 2 or not spans.issubset(self.spans.values())
+            for spans in self._conflicts.values()
+        )
+
+    @property
     def remaining(self):
         if len(self.spans) >= MAX_QUOTES or self.chars >= MAX_CHARS:
             return 0
@@ -117,19 +126,18 @@ class Session(EvidencePool):
 
     def expand_selection(self, ids, groups: dict[str, EvidenceGroup]):
         # Expand only explicitly selected groups. Do not add missing evidence.
-        expanded = []
-        displayed = 0
-        for item in ids:
-            if item in groups:
-                group = groups[item]
-                expanded.extend(group.required_ids)
-                displayed += len(group.display_ids)
-            else:
-                expanded.append(item)
-                displayed += 1
-        if displayed > MAX_CITATIONS:
+        if any(item in groups for item in ids):
+            if len(ids) != 1:
+                raise Rejected("invalid_selection")
+            ids = groups[ids[0]].required_ids
+        spans = self.select(ids, limit=MAX_QUOTES)
+        chosen = set(ids)
+        if len(chosen) > MAX_CITATIONS and not any(
+            chosen <= set(group.required_ids) and len(group.display_ids) <= MAX_CITATIONS
+            for group in groups.values()
+        ):
             raise Rejected("invalid_selection")
-        return self.select(expanded, limit=MAX_QUOTES), set(expanded)
+        return spans, chosen
 
     def selection_payload(self):
         payload = self._context()
@@ -225,13 +233,8 @@ class Session(EvidencePool):
             step["outcome"] = outcome
         elif name == "memory" and not ids and not target.memory_ready():
             step["outcome"] = "not_ready"
-        # A conflict without both sides cannot establish a unique answer.
-        if (
-            self.plan is not None
-            and outcome == "conflict"
-            and (len(ids) < 2 or set(ids) != set(spans))
-        ):
-            self.incomplete_context = True
+        if self.plan is not None and outcome == "conflict":
+            self._conflicts.setdefault(target.term, set()).update(spans)
         if name in {"relations", "memory"} and outcome != "conflict":
             step["links"] = []
             for edge in edges:

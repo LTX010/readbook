@@ -10,7 +10,7 @@ import httpx
 
 from ..guardrails.scope import check_before_send
 from .provider import WorkflowModel
-from .schemas import output_schema
+from .schemas import output_schema, validate_response
 
 
 def load_external_model(path: Path):
@@ -89,4 +89,4 @@ class ExternalModel(WorkflowModel):
             response = await self.client.post("chat/completions", json=body)
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
-        return schema.model_validate_json(content)
+        return validate_response(schema, content, data, from_json=True)

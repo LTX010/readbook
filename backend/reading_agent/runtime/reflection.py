@@ -7,7 +7,7 @@ from ..contracts import EvidenceGroup, Rejected, ReviewResult
 from ..guardrails.budget import MAX_CITATIONS, MAX_REPLANS
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
-from ..llm.schemas import Analysis, Reflection
+from ..llm.schemas import Analysis, Reflection, validate_response
 from ..llm.sglang import Model
 from ..observations import observer
 from .planner import task_payload
@@ -77,7 +77,7 @@ async def analyze(session, model: AutonomousModel, guard: ScopeGuard) -> Analysi
         trace.call("analyze")
     raw = await model.analyze(payload)
     session.checkpoint(guard)
-    result = Analysis.model_validate(raw)
+    result = validate_response(Analysis, raw, payload)
     if trace:
         trace.validated("support")
     groups = declared_groups(session, result)
@@ -93,7 +93,7 @@ async def _decision(session, model, guard, data, groups, operation):
         trace.call(operation)
     raw = await model.reflect(deepcopy(data))
     session.checkpoint(guard)
-    decision = Reflection.model_validate(raw)
+    decision = validate_response(Reflection, raw, data)
     if trace:
         trace.validated(decision.status)
         trace.selection(
@@ -150,9 +150,10 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
             raise Rejected("invalid_selection")
         session.tools.calls.append("select")
         spans, chosen = session.expand_selection([item.id for item in decision.items], groups)
-        if not groups or session.incomplete_context:
-            code = "incomplete_context" if session.incomplete_context else "unverified"
-            session.record_review(operation, ReviewResult(code), reason="goal_support")
+        if session.incomplete_context:
+            return None, []
+        if not groups:
+            session.record_review(operation, ReviewResult("unverified"), reason="goal_support")
             return None, []
         review = review_selection(chosen, groups)
         if review.code == "complete":

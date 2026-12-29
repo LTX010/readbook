@@ -201,6 +201,8 @@ async def run_question(
         trace.stage("initial", tuple(spans))
     guard.recheck()
     if engine == "model":
+        if session.incomplete_context:
+            session.record_review("final", ReviewResult("incomplete_context"))
         verified = model_citations(session, spans)
     elif session.coverage.code != "not_applicable":
         verified = verify_group(session, spans) if spans else []

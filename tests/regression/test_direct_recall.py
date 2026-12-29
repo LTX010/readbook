@@ -748,12 +748,36 @@ def test_previous_uses_last_literal_mention_or_original_selection(
             assert ("reflect" in model.stages) == (expected is not None)
 
 
-def test_search_does_not_authorize_an_arbitrary_previous_occurrence(store):
-    key, rev = open_book(store, "山泉流过山谷。\n山泉流过村庄。")
-    model = ControlledReader()
-    result = run(ReadingAgent(store, model), key, rev, "山泉上次在哪提到？")
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize(
+    "prompt,tool",
+    [
+        ("山泉上次在哪提到？", "previous"),
+        ("上次在哪提到山泉？", "previous"),
+        ("上次在哪里提到了“山泉”？", "previous"),
+        ("山泉上次在哪里提到的？", "previous"),
+        ("山泉上次出现在哪里？", "previous"),
+        ("第一次在哪里提到山泉？", "first"),
+    ],
+)
+def test_search_does_not_authorize_an_arbitrary_occurrence(store, selected, prompt, tool):
+    text = "山泉流过山谷。\n山泉流过村庄。"
+    key, rev = open_book(store, text)
+    start = text.rindex("山泉")
+    selection = Span(start, start + 2) if selected else None
+
+    class CurrentHit(ControlledReader):
+        async def analyze(self, data):
+            wrong = next(eid for eid, quote in data["evidence"].items() if "村庄" in quote)
+            return {"support": [[wrong] for _ in data["goals"]]}
+
+    model = CurrentHit()
+    result = run(ReadingAgent(store, model), key, rev, prompt, selection)
     assert not result["items"] and not result["fallback"]
     assert "reflect" in model.stages
+    correct = ControlledReader(tool=tool)
+    result = run(ReadingAgent(store, correct), key, rev, prompt, selection)
+    assert [i["text"] for i in result["items"]] == ["山泉流过山谷。"]
 
 
 @pytest.mark.parametrize("prompt", ["上次在哪提到？", "上回在哪提及？", "第一次提到谁？"])

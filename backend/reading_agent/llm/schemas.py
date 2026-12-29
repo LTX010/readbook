@@ -1,11 +1,12 @@
 """Response schemas for scoped actions, evidence review and background extraction."""
 
+import json
 from copy import deepcopy
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
-from ..contracts import Strict, ToolAction
+from ..contracts import Rejected, Strict, ToolAction
 from ..guardrails.budget import MAX_CITATIONS, MAX_QUOTES, MAX_STEPS
 
 
@@ -52,9 +53,52 @@ class Reflection(Strict):
     """Explicit citation decision or one missing goal to investigate."""
 
     status: Literal["EVIDENCE", "REPLAN", "INSUFFICIENT", "CONFLICT"]
-    items: list[Choice] = Field(default_factory=list, max_length=MAX_CITATIONS)
+    items: list[Choice] = Field(default_factory=list, max_length=MAX_QUOTES)
     missing_goal: int | None = Field(default=None, ge=1, le=MAX_STEPS - 1)
     source: str = Field(default="", max_length=2)
+
+
+def _check_references(schema, raw, data):
+    """Check recognizable IDs even if another field failed schema validation."""
+    evidence = data["evidence"]
+    if schema is Analysis:
+        pending = [raw.get(k) for k in ("support", "alternatives", "context")]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, str) and value not in evidence:
+                raise Rejected("invalid_selection") from None
+        return
+
+    source = raw.get("source")
+    if isinstance(source, str) and source and source not in evidence:
+        raise Rejected("invalid_action") from None
+    items = raw.get("items")
+    if isinstance(items, list):
+        allowed = set(evidence).union(data.get("joint_candidates", {}))
+        for item in items:
+            eid = item.get("id") if isinstance(item, dict) else None
+            if isinstance(eid, str) and eid not in allowed:
+                raise Rejected("invalid_selection") from None
+
+
+def validate_response(schema, raw, data, *, from_json=False):
+    """Keep ordinary format failures retryable without masking forged IDs."""
+    try:
+        if from_json:
+            return schema.model_validate_json(raw)
+        return schema.model_validate(raw)
+    except ValidationError as exc:
+        if schema not in (Analysis, Reflection) or any(
+            e["type"] in {"json_invalid", "json_type"} for e in exc.errors(include_input=False)
+        ):
+            raise
+        if from_json:
+            raw = json.loads(raw)
+        if isinstance(raw, dict):
+            _check_references(schema, raw, data)
+        raise
 
 
 def action_schema(data):
@@ -128,7 +172,9 @@ def reflection_schema(data):
         fields = selection["properties"]
         fields["status"]["enum"] = ["EVIDENCE"]
         fields["items"]["minItems"] = 1
-        fields["items"]["maxItems"] = min(MAX_CITATIONS, len(data["evidence"]))
+        fields["items"]["maxItems"] = min(
+            MAX_QUOTES, len(data["evidence"]), MAX_CITATIONS + len(data.get("context", ()))
+        )
         fields.pop("source")
         fields.pop("missing_goal")
         selection["required"] = ["status", "items"]
