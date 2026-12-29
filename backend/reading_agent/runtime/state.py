@@ -16,7 +16,15 @@ from ..evidence.checks import direct, handoff
 from ..evidence.checks.comparison import comparison
 from ..evidence.pool import EvidencePool
 from ..guardrails.actions import authorize, resolve
-from ..guardrails.budget import MAX_CHARS, MAX_CITATIONS, MAX_QUOTES, MAX_STEPS, search_window
+from ..guardrails.budget import (
+    MAX_CHARS,
+    MAX_CITATIONS,
+    MAX_QUOTES,
+    MAX_REPLANS,
+    MAX_STEPS,
+    CorrectionSettings,
+    search_window,
+)
 from ..guardrails.scope import check_before_send
 from ..language import VERBS
 from ..llm.schemas import TaskPlan
@@ -31,7 +39,9 @@ class Session(EvidencePool):
     def __init__(self, tools: QuestionTools, question: str):
         self.tools = tools
         self.plan: TaskPlan | None = None
+        self.corrections = CorrectionSettings.current()
         self.replans = 0
+        self.review_gap = None
         self.corrections_closed = False
         self._conflicts: dict[str, set[tuple[int, int]]] = {}
         self.question = question
@@ -77,13 +87,25 @@ class Session(EvidencePool):
         if self.deadline is not None and monotonic() >= self.deadline:
             raise TimeoutError
 
-    def record_review(self, stage, result, *, action="", reason="", eligible=False):
+    @property
+    def can_correct(self):
+        return not self.corrections_closed and self.replans < MAX_REPLANS
+
+    def spend_correction(self, guard=None):
+        # All recovery paths reserve the same slot before any further model call.
+        self.checkpoint(guard)
+        if not self.can_correct:
+            raise Rejected("budget")
+        self.replans += 1
+
+    def record_review(self, stage, result, *, action="", reason="", eligible=False, goal=None):
         trace = observer.get()
         if trace is None:
             return
         event = {
             **result.feedback(),
             "stage": stage,
+            "goal": goal,
             "action": action,
             "reason": reason,
             "eligible": eligible,
@@ -125,6 +147,7 @@ class Session(EvidencePool):
         if not self.within_scope(self.spans.values(), self.scope.cursor):
             raise Rejected("invalid_source")
         return {
+            **({"review_gap": self.review_gap.copy()} if self.review_gap else {}),
             "origins": {
                 eid: [list(o.dependencies) for o in self.visible_origins(eid, self.scope.cursor)]
                 for eid in self.spans

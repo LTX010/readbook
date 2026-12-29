@@ -245,3 +245,44 @@ def test_no_model_success_from_renamed_rules(matrix, tmp_path):
     assert f"{name}:no_verified_planning_and_selection" in result["blockers"]
     assert result["groups"][name]["model_subset"] is None
     assert result["groups"][name]["model_skipped"] == 45
+
+
+@pytest.mark.parametrize("cause", ["analysis_repair", "rewrite", "replan", "reselect"])
+def test_matrix_checks_correction_source_and_shared_slot(cause):
+    from scripts.release_matrix import InvalidReport, check_corrections
+
+    op, decision, feature = {
+        "analysis_repair": ("analyze", "support", "analysis_repair"),
+        "rewrite": ("act", "search", "review_search"),
+        "replan": ("reflect", "REPLAN", "review_search"),
+        "reselect": ("reflect", "EVIDENCE", "local_reselection"),
+    }[cause]
+    flags = dict.fromkeys(diagnostics.FEATURES, True)
+    calls = [
+        {"operation": op, "decision": decision},
+        {"operation": diagnostics.CORRECTION_CALLS[cause], "correction": cause},
+    ]
+    trigger = {
+        "action": cause,
+        "eligible": True,
+        "call": 1,
+        "step": 1,
+        "reason": "duplicate_id",
+        "code": "incomplete_selection",
+        "missing_facts": ["missing_link"],
+    }
+    attempt = {"calls": calls, "reviews": [trigger], "steps": [{"ids": []}]}
+    check_corrections(attempt, flags)
+    with pytest.raises(InvalidReport, match="disabled_correction"):
+        check_corrections(attempt, {**flags, feature: False})
+    with pytest.raises(InvalidReport, match="correction_budget_exceeded"):
+        check_corrections({**attempt, "calls": calls + calls}, flags)
+    with pytest.raises(InvalidReport, match="unattributed_correction"):
+        check_corrections(
+            {**attempt, "calls": [calls[0], {"operation": calls[1]["operation"]}]}, flags
+        )
+    with pytest.raises(InvalidReport, match="invalid_correction"):
+        check_corrections({**attempt, "reviews": []}, flags)
+    if cause == "replan":
+        with pytest.raises(InvalidReport, match="wrong_feedback"):
+            check_corrections(attempt, {**flags, "replan_feedback": False})

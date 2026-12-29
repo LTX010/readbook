@@ -121,6 +121,7 @@ def test_joint_requirements_and_whole_alternatives_cannot_be_spliced(fixed, ids,
     "invalid",
     [
         {"support": [["E9"]]},
+        {"support": [["E1", "E1"]], "alternatives": [[[{"id": "E9"}]]]},
         {"support": [["E9"]], "context": None},
         {"support": [["E1", "E1"]]},
         {"support": []},
@@ -221,7 +222,13 @@ def test_cross_chapter_replan_with_real_retrieval_then_rewind(tmp_path, selected
             self.inputs.append(data)
             if not all(data["support"]):
                 assert data["can_replan"]
-                return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+                return {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实接手者把铜铃藏在哪儿",
+                    "missing_goal": 1,
+                    "source": "E1",
+                }
             assert data["origins"]["E2"] == [["E1"]] and not data["can_replan"]
             return choose("G1")
 
@@ -277,3 +284,27 @@ def test_out_of_scope_metadata_never_reaches_another_model_call(fixed, monkeypat
     judge = Judge(choose("E1"), support=[["E1"]])
     judge.act = relations
     assert not fixed(judge)["items"] and not judge.inputs
+
+
+@pytest.mark.parametrize("fault", ["cycle", "expired", "incomplete", "wrong_position"])
+def test_structural_retry_never_masks_unsafe_evidence(fixed, fault):
+    class Damaged(Judge):
+        allow_analysis_repair = True
+
+        async def analyze(self, data):
+            from backend.reading_agent.contracts import Origin
+
+            item = self.session.evidence["E1"]
+            if fault == "cycle":
+                item.origins = [Origin("search", ("E1",), item.end)]
+            elif fault == "expired":
+                item.max_input_end = self.session.scope.cursor + 1
+            elif fault == "incomplete":
+                self.session._conflicts["赵青"] = {self.session.spans["E1"]}
+            return await super().analyze(data)
+
+    model = Damaged(choose("G1"), support=[["E1", "E1"]])
+    model.intent = "first" if fault == "wrong_position" else "search"
+    result = fixed(model)
+    assert len(model.inputs) == 1
+    assert not result["items"] and result["tools"].count("analyze") == 1

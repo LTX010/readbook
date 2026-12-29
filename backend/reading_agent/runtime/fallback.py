@@ -19,18 +19,27 @@ def safety_failure(exc):
     if not isinstance(exc, ValidationError):
         return None
 
-    # Keep generic parse errors retryable. Do not recover from a forbidden
-    # action, or from a malformed extension of an explicit terminal decision.
     errors = exc.errors(include_input=False)
+    # Preserve fallback for a generic parse failure. A cross-field error has
+    # an empty location too, but must not turn a refusal into another answer.
     if exc.title == "Reflection" and not any(
-        not error["loc"] or error["loc"][0] == "status" for error in errors
+        (not e["loc"] and e["type"] != "value_error") or e["loc"][:1] == ("status",) for e in errors
     ):
         return "invalid_selection"
     for error in errors:
         path = error["loc"]
         if not path:
             continue
-        if path[0] in {"source", "term", "tool", "anchor", "query_terms", "positions"}:
+        if path[0] in {
+            "source",
+            "term",
+            "tool",
+            "anchor",
+            "query_terms",
+            "positions",
+            "gap",
+            "need",
+        }:
             return "invalid_action"
         if error["type"] == "extra_forbidden":
             if exc.title == "ToolAction":

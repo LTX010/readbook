@@ -4,7 +4,15 @@ from abc import ABC, abstractmethod
 from typing import Protocol, runtime_checkable
 
 from ..contracts import ToolAction
-from .prompts.workflow import ACT, ANALYZE, POSITION_EVIDENCE, REFLECT, UNDERSTAND
+from .prompts.workflow import (
+    ACT,
+    ANALYZE,
+    POSITION_EVIDENCE,
+    REFLECT,
+    REPAIR_ANALYSIS,
+    REPLAN_FEEDBACK,
+    UNDERSTAND,
+)
 from .schemas import Analysis, Reflection, TaskPlan
 
 
@@ -43,10 +51,16 @@ class WorkflowModel(ABC):
         return await self.foreground(ToolAction, ACT, data, 96)
 
     async def analyze(self, data):
-        return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
+        prompt = position_prompt(ANALYZE, data)
+        if "analysis_feedback" in data:
+            prompt += REPAIR_ANALYSIS
+        return await self.foreground(Analysis, prompt, data, 192)
 
     async def reflect(self, data):
-        return await self.foreground(Reflection, position_prompt(REFLECT, data), data, 192)
+        prompt = position_prompt(REFLECT, data)
+        if data["can_replan"] and data.get("request_gap", True):
+            prompt += REPLAN_FEEDBACK
+        return await self.foreground(Reflection, prompt, data, 192)
 
 
 def position_prompt(prompt, data):

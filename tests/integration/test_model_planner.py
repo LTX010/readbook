@@ -327,7 +327,13 @@ def test_tampering_with_offer_or_disabling_memory_before_dispatch_cannot_grant_a
 def test_source_replan_is_bound_to_the_requested_id(store):
     class Retry(Planner):
         async def reflect(self, data):
-            return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+            return {
+                "status": "REPLAN",
+                "gap": "missing_link",
+                "need": "核实出现的位置",
+                "missing_goal": 1,
+                "source": "E1",
+            }
 
     for extra in ({}, {"source": "E2", "term": "赵青"}):
         model = Retry(

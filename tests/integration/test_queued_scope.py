@@ -52,7 +52,13 @@ def test_progress_change_in_queue(tmp_path, monkeypatch, provider, stage, block_
             {"intent": "search", "goals": ["职业"]},
             {"tool": "search"},
             {"support": [[]]},
-            {"status": "REPLAN", "missing_goal": 1, "source": "E1"},
+            {
+                "status": "REPLAN",
+                "gap": "missing_link",
+                "need": "核实职业",
+                "missing_goal": 1,
+                "source": "E1",
+            },
         ][len(sent) - 1]
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(action)}}]})
 

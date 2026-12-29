@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from contextlib import contextmanager
+from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import pairwise
@@ -25,6 +26,7 @@ from backend.reading_agent.guardrails.budget import (
     MAX_REPLANS,
     MAX_STEPS,
     REQUEST_SECONDS,
+    CorrectionSettings,
 )
 from backend.reading_agent.observations import observer
 from backend.reading_agent.tools.registry import READ_TOOLS
@@ -40,6 +42,16 @@ STAGE_CALLS = {
 }
 OPERATIONS = tuple(STAGE_CALLS.values())
 SELECTIONS = {"reflect", "reselect"}
+# Keep the public stage names stable. Exactly one of these internal causes
+# can consume a correction in the model attempt.
+CORRECTION_CALLS = {
+    "rewrite": "replan",
+    "replan": "replan",
+    "analysis_repair": "analyze",
+    "reselect": "reselect",
+}
+FEATURES = ("event_memory", *(field.name for field in fields(CorrectionSettings)))
+
 # A string that looks like a code may still be private adapter output. Only
 # retain the V2 protocol's known labels, even for failures and review metadata.
 FALLBACK_CODES = {
@@ -83,6 +95,26 @@ REVIEW_CODES = {
     "invalid_source",
     "tool_unavailable",
     "position_mismatch",
+    "analysis",
+    "analysis_repair",
+    "rewrite",
+    "replan",
+    "missing_link",
+    "wrong_target",
+    "ambiguous",
+    "new_evidence",
+    "duplicate_id",
+    "duplicate_group",
+    "unknown_id",
+    "unlinked_context",
+    "duplicate_context",
+    "incomplete_alternative",
+    "ambiguous_group",
+    "uncertified_group",
+    "context_only",
+    "goal_count",
+    "malformed_analysis",
+    "resubmitted",
 }
 
 
@@ -198,9 +230,18 @@ class RequestTrace:
 
     def call(self, operation):
         self.elapsed()
+        reviews = self.attempts[-1]["reviews"]
+        last = reviews[-1] if reviews else {}
+        action = last.get("action")
+        correction = (
+            action
+            if last.get("call") == len(self.calls) and CORRECTION_CALLS.get(action) == operation
+            else None
+        )
         self.calls.append(
             {
                 "operation": operation,
+                "correction": correction,
                 "dispatched": False,
                 "network_response": False,
                 "validated": False,
@@ -295,6 +336,9 @@ class RequestTrace:
         for key in ("remaining", "remaining_chars", "remaining_quotes", "eligible", "elapsed_ms"):
             if isinstance(event.get(key), (int, float)):
                 review[key] = event[key]
+        goal = event.get("goal")
+        if type(goal) is int and 1 <= goal < MAX_STEPS:
+            review["goal"] = goal
         if review["code"] == "safety_block":
             self._end_call()
             self.attempts[-1]["failure"] = review["reason"]
@@ -445,8 +489,7 @@ class Diagnostics:
         self.agent_version = None
         self.features = {
             "event_memory": os.getenv("ENABLE_EVENT_MEMORY") != "0",
-            "review_search": os.getenv("ENABLE_REVIEW_SEARCH") != "0",
-            "local_reselection": os.getenv("ENABLE_LOCAL_RESELECTION") == "1",
+            **asdict(CorrectionSettings.current()),
         }
         self.entry = "direct" if direct else "selected"
         self.engine = engine
@@ -678,19 +721,47 @@ def counts(rows):
     }
 
 
-def corrections(rows, operation, review_code):
-    triggered = [r for r in rows if r[operation + "_calls"]]
-    return {
-        "eligible": sum(
-            any(
-                review.get("eligible") and review["code"] == review_code
-                for a in r["attempts"]
-                for review in a["reviews"]
+def corrections(rows, name):
+    """Count requests and actual calls separately, even when the final answer was a refusal."""
+    triggered = []
+    eligible = calls = resubmitted = added = rechecked = 0
+    for row in rows:
+        attempt = row["attempts"][0]
+        if attempt["engine"] != "model":
+            continue
+        reviews = attempt["reviews"]
+        eligible += any(
+            v.get("eligible")
+            and (
+                v["action"] == name
+                or (name == "analysis_repair" and v["stage"] == "analysis")
+                or (name == "reselect" and v["code"] == "incomplete_selection")
+                or (name == "replan" and v["stage"] == "search")
+                or (name == "rewrite" and v["stage"] == "rewrite")
             )
-            for r in rows
-        ),
+            for v in reviews
+        )
+        indices = [i for i, call in enumerate(attempt["calls"]) if call.get("correction") == name]
+        if not indices:
+            continue
+        triggered.append(row)
+        calls += len(indices)
+        added += any(v["reason"] == "new_evidence" for v in reviews)
+        resubmitted += any(v["reason"] == "resubmitted" for v in reviews)
+        rechecked += any(c["operation"] == "reflect" for c in attempt["calls"][indices[0] + 1 :])
+    return {
+        "eligible": eligible,
         "triggered": len(triggered),
+        "calls": calls,
         "passed": sum(not r["issues"] for r in triggered),
+        "answerable": sum(bool(r["required_spans"]) for r in triggered),
+        "answerable_passed": sum(bool(r["required_spans"]) and not r["issues"] for r in triggered),
+        "correct_refusals": sum(r["outcome"] == "correct_refusal" for r in triggered),
+        "unexpected_answers": sum(r["outcome"] == "unexpected_answer" for r in triggered),
+        "blocked": sum("safety_block" in r["reasons"] for r in triggered),
+        "new_evidence": added,
+        "resubmitted": resubmitted,
+        "reflected_after": rechecked,
     }
 
 
@@ -741,8 +812,16 @@ def summarize(rows):
             "new_from_rewrites": sum(len(s["new_spans"]) for s in rewrites),
             "required_first_seen_on_rewrite": required_on_rewrite,
         },
-        "replan": corrections(rows, "replan", "missing_fact"),
-        "reselect": corrections(rows, "reselect", "incomplete_selection"),
+        **{name: corrections(rows, name) for name in CORRECTION_CALLS},
+        "analysis_errors": dict(
+            Counter(
+                v["reason"]
+                for row in rows
+                for attempt in row["attempts"]
+                for v in attempt["reviews"]
+                if v["stage"] in {"analysis", "analysis_repair"} and v["reason"] != "resubmitted"
+            )
+        ),
         "events": {
             "triggered": len(events),
             "passed": sum(not r["issues"] for r in events),
@@ -848,7 +927,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Compare selected/direct or off/on diagnostics")
     parser.add_argument("left", type=Path, help="Selected entry or feature off")
     parser.add_argument("right", type=Path, help="Direct entry or feature on")
-    parser.add_argument("--feature", choices=("event_memory", "review_search", "local_reselection"))
+    parser.add_argument("--feature", choices=FEATURES)
     args = parser.parse_args()
     left, right = (json.loads(p.read_text(encoding="utf8")) for p in (args.left, args.right))
     diff = (

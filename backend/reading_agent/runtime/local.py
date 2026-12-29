@@ -12,7 +12,6 @@ from ..evidence.coverage import review_candidates
 from ..evidence.verify import chain_evidence
 from ..guardrails.budget import MAX_CITATIONS
 from .recall import followup_action, linked_search
-from .reflection import search_enabled
 
 
 def trace_handoff(session, task):
@@ -39,7 +38,7 @@ def lookup_comparison(session):
     """Allow one follow-up anchored in a previously retrieved quote."""
     step = session.execute(ToolAction(tool="search"))
     review = review_candidates(session)
-    if review.code in {"ready", "conflict"} or not search_enabled():
+    if review.code in {"ready", "conflict"} or not session.corrections.review_search:
         return list(session.spans.values())
     term = session.tools.term
     sources = time_sources(session.question)
@@ -69,7 +68,7 @@ def lookup_comparison(session):
                 continue
             if review.source_ids and eid not in review.source_ids:
                 continue
-            session.replans += 1
+            session.spend_correction()
             session.record_review("coverage", review, action="search", eligible=True)
             session.execute(ToolAction(tool="search", source=eid, term=clue))
             break

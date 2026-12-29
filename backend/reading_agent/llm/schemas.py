@@ -2,9 +2,9 @@
 
 import json
 from copy import deepcopy
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from ..contracts import Rejected, Strict, ToolAction
 from ..guardrails.actions import ActionScope
@@ -59,6 +59,9 @@ class Analysis(Strict):
     context: EvidenceIds = Field(default_factory=list)
 
 
+Gap = Literal["missing_fact", "missing_link", "wrong_target", "position_mismatch", "ambiguous"]
+
+
 class Reflection(Strict):
     """Explicit citation decision or one missing goal to investigate."""
 
@@ -66,6 +69,27 @@ class Reflection(Strict):
     items: list[Choice] = Field(default_factory=list, max_length=MAX_QUOTES)
     missing_goal: int | None = Field(default=None, ge=1, le=MAX_STEPS - 1)
     source: str = Field(default="", max_length=2)
+    gap: Gap | None = None
+    need: str = Field(default="", min_length=1, max_length=80)
+
+    @field_validator("need")
+    @classmethod
+    def bounded_need(cls, value):
+        if not value.strip() or not value.isprintable():
+            raise ValueError("Expected a single non-blank verification target")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def check_fields(self):
+        if self.status in {"CONFLICT", "INSUFFICIENT"} and (
+            self.items or self.source or self.missing_goal is not None
+        ):
+            raise ValueError("A terminal refusal cannot authorize another action")
+        if {"gap", "need"} & self.model_fields_set and (
+            self.status != "REPLAN" or self.gap is None or not self.need
+        ):
+            raise ValueError("Only a replan can give a complete evidence gap")
+        return self
 
 
 def _check_references(schema, raw, data):
@@ -77,6 +101,9 @@ def _check_references(schema, raw, data):
             value = pending.pop()
             if isinstance(value, list):
                 pending.extend(value)
+            elif isinstance(value, dict):
+                # An ID must be a literal string, never a nested action or reference.
+                raise Rejected("invalid_selection") from None
             elif isinstance(value, str) and value not in evidence:
                 raise Rejected("invalid_selection") from None
         return
@@ -161,6 +188,8 @@ def reflection_schema(data):
         )
         fields.pop("source")
         fields.pop("missing_goal")
+        fields.pop("gap")
+        fields.pop("need")
         selection["required"] = ["status", "items"]
         selection["$defs"]["Choice"]["properties"]["id"]["enum"] = choices
         schema["$defs"] = selection.pop("$defs")
@@ -173,6 +202,13 @@ def reflection_schema(data):
         fields["status"]["enum"] = ["REPLAN"]
         fields["missing_goal"] = {"type": "integer", "minimum": 1, "maximum": len(data["goals"])}
         retry["required"] = ["status", "missing_goal"]
+        if data.get("request_gap", True):
+            fields["gap"] = {"type": "string", "enum": list(get_args(Gap))}
+            fields["need"].pop("default")
+            retry["required"].extend(["gap", "need"])
+        else:
+            fields.pop("gap")
+            fields.pop("need")
         if data["evidence"]:
             fields["source"] = {"type": "string", "enum": list(data["evidence"])}
             if not data["anchor"]:

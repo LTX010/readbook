@@ -5,7 +5,7 @@ import asyncio
 from ..contracts import QuestionRequest, QuestionTools, Rejected, ReviewResult, ToolAction
 from ..evidence.coverage import review_candidates, verify_group
 from ..evidence.verify import verify_selection
-from ..guardrails.budget import MAX_REPLANS, REQUEST_SECONDS
+from ..guardrails.budget import REQUEST_SECONDS
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
 from ..memory.events import request as event_request
@@ -15,7 +15,7 @@ from ..tasks.question import asks_for_future, direct_tools, route
 from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
 from .planner import plan_step, understand
-from .reflection import analyze, reflect, search_enabled
+from .reflection import analyze, reflect
 from .state import Session
 
 
@@ -30,20 +30,33 @@ def execute_once(session, action, goal):
     return True
 
 
-async def correct_lookup(session, model, guard, goal, source, *, rewrite_only=False):
-    """One correction budget shared with reflection and local re-selection."""
+async def correct_lookup(session, model, guard, goal, *, retry=None):
+    """An empty search and a reflected gap share a slot, but have distinct triggers."""
     session.checkpoint(guard)
-    missing = ReviewResult("missing_fact", source_ids=(source,) if source else ())
-    eligible = bool(
-        session.remaining and session.replans < MAX_REPLANS and not session.corrections_closed
+    rewrite_only = retry is None
+    stage = "rewrite" if rewrite_only else "search"
+    source = retry.source if retry else ""
+    missing = ReviewResult(
+        "missing_fact",
+        source_ids=(source,) if source else (),
+        missing_facts=(retry.gap,) if retry and retry.gap else (),
     )
-    if not eligible or not search_enabled():
+    eligible = bool(session.remaining and session.can_correct)
+    if not eligible or not session.corrections.review_search:
         session.record_review(
-            "search", missing, eligible=eligible, reason="disabled" if eligible else "budget"
+            stage,
+            missing,
+            eligible=eligible,
+            reason="disabled" if eligible else "budget",
+            goal=goal,
         )
         return False
-    session.record_review("search", missing, action="search", eligible=True)
-    session.replans += 1
+    session.spend_correction(guard)
+    session.record_review(
+        stage, missing, action="rewrite" if rewrite_only else "replan", eligible=True, goal=goal
+    )
+    if retry and retry.gap:
+        session.review_gap = retry.model_dump(include={"gap", "need", "source", "missing_goal"})
     session.coverage = ReviewResult("not_applicable")
     action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
     if action is None:
@@ -53,8 +66,9 @@ async def correct_lookup(session, model, guard, goal, source, *, rewrite_only=Fa
     elif not session.observations[-1]["new_ids"]:
         reason = "no_new_evidence"
     else:
+        session.record_review(stage, missing, reason="new_evidence", goal=goal)
         return True
-    session.record_review("search", missing, reason=reason)
+    session.record_review(stage, missing, reason=reason, goal=goal)
     return False
 
 
@@ -75,7 +89,7 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
             break
         if action.tool == "search" and not session.spans:
             # A rewrite stays on the same authorized question. It has no source ID.
-            if not await correct_lookup(session, model, guard, goal, "", rewrite_only=True):
+            if not await correct_lookup(session, model, guard, goal):
                 return []
         elif not session.tools.term and not session.spans:
             break
@@ -94,7 +108,7 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         retry, spans = await reflect(session, model, guard, analysis)
         if retry is None:
             return spans
-        if not await correct_lookup(session, model, guard, retry.missing_goal, retry.source):
+        if not await correct_lookup(session, model, guard, retry.missing_goal, retry=retry):
             return []
 
 

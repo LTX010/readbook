@@ -75,7 +75,13 @@ def test_default_workflow_uses_scoped_schemas_and_replans(tmp_path, monkeypatch)
             }
             if len(data["observations"]) == 1:
                 assert data["can_replan"] and allowed == {"REPLAN", "INSUFFICIENT", "CONFLICT"}
-                result = {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+                result = {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实接收者的后续动作",
+                    "missing_goal": 1,
+                    "source": "E1",
+                }
             elif not all(data["support"]):
                 assert allowed == {"INSUFFICIENT", "CONFLICT"}
                 result = {"status": "INSUFFICIENT"}

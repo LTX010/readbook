@@ -144,7 +144,12 @@ def test_v2_replan_and_preview(two_books, monkeypatch):
 
         async def reflect(self, data):
             if not data["support"][0]:
-                return {"status": "REPLAN", "missing_goal": 1}
+                return {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实动作来源",
+                    "missing_goal": 1,
+                }
             item = {"id": data["support"][0][0], "kind": "QUOTE"}
             return {"status": "EVIDENCE", "items": [item]}
 

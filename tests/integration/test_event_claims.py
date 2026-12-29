@@ -391,7 +391,12 @@ def test_replan_must_recover_all_conflict_passages(store, monkeypatch, selected,
             if data["can_replan"]:
                 assert len(data["evidence"]) == 4 and data["incomplete_context"]
                 assert not data["can_select"]
-                return {"status": "REPLAN", "missing_goal": 1}
+                return {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实交接顺序",
+                    "missing_goal": 1,
+                }
             assert len(data["evidence"]) == (8 if overflow else 5)
             assert data["incomplete_context"] is overflow
             if overflow:

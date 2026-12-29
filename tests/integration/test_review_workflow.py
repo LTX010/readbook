@@ -19,7 +19,13 @@ QUESTION = "赵青把铜铃交给了谁，接手者将它藏在哪里？"
 ROOT = {"tool": "relations"}
 FOLLOW = {"tool": "search", "source": "E1", "term": "宋山"}
 END = {"tool": "finish"}
-REPLAN = {"status": "REPLAN", "source": "E1", "missing_goal": 2}
+REPLAN = {
+    "status": "REPLAN",
+    "gap": "missing_link",
+    "need": "核实接手者后续的动作",
+    "source": "E1",
+    "missing_goal": 2,
+}
 SEARCH = {"tool": "search"}
 TICKET = "车票写着客车八点到站。"
 LOG = "车站日志记载客车九点到站。"

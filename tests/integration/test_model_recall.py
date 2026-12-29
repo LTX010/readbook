@@ -367,7 +367,13 @@ def test_rewritten_miss_cannot_trigger_reselection_or_another_replan(store, monk
         async def reflect(self, data):
             assert not data["can_replan"]
             self.reviews.append(data)
-            return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+            return {
+                "status": "REPLAN",
+                "gap": "missing_link",
+                "need": "核实物品去向",
+                "missing_goal": 1,
+                "source": "E1",
+            }
 
     model = Repeat([SEARCH, hinted("鞋底")], anchor="")
     result = ask(store, "宋山把银票收进鞋底。", model, "隐匿物件的地点？")
@@ -418,7 +424,12 @@ def test_no_new_evidence_after_rewrite_stops_without_second_review(store):
     class Again(Reader):
         async def reflect(self, data):
             self.reviews.append(data)
-            return {"status": "REPLAN", "missing_goal": 1}
+            return {
+                "status": "REPLAN",
+                "gap": "missing_link",
+                "need": "核实物品去向",
+                "missing_goal": 1,
+            }
 
     model = Again([SEARCH, hinted("递给")])
     result = ask(store, "赵青把铜铃递给宋山。", model)
