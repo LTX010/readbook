@@ -90,7 +90,15 @@ def task_payload(session):
     return {**session.payload(), "goals": list(session.plan.goals), "intent": session.plan.intent}
 
 
-async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: int, *, source=None):
+async def plan_step(
+    session,
+    model: AutonomousModel,
+    guard: ScopeGuard,
+    goal: int,
+    *,
+    source=None,
+    rewrite_only=False,
+):
     """Ask for exactly one action. Goals never authorize arbitrary terms."""
     session.tools.calls.append("replan" if source is not None else "plan")
     current = session.plan.goals[goal - 1]
@@ -126,7 +134,7 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         "replan_source": source,
     }
     query = event_request(session.question, session.tools.term)
-    if "memory" in tools and query and query.term == session.tools.term:
+    if not rewrite_only and "memory" in tools and query and query.term == session.tools.term:
         # Describe tool scope from the question alone. This is not a probe and
         # must be identical whether or not the index knows an alias or action.
         payload["memory_capability"] = (
@@ -140,6 +148,11 @@ async def plan_step(session, model: AutonomousModel, guard: ScopeGuard, goal: in
         clues = numbered.identifiers(session.question, payload["evidence"])
         tools = ("search", "person") if session.tools.term else ("search",)
         payload.update(tools=tools, reference_terms=clues)
+    for i, hints in session.search_hints.items():
+        payload["observations"][i]["query_terms"] = list(hints)
+    if rewrite_only:
+        tools = ("search",)
+        payload.update(tools=tools, rewrite_only=True)
     if trace := observer.get():
         trace.call("replan" if source is not None else "act")
     raw = await model.act(payload)

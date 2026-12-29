@@ -29,9 +29,16 @@ def test_compare_ordered_model_inputs_without_second_inference(tmp_path, changed
             data = json.loads(request.content)
             assert "后文" not in data["messages"][1]["content"]
             step = data["response_format"]["json_schema"]["name"]
+            if step == "ToolAction":
+                branches = data["response_format"]["json_schema"]["schema"]["anyOf"]
+                assert any("query_terms" in b["properties"] for b in branches)
+            if step in {"Analysis", "Reflection"}:
+                item = json.loads(data["messages"][1]["content"])["observations"][0]
+                assert item["rewritten"] and item["new_ids"] == ["E1"]
+                assert "改写线索" not in str(data["messages"][1])
             answer = {
                 "TaskPlan": {"intent": "search", "anchor": "月明", "goals": ["接收者"]},
-                "ToolAction": {"tool": "search"},
+                "ToolAction": {"tool": "search", "query_terms": ["送到", "改写线索"]},
                 "Analysis": {"support": [["E1"]]},
                 "Reflection": {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]},
             }[step]

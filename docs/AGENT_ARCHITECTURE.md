@@ -1,13 +1,13 @@
 # 阅读助手架构
 
-[总提议 #43](https://github.com/LTX010/readbook/issues/43) 和 [#55](https://github.com/LTX010/readbook/issues/55) 将证据的语义判断交给模型，服务端负责可见范围、工具授权、编号与来源校验及停止条件。直接提问和划选提问共用 V2 工作流。下图展示默认配置 `ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。
+[总提议 #43](https://github.com/LTX010/readbook/issues/43) 和 [#55](https://github.com/LTX010/readbook/issues/55) 将证据的语义判断交给模型，服务端负责可见范围、工具授权、编号与来源校验及停止条件。[#57](https://github.com/LTX010/readbook/issues/57) 让模型在查找原文时选词和改写。直接提问和划选提问共用 V2 工作流。下图展示默认配置 `ENABLE_INFERENCE=1` 且本机 SGLang 就绪时的问答路径。
 
 ```mermaid
 flowchart TD
     Q["用户提问 · 直接或划选"] --> S["阅读进度安全检查"]
     S --> U["SGLang + LLM<br/>语义理解 · 任务拆解 · 自主规划"]
     U --> P["模型自主选择工具"]
-    P --> T["原文检索与位置查询"]
+    P --> T["原问题检索、可选短词扩展或位置查询"]
     P --> H["人物查询"]
     P --> R["关系查询"]
     P --> M["长期记忆"]
@@ -15,6 +15,9 @@ flowchart TD
     H --> E
     R --> E
     M --> E
+    E -->|首轮原文检索为空且允许修正| W{"模型选择改写或结束"}
+    W -->|新词，沿用原问题| T
+    W -->|结束或重复| N
     E -->|还有子任务和预算| P
     E --> K{"范围、来源和依赖合法且有候选？"}
     K -->|否| N
@@ -42,14 +45,14 @@ flowchart TD
 
 - 每次请求独占 `runtime/state.py` 的 `Session`。模型排队完毕、每次等待返回后、降级前和最终返回前都复查进度。回退或推进导致版本变化时返回 `409 SCOPE_CHANGED`，书籍被删除时返回 `404 BOOK_NOT_FOUND`。
 - [编排器](../backend/reading_agent/runtime/orchestrator.py) 统一控制执行顺序。前台模型的排队和各阶段共用 12 秒。最多 4 次工具查找、8 段候选、2,200 个候选字符、3 段最终引文，重新规划也计入同一预算。
-- [规划器](../backend/reading_agent/runtime/planner.py) 接受 `TaskPlan` 的 1 至 3 个子目标。每个子目标最多发起一次查找，可提前结束。单独询问上一处提及时，模型可使用 `previous` 定位。提问涉及某人的老师、亲属等角色时，先检索角色身份再核对实际行动人。首步使用有效选区或在问题和已读正文中同时定位到的原词。没有锚点时仅能检索原文。换词时必须提供本次证据编号和其中连续出现的 1 至 24 个无空白字符。
+- [规划器](../backend/reading_agent/runtime/planner.py) 接受 `TaskPlan` 的 1 至 3 个子目标。每个子目标有一次常规查找，可提前结束。单独询问上一处提及时，模型可使用 `previous` 定位。提问涉及某人的老师、亲属等角色时，先检索角色身份再核对实际行动人。首步使用有效选区或在问题和已读正文中同时定位到的原词。没有锚点时仅能从原问题检索原文。更换锚点时必须提供本次证据编号和其中连续出现的 1 至 24 个无空白字符。
 - `llm/sglang.py` 使用本机结构化输出。`llm/schemas.py` 按当前阶段限定可用字段与编号。模型输出再次经过服务端校验。`llm/prompts/workflow.py` 记录新版协议提示的版本。
 
 ## 只读工具
 
 | 模型动作 | 实现与边界 |
 | --- | --- |
-| `search` 原文检索 | `tools/search.py` 和 `unbound.py` 在已读正文中找候选，支持没有选区的请求 |
+| `search` 原文检索 | `tools/search.py` 和 `tools/unbound.py` 在已读范围内按原问题检索，可同时使用模型提供的 `query_terms` |
 | `person` 人物查询 | `tools/person.py` 根据字面名称回查首次、上次和其他提及所在的原文 |
 | `relations` 关系查询 | `tools/relations.py` 合并当前可见的事实和原文中的显式关系 |
 | `memory` 长期记忆 | `tools/events.py` 只查 SQLite 已持久化的书内事实。无结果时区分索引未就绪与未命中 |
@@ -57,12 +60,18 @@ flowchart TD
 
 `finish` 结束查找。[工具注册表](../backend/reading_agent/tools/registry.py) 无文件、网络、进度写入、后台任务或立绘权限。工具不写队列优先级。后台 [jobs.py](../backend/jobs.py) 只向抽取器提供当前已读块，分批发送前复查版本，写回时再次验证书籍、版本和边界。记忆按书籍和处理版本隔离，重启后可复用。关系事实与事件分别存储。事件记录包括出处、原动词、物品、交付方向、别名揭示和歧义线索，派生身份关联只存在于本轮请求。
 
+### 模型如何查找原文
+
+1. 两种模型共用 `workflow v7`。只有 `search` 可选填 `query_terms`，一次 1 至 3 个短词，每词 1 至 12 个 Unicode 码点。服务端只按字面检索，不执行表达式。短词只影响本轮候选和排序，不能写入记忆、充当引文或授权换人。沿来源追查仍需要合法的 `source` 和 `term`。
+2. [BM25 索引](../backend/bm25.py) 对原问题最多取 16 个双字线索。有锚点时保留锚点和相邻原句，没有锚点时按线索的倒排表查找。扩展词可分别命中。两路结果从原问题开始交替取用，同一区间只登记一次，不同位置的相同原句各自保留。已核验的事件可补充原句，事件缺失或索引未就绪不会阻断原文检索。题型专项筛选由离线和降级会话使用。
+3. 观察记录本步命中 `ids`、新增 `new_ids`、来源以及剩余查找、段数和字符预算。仅后续规划可见先前的改写词。第一次 `search` 后证据表仍为空，且允许补查时，模型可以在原问题上提供新词重试一次或结束。没有证据时不能指定来源。相同锚点与来源下，短词去首尾空白、规范化、去重和排序后相同即停止查找。`ENABLE_REVIEW_SEARCH=0` 同时关闭空结果重试和反思补查。
+
 ## 反思与返回
 
 1. [证据表](../backend/reading_agent/evidence/pool.py) 同区间复用 `E1` 至 `E8`。保留来源工具、上游编号、语气和最远输入位置。跨步依赖继承所有上游的 `max_input_end`。每次查找和核验都可以由[只读观察器](../backend/reading_agent/observations.py)记录，HTTP 响应不包含诊断。
 2. 模型看到原问题、本轮全部可见候选、阅读顺序、工具观察及来源依赖。`Analysis.support` 按目标列出最少必要编号。每一行中的编号必须共同出现。`alternatives` 最多提供两套独立的完整替代方案。`context` 指出各方案中仅供消歧的必要编号。每个目标至少要有一条展示依据。服务端据此生成本轮组编号，禁止补引、漏引或拼接不同方案。
-3. [反思](../backend/reading_agent/runtime/reflection.py) 复核原问题有无漏问、矛盾或归属错误。缺事实时可按本轮来源或原锚点补查。补查没有新增即停止，有新增时重新分析全部候选。固定候选重选仅限显式启用 `ENABLE_LOCAL_RESELECTION=1` 的本机模型且漏项唯一可定位。补查与重选共用一次机会。服务端复查完整选择、实际位置工具结果和 `0 ≤ start < end ≤ max_input_end ≤ cursor`，再从[原文回查](../backend/reading_agent/evidence/citations.py)生成文本、行号和标签。合法引文仍可能答非所问，模型的判断由[独立评测](EVALUATION.md)核对。
-4. 模型通过校验返回 `EVIDENCE`，本地规则找到原句返回 `RAW_ONLY`，依据不足返回 `INSUFFICIENT` 和空列表。`steps` 只公开工具名、来源和命中编号。`tools` 记录公开阶段。响应不含内部目标、推理过程或未选原文。
+3. [反思](../backend/reading_agent/runtime/reflection.py) 复核原问题有无漏问、矛盾或归属错误。缺事实时可按本轮来源或原锚点补查。补查没有新增即停止，有新增时重新分析全部候选。固定候选重选仅限显式启用 `ENABLE_LOCAL_RESELECTION=1` 的本机模型且漏项唯一可定位。空结果重试、反思补查与本机重选共用一次机会。服务端复查完整选择、实际位置工具结果和 `0 ≤ start < end ≤ max_input_end ≤ cursor`，再从[原文回查](../backend/reading_agent/evidence/citations.py)生成文本、行号和标签。合法引文仍可能答非所问，模型的判断由[独立评测](EVALUATION.md)核对。
+4. 模型通过校验返回 `EVIDENCE`，本地规则找到原句返回 `RAW_ONLY`，依据不足返回 `INSUFFICIENT` 和空列表。`steps` 只公开工具名、来源和命中编号。`tools` 记录公开阶段。响应不含改写词、内部目标、推理过程或未选原文。
 5. `frontend/src/main.tsx` 与 `Assistant.tsx` 管理书籍、请求序号和选区。`api.ts` 核对响应范围。`assistant/` 中的组件展示提及、关系、引文和工具记录。无工具调用时 `steps` 为空数组。[人物卡](../backend/reading_agent/runtime/profile.py)使用同一快照和证据表分栏核验。签发的卡片引用绑定书、阅读版本、选区、同名候选及外貌证据。只有读者点击后才允许调用已注入的本机图片提供方。未配置时保留文字和依据。图像提供方与外部文字授权相互独立。
 
 ## 兼容与回滚

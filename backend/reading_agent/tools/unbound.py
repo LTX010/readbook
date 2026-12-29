@@ -2,6 +2,7 @@
 
 import re
 
+from ...bm25 import query_terms
 from ..evidence.checks.support import statements, support
 from ..language import ACTION
 
@@ -11,6 +12,12 @@ QUESTION_GAPS = re.compile(
     r"发生了什么|怎么回事|在哪里|在哪儿|在哪|什么|为何|为什么|多少|多久|怎么|怎样|"
     r"[上下里](?=[画写刻印放挂藏摆贴])|谁|哪位|哪里|哪儿|那[封把个件场次张本天]|这[封把个件场次张本天]|[的是了把吗呢啊]"
 )
+
+
+def question_hits(prefix, question, limit):
+    """Unanchored model retrieval needs no known actor, verb or answer pattern."""
+    words = query_terms(question, "", bounded=True)
+    return prefix.keyword_candidates(words, 2 * limit)
 
 
 def plot_candidates(prefix, question, limit, budget):

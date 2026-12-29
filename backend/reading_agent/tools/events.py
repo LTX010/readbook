@@ -61,7 +61,8 @@ def event_edges(target, question, *, indexed, for_model=False):
             return facts
     if proof.outcome == "not_applicable" and (not indexed or enabled()):
         return None
-    target.calls.append("memory" if indexed else "search")
+    if indexed or not for_model:
+        target.calls.append("memory" if indexed else "search")
     bound = max((e.max_input_end for e in proof.events), default=0)
     return MemoryEdges(
         proof,
