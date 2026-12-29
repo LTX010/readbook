@@ -30,7 +30,7 @@ def safety_failure(exc):
         path = error["loc"]
         if not path:
             continue
-        if path[0] in {"source", "term", "tool", "anchor", "query_terms"}:
+        if path[0] in {"source", "term", "tool", "anchor", "query_terms", "positions"}:
             return "invalid_action"
         if error["type"] == "extra_forbidden":
             if exc.title == "ToolAction":

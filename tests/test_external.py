@@ -177,7 +177,13 @@ def test_unregistered_id_takes_priority_over_format_error(
     tmp_path, monkeypatch, direct, analysis, blocked
 ):
     enable(monkeypatch)
-    responses = iter([{"intent": "search", "goals": ["收信人"]}, {"tool": "relations"}, analysis])
+    responses = iter(
+        [
+            {"intent": "search", "goals": ["收信人"], "anchor": "陆桥"},
+            {"tool": "relations"},
+            analysis,
+        ]
+    )
 
     async def handle(transport, request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])

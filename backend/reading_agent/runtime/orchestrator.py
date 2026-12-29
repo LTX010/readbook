@@ -14,15 +14,15 @@ from ..observations import observer
 from ..tasks.question import asks_for_future, direct_tools, route
 from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
-from .planner import plan_step, position_lookup, understand
+from .planner import plan_step, understand
 from .reflection import analyze, reflect, search_enabled
 from .state import Session
 
 
-def execute_once(session, action):
+def execute_once(session, action, goal):
     """Reject a duplicate before lookup. Never turn it into a rule-based retry."""
     try:
-        session.execute(action)
+        session.execute(action, goal=goal)
     except Rejected as exc:
         if str(exc) != "duplicate":
             raise
@@ -48,7 +48,7 @@ async def correct_lookup(session, model, guard, goal, source, *, rewrite_only=Fa
     action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
     if action is None:
         reason = "finish"
-    elif (rewrite_only and not action.query_terms) or not execute_once(session, action):
+    elif (rewrite_only and not action.query_terms) or not execute_once(session, action, goal):
         reason = "duplicate"
     elif not session.observations[-1]["new_ids"]:
         reason = "no_new_evidence"
@@ -68,7 +68,7 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         action = await plan_step(session, model, guard, goal)
         if action is None:
             break
-        if not execute_once(session, action):
+        if not execute_once(session, action, goal):
             # No more actions after a duplicate, including corrections.
             session.corrections_closed = True
             session.record_review("plan", ReviewResult("not_applicable"), reason="duplicate")
@@ -108,17 +108,6 @@ def model_citations(session, spans):
     for group in session.coverage.groups:
         required = [session.spans[eid] for eid in group.required_ids]
         if len(spans) == len(required) and set(spans) == set(required):
-            position = position_lookup(session.question, session.tools.term)
-            if position and not any(
-                step["tool"] == position
-                and not step["source"]
-                and tuple(step["ids"]) == group.display_ids
-                for step in session.observations
-            ):
-                session.record_review(
-                    "final", ReviewResult("safety_block"), reason="invalid_source"
-                )
-                return []
             return session.select(group.display_ids)
     return []
 
