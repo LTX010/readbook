@@ -27,6 +27,7 @@ from backend.reading_agent.guardrails.budget import (
     REQUEST_SECONDS,
 )
 from backend.reading_agent.observations import observer
+from backend.reading_agent.tools.registry import READ_TOOLS
 
 OUTCOMES = ("passed", "candidate_missing", "final_evidence_mismatch", "other_failure")
 STAGE_CALLS = {
@@ -80,6 +81,8 @@ REVIEW_CODES = {
     "invalid_action",
     "invalid_selection",
     "invalid_source",
+    "tool_unavailable",
+    "position_mismatch",
 }
 
 
@@ -204,6 +207,17 @@ class RequestTrace:
                 "total_tokens": None,
             }
         )
+
+    def options(self, root, follow, remaining):
+        # Never retain the payload, question, source text, goals or search hints.
+        call = self.calls[-1]
+        call["remaining"] = remaining
+        tools = [t for t in root if t in READ_TOOLS]
+        if call["operation"] == "understand":
+            call["capabilities"] = tools
+        else:
+            call["root_tools"] = tools
+            call["source_tools"] = [t for t in follow if t in READ_TOOLS]
 
     def dispatch(self):
         self.calls[-1]["dispatched"] = True
@@ -394,6 +408,9 @@ def reasons(trace, requested, required, covered, rejected_at):
     if len(trace.attempts) > 1:
         yield "fallback"
     last = trace.attempts[-1]
+    for reason in ("tool_unavailable", "position_mismatch"):
+        if any(r["reason"] == reason for r in last["reviews"]):
+            yield reason
     if any(r["code"] == "safety_block" for r in last["reviews"]):
         yield "safety_block"
         return

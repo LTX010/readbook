@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from typing import Protocol, runtime_checkable
 
 from ..contracts import ToolAction
-from .prompts.workflow import ACT, ANALYZE, MEMORY_ACT, POSITION_EVIDENCE, REFLECT, UNDERSTAND
+from .prompts.workflow import ACT, ANALYZE, POSITION_EVIDENCE, REFLECT, UNDERSTAND
 from .schemas import Analysis, Reflection, TaskPlan
 
 
@@ -37,15 +37,10 @@ class WorkflowModel(ABC):
     async def foreground(self, schema, prompt, data, tokens): ...
 
     async def understand(self, data):
-        prompt = UNDERSTAND
-        if "previous" in data.get("tools", ()):
-            prompt += "\n查找锚点上一次提及的位置用 previous，只需一个查找目标。"
-        return await self.foreground(TaskPlan, prompt, data, 240)
+        return await self.foreground(TaskPlan, UNDERSTAND, data, 240)
 
     async def act(self, data):
-        # The capability comes from the authorized question and tool list, never an index probe.
-        prefer_memory = data.get("memory_capability") and not data["observations"]
-        return await self.foreground(ToolAction, MEMORY_ACT if prefer_memory else ACT, data, 96)
+        return await self.foreground(ToolAction, ACT, data, 96)
 
     async def analyze(self, data):
         return await self.foreground(Analysis, position_prompt(ANALYZE, data), data, 192)
@@ -55,6 +50,9 @@ class WorkflowModel(ABC):
 
 
 def position_prompt(prompt, data):
-    if any(step["tool"] == "previous" and step["ids"] for step in data.get("observations", ())):
+    if any(
+        step["tool"] in {"first", "previous"} and step["ids"]
+        for step in data.get("observations", ())
+    ):
         return prompt + POSITION_EVIDENCE
     return prompt

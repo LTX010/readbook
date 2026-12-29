@@ -134,7 +134,7 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 模型自主检索与改写
 
-[#57](https://github.com/LTX010/readbook/issues/57) 使用 `workflow v7`。[检索回归](../tests/integration/test_model_recall.py) 在临时书库和真实已读索引上回放受控动作，覆盖两种入口、无锚点、原文追查、回退、重复动作、预算和故障。可在项目根目录执行以下检查。
+[#57](https://github.com/LTX010/readbook/issues/57) 在 `workflow v7` 引入自主检索。[检索回归](../tests/integration/test_model_recall.py) 在临时书库和真实已读索引上回放受控动作，覆盖两种入口、无锚点、原文追查、回退、重复动作、预算和故障。可在项目根目录执行以下检查。
 
 ```bash
 ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_recall.py \
@@ -149,6 +149,21 @@ ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_recall.py \
 `summary.search` 汇总所有尝试的查找次数、使用短词的次数、空结果和新增候选数。`new_from_rewrites` 统计带短词的步骤新登记的全部区间，`required_first_seen_on_rewrite` 只统计这些步骤首次命中的必要原句。两者都可能包含原问题的命中。要衡量净增益，须逐题对照同条件下的基线。
 
 **比赛机真实模型效果待验收。** 使用 #56 的 `c4c37a5` 和候选版本，固定模型、权重、采样、已读索引、开关和预算，分别在独立目录运行上文 8 组评测。按题集、引擎、入口分别报告可答题的完整召回率（`final_complete / answerable`）、`candidate_missing`、改写后首次命中的必要区间、最终答对率、应拒误答、降级、调用数、P95 延迟及新增退化题号。
+
+### 模型自主选择工具和追查来源
+
+[#59](https://github.com/LTX010/readbook/issues/59) 从 `workflow v8` 开始，模型在 `understand` 决定起点，再根据观察逐步选择工具。[规划回归](../tests/integration/test_model_planner.py) 在临时书库上使用真实工具和受控模型。[适配器测试](../tests/integration/test_agent_provider.py) 截取 SGLang 与外部文字模型发出的 HTTP 请求，核对工具列表、动作 Schema、追查来源及选中引文。可在项目根目录执行下列检查。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_planner.py \
+  tests/integration/test_agent_provider.py tests/integration/test_model_recall.py \
+  tests/integration/test_source_chains.py tests/test_evidence_diagnostics.py
+```
+
+- 首次提及用例固定两行正文和读点 18。直接提问由受控模型提出“赵青”，划选提问选中第二处 `[10,12)`。四种问法都请求 `first`。基线 `f135461` 返回正确原句 4/8，新版 8/8，均返回 `[0,9)` 且无降级。此用例衡量合法动作能否执行，真实模型仍需自行理解问法。
+- 保持锚点、来源、预算和开关相同，替换角色问法、地点和职业子目标，核对每个工具能否实际执行。空锚点、禁用记忆和指定补查来源分别对照。另测位置引文选错、跨章依赖、进度失效和后文替换。
+- 逐题诊断的 `attempts[].calls[]` 记录理解阶段的工具能力 `capabilities`、规划阶段的 `root_tools` 和 `source_tools`、剩余次数、模型选择及耗时。结合 `steps[].outcome`、`reviews[].reason` 和降级信息区分未授权工具（`tool_unavailable`）、未命中、位置核验失败（`position_mismatch`）、最终错引和服务故障。判断合法工具是否选错要结合独立标注或人工复核。诊断不存原问题、目标文本、改写词、正文、凭据或思维过程。
+- **比赛机真实模型效果待验收。** 固定模型、采样、索引、预算与开关，以 `f135461` 或实际合入的 #58 版本为基线，分别运行上文 8 组评测。按组比较同义问法的工具可用性、非法动作、正确率、应拒误答、降级、调用次数、P95 延迟和新增退化题号。
 
 ### 复核补查、重选和长期记忆
 

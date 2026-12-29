@@ -577,7 +577,8 @@ class ControlledReader:
 
     ready = True
 
-    def __init__(self, hops=(), *, tool="search", choice="members", hints=()):
+    def __init__(self, hops=(), *, tool="search", choice="members", hints=(), anchor=""):
+        self.anchor = anchor
         self.hints = hints
         self.hops = hops
         self.tool = tool
@@ -589,7 +590,7 @@ class ControlledReader:
         self.stages.append("understand")
         self.payloads.append(data)
         return {
-            "anchor": data["anchor"],
+            "anchor": data["anchor"] or self.anchor,
             "intent": "previous" if self.tool == "previous" else "search",
             "goals": ["起点", "关联", "结果"][: max(2, len(self.hops) + 1)],
         }
@@ -660,10 +661,11 @@ def test_two_sourced_model_hops_and_independent_fallback(store, choice):
     model = ControlledReader(
         [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟" if choice != "bad_source" else "越权")],
         choice=choice,
+        anchor="江平",
         hints=("领航员是", "助手", "借给"),
     )
     result = run(ReadingAgent(store, model), key, rev, Q)
-    assert model.payloads[0]["anchor"] == "江平"
+    assert model.payloads[0]["anchor"] == "" and model.payloads[1]["anchor"] == "江平"
     assert all(data["question"] == Q for data in model.payloads)
     assert model.stages[:4] == ["understand", "act", "act", "act"]
     assert result["fallback"] == ("timeout" if choice == "timeout" else None)
@@ -681,7 +683,9 @@ def test_direct_model_actions_use_only_the_read_prefix(store):
     for suffix in [GIVEN[-1], "航线发生了变化。"]:
         key, rev = open_book(store, prefix + suffix, len(prefix))
         model = ControlledReader(
-            [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")], hints=("领航员是", "助手", "借给")
+            [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")],
+            anchor="江平",
+            hints=("领航员是", "助手", "借给"),
         )
         result = run(ReadingAgent(store, model), key, rev, Q)
         assert result["status"] == "INSUFFICIENT" and not result["fallback"]
@@ -724,14 +728,14 @@ def test_question_owner_and_actual_actor_are_distinct(
             while job := store.claim():
                 store.finish(job, [])
         question = f"陈星的老师把笔{verb}给谁？"
-        model = TeacherReader() if engine == "model" else None
+        model = TeacherReader(anchor="陈星") if engine == "model" else None
         result = run(ReadingAgent(store, model), key, rev, question, selection)
         assert result["engine"] == engine and result["fallback"] is None
         assert [(i["start"], i["end"]) for i in result["items"]] == (
             [(0, 9), (10, 19)] if accepted else []
         )
         if model:
-            assert model.payloads[0]["anchor"] == "陈星"
+            assert model.payloads[1]["anchor"] == "陈星"
             assert model.stages[:3] == ["understand", "act", "act"]
             assert "reflect" in model.stages
             if cursor == 9:
@@ -757,7 +761,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
     ]:
         if store.meta(key)["cursor"] != cursor:
             rev = store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))["revision"]
-        model = ControlledReader(tool="previous") if engine == "model" else None
+        model = ControlledReader(tool="previous", anchor="银钥匙") if engine == "model" else None
         q = "上次在哪提到？" if selection else "银钥匙上次在哪提到？"
         result = run(ReadingAgent(store, model), key, rev, q, selection)
         assert result["engine"] == engine and result["fallback"] is None
@@ -766,7 +770,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
             [] if expected is None else [lines[expected]]
         )
         if model:
-            assert model.payloads[0]["anchor"] == "银钥匙"
+            assert model.payloads[1]["anchor"] == "银钥匙"
             assert ("reflect" in model.stages) == (expected is not None)
 
 
@@ -815,12 +819,16 @@ def test_recipient_help_and_role_require_three_links(store, selected, model):
     for at, expected in [(len(text), [first, help_line, post]), (text.index(post), [])]:
         if store.meta(key)["cursor"] != at:
             rev = store.progress(key, Change(revision=rev, cursor=at, confirm=True))["revision"]
-        adapter = ControlledReader([(first, "许卓"), (help_line, "林晴")]) if model else None
+        adapter = (
+            ControlledReader([(first, "许卓"), (help_line, "林晴")], anchor="叶丹")
+            if model
+            else None
+        )
         result = run(ReadingAgent(store, adapter), key, rev, q, selection)
         assert result["fallback"] is None
         assert [i["text"] for i in result["items"]] == expected
         if adapter:
-            assert adapter.payloads[0]["anchor"] == "叶丹"
+            assert adapter.payloads[1]["anchor"] == "叶丹"
             assert "reflect" in adapter.stages
             if not expected:
                 assert post not in str(adapter.payloads)

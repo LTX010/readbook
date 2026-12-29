@@ -1,6 +1,7 @@
 """Mutable state is owned by one model or fallback attempt."""
 
 from copy import deepcopy
+from functools import cached_property
 from time import monotonic
 
 from ..contracts import (
@@ -34,11 +35,6 @@ class Session(EvidencePool):
         self.corrections_closed = False
         self.incomplete_context = False
         self.question = question
-        self.cleaned_question = direct.clean(question)
-        self.role = direct.role_query(self.cleaned_question)
-        self.handoff = handoff.request(question)
-        self.followup = followup(question)
-        self.requires_third = bool(self.followup and needs_third_lookup(self.followup[2]))
         super().__init__(tools.prefix.scope, getattr(tools, "processing_version", None))
         self.event_proof = None
         self.coverage = ReviewResult("not_applicable")
@@ -48,6 +44,28 @@ class Session(EvidencePool):
         self.search_hints: dict[int, tuple[str, ...]] = {}
         self.search_events = {}
         self.seen = set()
+
+    # Offline rules and the relation tool use these on demand. Constructing
+    # a session must not infer a subject or influence the planner's choices.
+    @cached_property
+    def cleaned_question(self):
+        return direct.clean(self.question)
+
+    @cached_property
+    def role(self):
+        return direct.role_query(self.cleaned_question)
+
+    @cached_property
+    def handoff(self):
+        return handoff.request(self.question)
+
+    @cached_property
+    def followup(self):
+        return followup(self.question)
+
+    @cached_property
+    def requires_third(self):
+        return bool(self.followup and needs_third_lookup(self.followup[2]))
 
     def checkpoint(self, guard=None):
         # A synchronous tool or controlled adapter may not yield to asyncio.
@@ -157,7 +175,7 @@ class Session(EvidencePool):
     def resolve(self, action):
         return resolve(self.tools, self.spans, action)
 
-    def execute(self, action: ToolAction, *, single=False, relation_question=""):
+    def execute(self, action: ToolAction, *, single=False, relation_question="", goal=None):
         self.checkpoint()
         if not self.remaining:
             raise Rejected("budget")
@@ -230,6 +248,8 @@ class Session(EvidencePool):
             "ids": list(ids.values()),
         }
         if for_model:
+            if goal is not None:
+                step["goal"] = goal
             step["new_ids"] = [eid for eid in step["ids"] if eid not in previous]
             if name == "search":
                 step["rewritten"] = bool(action.query_terms)

@@ -243,7 +243,7 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 
 | 任务 | 模型输入 | 允许模型返回 |
 | --- | --- | --- |
-| V2 理解和规划 | 问题、可选锚点、工具和剩余预算 | 意图、待核实的子目标、候选锚点 |
+| V2 理解和规划 | 问题、实际选区、工具能力和剩余预算 | 意图、待核实的子目标、可选锚点和复合任务中的位置目标 |
 | V2 单步动作 | 子目标、当前已读证据与查找记录 | 一个只读动作或结束查找，`search` 可带短词 |
 | V2 分析 | 各项目标和已登记的原文 | 每项目标对应的依据编号，可为空 |
 | V2 反思 | 原问题、候选、分组、分析结果、补查权限 | 显式选证、有来源的补查、证据不足或冲突 |
@@ -253,7 +253,15 @@ ORDER BY end DESC, start DESC, subject, predicate, object, max_input_end;
 
 [架构图与运行契约](AGENT_ARCHITECTURE.md)说明 V2 流程、只读工具、预算和回滚。两种提问入口均使用 V2。`ENABLE_INFERENCE` 选择推理方式，默认值为 `1`。本机 SGLang 不可用时，问答回退到本地规则。模型和规则均受相同的已读范围、来源权限和最终引文校验约束。
 
-V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问的锚点做字面校验。每次只请求一个 `ToolAction`，把实际观察交给下一步。有选区时保留原有位置。无锚点的首步仅开放 `search`。模型可在这一步给出检索提示，无需额外的选词请求。
+V2 在模型就绪时先取得 `TaskPlan`。划选时保留读者的原始位置。直接提问时由模型提出起点，`runtime/planner.py` 核实原词同时出现在问题和已读前缀中。模型留空时不自动猜测人名。模型在现有 `act` 调用中自主选取工具，`guardrails/actions.py` 根据来源和阶段校验权限。
+
+例如查询交接事实和接手者第一次出场的位置时，可以返回以下计划。`positions` 中的 `goal` 从 1 开始，`anchor` 指原始起点，`source` 指沿已登记原句追查。它只声明该如何验证位置，不限制可选工具。
+
+```json
+{"anchor":"赵青","intent":"chain","goals":["交给谁","接手者首次出场"],"positions":[{"goal":2,"tool":"first","target":"source"}]}
+```
+
+第一步可以在 `search` 中提供检索短词，无需额外的选词请求。
 
 ```json
 {"tool":"search","query_terms":["铜铃","托付","递给"]}
@@ -262,7 +270,7 @@ V2 在模型就绪时先取得 `TaskPlan`。`runtime/planner.py` 对直接提问
 原问题和各提示词分别参与已读范围内的召回。比如 `E1` 为“赵青将铜铃托付给宋山。”，下一步可沿原句中的“宋山”追查。`term` 必须逐字出现在本轮 `source` 对应的原句中，`query_terms` 只参与查找。请参阅[检索协议与去重](AGENT_ARCHITECTURE.md#模型如何查找原文)。
 
 ```json
-{"tool":"search","source":"E1","term":"宋山","query_terms":["收进","藏"]}
+{"tool":"first","source":"E1","term":"宋山"}
 ```
 
 `runtime/reflection.py` 逐项目标检查分析和选证覆盖。模型选中证据组时，服务端只展开这个组。缺少事实且有可靠来源时可补查一次。仅本机显式开启 `ENABLE_LOCAL_RESELECTION=1` 时，唯一可定位的漏选可以在原候选上独立重选。原文检索没有候选时可设置 `rewrite_only`，此时只接受带新词的 `search` 或 `finish`。空结果重试、补查与重选共用一次机会。遇到重复动作停止查找，补查无新增时拒答。服务端不会用未选原文补全回答。进度变化优先于超时与降级。请求仍有效时，传输或协议故障最多触发一次独立规则会话。

@@ -103,7 +103,7 @@ def test_score_requirement_cannot_become_a_measurement(tmp_path, term, use_model
                 return {"status": "INSUFFICIENT"}
             return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
 
-        model = WorkflowStub(reflect=reflect) if use_model else None
+        model = WorkflowStub(reflect=reflect, anchor="林川") if use_model else None
         result = asyncio.run(ReadingAgent(store, model).run(key, 1, term, "林川测试得了几分？"))
         assert result["fallback"] is None
         assert result["engine"] == ("model" if use_model else "rules")

@@ -57,7 +57,11 @@ class Selector:
         self.tool = tool
 
     async def understand(self, data):
-        return {"intent": "search", "goals": ["查原句"], "anchor": data["anchor"]}
+        return {
+            "intent": "search",
+            "goals": ["查原句"],
+            "anchor": data["anchor"] or data["question"][:2],
+        }
 
     async def act(self, data):
         return {"tool": self.tool}

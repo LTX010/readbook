@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from ..contracts import Strict, ToolAction
+from ..guardrails.actions import ActionScope
 from ..guardrails.budget import MAX_CITATIONS, MAX_QUOTES, MAX_STEPS
 
 
@@ -29,12 +30,21 @@ Goal = Annotated[str, Field(min_length=1, max_length=100)]
 EvidenceIds = Annotated[list[str], Field(max_length=MAX_QUOTES)]
 
 
+class PositionGoal(Strict):
+    """A location claim to verify, not permission to use a tool."""
+
+    goal: int = Field(ge=1, le=MAX_STEPS - 1)
+    tool: Literal["first", "previous"]
+    target: Literal["anchor", "source"]
+
+
 class TaskPlan(Strict):
     """Describe the facts to verify. A subtask does not authorize a lookup."""
 
     intent: Literal["search", "person", "relations", "chain", "first", "previous"]
     goals: list[Goal] = Field(min_length=1, max_length=MAX_STEPS - 1)
     anchor: str = Field(default="", max_length=24)
+    positions: list[PositionGoal] = Field(default_factory=list, max_length=MAX_STEPS - 1)
 
 
 Support = Annotated[list[EvidenceIds], Field(max_length=MAX_STEPS - 1)]
@@ -58,83 +68,38 @@ class Reflection(Strict):
 
 
 def action_schema(data):
-    """Constrain search hints independently from root and sourced permissions."""
+    """Use the same per-route permissions as the server, with no semantic term filter."""
+    scope = ActionScope.from_context(data)
     base = ToolAction.model_json_schema()
     hints = base["properties"].pop("query_terms")
     branches = []
-    for branch in _action_branches(data, base):
-        tools = branch["properties"]["tool"]["enum"]
+    for sourced, tools in ((False, scope.root), (True, scope.follow)):
+        if sourced and not tools:
+            continue
+        branch = deepcopy(base)
+        fields = branch["properties"]
+        if sourced:
+            fields["source"] = {"type": "string", "enum": list(scope.sources)}
+            fields["term"].pop("default")
+            fields["term"]["minLength"] = 1
+            branch["required"] = ["tool", "source", "term"]
+        else:
+            fields.pop("source")
+            fields.pop("term")
         if "search" in tools:
             search = deepcopy(branch)
-            fields = search["properties"]
-            fields["tool"]["enum"] = ["search"]
-            fields["query_terms"] = hints
-            if data.get("rewrite_only"):
+            search["properties"]["tool"]["enum"] = ["search"]
+            search["properties"]["query_terms"] = hints
+            if scope.rewrite_only:
                 search["required"].append("query_terms")
             branches.append(search)
-            tools.remove("search")
-        if tools:
+        others = [tool for tool in tools if tool != "search"]
+        if not sourced:
+            others.append("finish")
+        if others:
+            fields["tool"]["enum"] = others
             branches.append(branch)
     return {"anyOf": branches}
-
-
-def _action_branches(data, base):
-    """A follow-up always pairs an evidence ID with a literal term."""
-    root = deepcopy(base)
-    fields = root["properties"]
-    fields.pop("source")
-    fields.pop("term")
-    source = data["replan_source"]
-    # No anchored lookup is permitted during a sourced replan.
-    available = data["tools"] if data["anchor"] else ("search",)
-    fields["tool"]["enum"] = ["finish"] if source else [*available, "finish"]
-    if not data["evidence"] or source == "":
-        return [root]
-    follow = base
-    fields = follow["properties"]
-    fields["tool"]["enum"] = list(data["tools"])
-    fields["source"]["enum"] = [source] if source else list(data["evidence"])
-    fields["term"]["minLength"] = 1
-    fields["source"].pop("default")
-    fields["term"].pop("default")
-    follow["required"] = ["tool", "source", "term"]
-    # For relational observations constrain a hop to an actual endpoint in
-    # the cited sentence. Do not let the decoder concatenate a goal and a name.
-    # Other passages retain arbitrary literal follow-ups, validated in resolve().
-    linked = {}
-    for eid, terms in data.get("reference_terms", {}).items():
-        if eid in fields["source"]["enum"]:
-            linked[eid] = set(terms)
-    for step in data.get("observations", []):
-        for edge in step.get("links", []):
-            eid = edge["id"]
-            if eid not in fields["source"]["enum"]:
-                continue
-            for endpoint in (edge["subject"], edge["object"]):
-                if (
-                    endpoint
-                    and endpoint != step["term"]
-                    and len(endpoint) <= 24
-                    and not any(x.isspace() for x in endpoint)
-                    and endpoint in data["evidence"][eid]
-                ):
-                    linked.setdefault(eid, set()).add(endpoint)
-    if not linked:
-        return [root, follow]
-    branches = [root]
-    free = []
-    for eid in fields["source"]["enum"]:
-        if eid not in linked:
-            free.append(eid)
-            continue
-        hop = deepcopy(follow)
-        hop["properties"]["source"]["enum"] = [eid]
-        hop["properties"]["term"]["enum"] = sorted(linked[eid])
-        branches.append(hop)
-    if free:
-        fields["source"]["enum"] = free
-        branches.append(follow)
-    return branches
 
 
 def reflection_schema(data):

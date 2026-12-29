@@ -4,6 +4,7 @@ import os
 from copy import deepcopy
 
 from ..contracts import EvidenceGroup, Rejected, ReviewResult
+from ..evidence.positions import positions_match
 from ..guardrails.budget import MAX_CITATIONS, MAX_REPLANS
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
@@ -64,6 +65,11 @@ def declared_groups(session, analysis: Analysis) -> tuple[EvidenceGroup, ...]:
         group = EvidenceGroup(ordered, tuple(i for i in ordered if i in context))
         if group in groups or any(not set(row) - context for row in support):
             raise Rejected("invalid_selection")
+        if not positions_match(session, support, group):
+            session.record_review(
+                "coverage", ReviewResult("unverified"), reason="position_mismatch"
+            )
+            continue
         if len(group.display_ids) <= MAX_CITATIONS:
             groups.append(group)
     return tuple(groups)
@@ -115,6 +121,8 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
     )
     payload.update(
         goals=list(session.plan.goals),
+        positions=[p.model_dump() for p in session.plan.positions],
+        intent=session.plan.intent,
         **analysis.model_dump(),
         can_replan=can_replan,
         can_select=bool(groups) and not session.incomplete_context,

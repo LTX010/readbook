@@ -28,20 +28,13 @@ def hinted(*terms, **fields):
 class Reader(WorkflowStub):
     """Script actions only. Select by the literal passages actually returned."""
 
-    def __init__(self, actions, *required, goals=1, anchor=None):
-        super().__init__(steps=goals)
+    def __init__(self, actions, *required, goals=1, anchor="赵青"):
+        super().__init__(steps=goals, anchor=anchor)
         self.actions = iter(actions)
         self.required = required
-        self.anchor = anchor
         self.plans = []
         self.analyses = []
         self.reviews = []
-
-    async def understand(self, data):
-        task = await super().understand(data)
-        if self.anchor is not None:
-            task["anchor"] = self.anchor
-        return task
 
     async def act(self, data):
         self.plans.append(data)
@@ -238,7 +231,7 @@ def test_empty_search_respects_existing_budgets(store, monkeypatch, disabled):
         monkeypatch.setenv("ENABLE_REVIEW_SEARCH", "0")
     else:
         monkeypatch.setattr(state, "MAX_STEPS", 1)
-    model = Reader([SEARCH])
+    model = Reader([SEARCH], anchor="")
     result = ask(store, "门外下着雨。", model, "银票藏在哪？")
     assert len(model.plans) == len(result["steps"]) == 1
     assert not result["items"] and "replan" not in result["tools"]

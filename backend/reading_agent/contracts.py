@@ -66,6 +66,7 @@ class Observation(TypedDict):
     term: str
     source: str
     ids: list[str]
+    goal: NotRequired[int]
     new_ids: NotRequired[list[str]]
     rewritten: NotRequired[bool]
     links: NotRequired[list[dict[str, str]]]
