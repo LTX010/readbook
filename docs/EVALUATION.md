@@ -83,7 +83,9 @@ uv run --frozen python scripts/bench.py
 | `SGLANG_BASE_URL`、`MODEL_NAME` | 回环地址的 `/v1` 和实际的服务模型标识 |
 | `READBOOK_WEIGHTS_REVISION`、`READBOOK_QUANTIZATION` | 使用的权重版本和量化规格 |
 | `READBOOK_SGLANG_VERSION`、`READBOOK_HARDWARE` | 推理服务版本及设备。诊断将部署值转成比较用摘要 |
-| `ENABLE_EVENT_MEMORY`、`ENABLE_REVIEW_SEARCH`、`ENABLE_LOCAL_RESELECTION` | 事件记忆、复核补查、本机重选。默认依次为 1、1、0 |
+| `ENABLE_EVENT_MEMORY`、`ENABLE_REVIEW_SEARCH`、`ENABLE_LOCAL_RESELECTION` | 事件记忆、空结果改写与反思补查、本机重选。默认依次为 1、1、0 |
+| `ENABLE_ANALYSIS_REPAIR`、`ENABLE_REPLAN_FEEDBACK` | 本机固定候选分析重提交、核验和缺口反馈。默认均为 1 |
+| `ENABLE_PLAN_REVISION` | 允许在固定候选上修正原计划。默认开启，需要 `ENABLE_REPLAN_FEEDBACK=1` |
 
 [冻结评测](../scripts/eval_semantic.py) 以规则预建相同的已读索引。`--suite v1` 和 `--suite v2` 分别选择 45 题和 150 题的评测集，均使用 V2 工作流。默认传选区，`--direct` 在主请求与重放中都不传选区，`--diagnose-evidence` 输出同名 `.diagnostics.json`。原始报告含公开样例的问题和原句，保留在本机。诊断按运行编号、题号和读点对齐，记录实际路径、观察、候选区间、组展开、核验、修正、停止原因、耗时以及服务返回的用量。程序不收集模型思维过程。故障后的规则会话重新编号。缺失的用量不计为零。
 
@@ -100,6 +102,7 @@ set -eu
 mkdir -p .cache
 run_dir="$(mktemp -d .cache/phase-f.XXXXXXXX)"
 export ENABLE_EVENT_MEMORY=1 ENABLE_REVIEW_SEARCH=1 ENABLE_LOCAL_RESELECTION=0
+export ENABLE_ANALYSIS_REPAIR=1 ENABLE_REPLAN_FEEDBACK=1 ENABLE_PLAN_REVISION=1
 for suite in v1 v2
 do
   for engine in rules sglang
@@ -126,15 +129,93 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 模型证据判断与安全校验
 
-[#55](https://github.com/LTX010/readbook/issues/55) 使用 `workflow v6`。在合法非空的候选池上，模型先分析并声明完整证据，再反思并显式选证。[职责隔离测试](../tests/integration/test_model_evidence.py) 对照固定候选与真实检索，使用受控决策。结构校验通过只能说明原句真实可见、选择符合模型声明。语义质量须按冻结标注独立计分。
+[#55](https://github.com/LTX010/readbook/issues/55) 在 `workflow v6` 引入模型选证。在合法非空的候选池上，模型先分析并声明完整证据，再反思并显式选证。[职责隔离测试](../tests/integration/test_model_evidence.py) 对照固定候选与真实检索，使用受控决策。结构校验通过只能说明原句真实可见、选择符合模型声明。语义质量须按冻结标注独立计分。
 
 诊断 `reasons` 中，`model_citation_mismatch` 标记模型实际展示区间与标注不一致，`model_abstained` 和 `model_conflict` 表示主动拒答与冲突，`safety_block` 表示越权或来源校验阻断，`incomplete_context` 表示冲突材料不全，`fallback` 仅表示另启规则会话。候选缺失和最终错引继续按 `outcome` 分类。安全阻断不计入成功模型调用子集。
 
 比赛机器上以 `315430c` 和候选版本各跑一套上述 8 组评测，固定模型、部署配置与开关，分别记录错拒、应拒误答、候选齐全时的错引、真实模型参与率、降级、调用数和 P95 延迟。核对新增退化及未读替换、回退和越界用例。本次真实模型效果待验收。
 
+### 模型自主检索与改写
+
+[#57](https://github.com/LTX010/readbook/issues/57) 在 `workflow v7` 引入自主检索。[检索回归](../tests/integration/test_model_recall.py) 在临时书库和真实已读索引上回放受控动作，覆盖两种入口、无锚点、原文追查、回退、重复动作、预算和故障。可在项目根目录执行以下检查。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_recall.py \
+  tests/integration/test_model_prefix.py tests/integration/test_model_evidence.py \
+  tests/test_external.py tests/test_evidence_diagnostics.py
+```
+
+四种铜铃交接写法在直接和划选入口共 8 次都能以首步 `search` 送达分析。在 400 个同名干扰句中，两种入口不带改写词时前 4 段都没有目标句，加入短词后均找回目标句，仍保留原问题的最高排名结果。这些用例验证检索行为，无法推算真实模型准确率。
+
+逐题诊断中，`attempts[].steps[]` 记录动作、来源、`rewritten`、`new_count` 和耗时。`first_seen_steps` 按标注区间记录首次命中步号。`reviews` 记录重复、预算不足、结束或补查无新增等停止原因。`reasons` 区分空候选和模型拒答，`outcome` 标明 `candidate_missing` 等评分结果。诊断不存检索词、问题或正文。
+
+`summary.search` 汇总所有尝试的查找次数、使用短词的次数、空结果和新增候选数。`new_from_rewrites` 统计带短词的步骤新登记的全部区间，`required_first_seen_on_rewrite` 只统计这些步骤首次命中的必要原句。两者都可能包含原问题的命中。要衡量净增益，须逐题对照同条件下的基线。
+
+**比赛机真实模型效果待验收。** 使用 #56 的 `c4c37a5` 和候选版本，固定模型、权重、采样、已读索引、开关和预算，分别在独立目录运行上文 8 组评测。按题集、引擎、入口分别报告可答题的完整召回率（`final_complete / answerable`）、`candidate_missing`、改写后首次命中的必要区间、最终答对率、应拒误答、降级、调用数、P95 延迟及新增退化题号。
+
+### 模型自主选择工具和追查来源
+
+[#59](https://github.com/LTX010/readbook/issues/59) 从 `workflow v8` 开始，模型在 `understand` 决定起点，再根据观察逐步选择工具。[规划回归](../tests/integration/test_model_planner.py) 在临时书库上使用真实工具和受控模型。[适配器测试](../tests/integration/test_agent_provider.py) 截取 SGLang 与外部文字模型发出的 HTTP 请求，核对工具列表、动作 Schema、追查来源及选中引文。可在项目根目录执行下列检查。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_planner.py \
+  tests/integration/test_agent_provider.py tests/integration/test_model_recall.py \
+  tests/integration/test_source_chains.py tests/test_evidence_diagnostics.py
+```
+
+- 首次提及用例固定两行正文和读点 18。直接提问由受控模型提出“赵青”，划选提问选中第二处 `[10,12)`。四种问法都请求 `first`。基线 `f135461` 返回正确原句 4/8，新版 8/8，均返回 `[0,9)` 且无降级。此用例衡量合法动作能否执行，真实模型仍需自行理解问法。
+- 保持锚点、来源、预算和开关相同，替换角色问法、地点和职业子目标，核对每个工具能否实际执行。空锚点、禁用记忆和指定补查来源分别对照。另测位置引文选错、跨章依赖、进度失效和后文替换。
+- 逐题诊断的 `attempts[].calls[]` 记录理解阶段的工具能力 `capabilities`、规划阶段的 `root_tools` 和 `source_tools`、剩余次数、模型选择及耗时。结合 `steps[].outcome`、`reviews[].reason` 和降级信息区分未授权工具（`tool_unavailable`）、未命中、位置核验失败（`position_mismatch`）、最终错引和服务故障。判断合法工具是否选错要结合独立标注或人工复核。诊断不存原问题、目标文本、改写词、正文、凭据或思维过程。
+- **比赛机真实模型效果待验收。** 固定模型、采样、索引、预算与开关，以 `f135461` 或实际合入的 #58 版本为基线，分别运行上文 8 组评测。按组比较同义问法的工具可用性、非法动作、正确率、应拒误答、降级、调用次数、P95 延迟和新增退化题号。
+
+### 反思、分析重提交与补查效果
+
+`workflow v10` 沿用 [#61](https://github.com/LTX010/readbook/issues/61) 的单次修正预算。下列回归使用临时书库、受控模型和模拟 HTTP 传输，验证两种入口、固定候选重提交、反馈授权、终止、独立降级和未读后文替换。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_reflection_recovery.py \
+  tests/integration/test_plan_revision.py \
+  tests/integration/test_model_evidence.py tests/integration/test_review_workflow.py \
+  tests/integration/test_release_matrix.py tests/test_evidence_diagnostics.py
+```
+
+- `summary.revise_plan` 统计计划修正，`revised` 表示新计划通过检查且发生变化。`summary.replan.new_proof` 统计补查沿用旧编号但新增有效位置证明的问答。二者均需结合 `answerable_passed` 和退化题号看效果。
+- `summary.rewrite` 统计首次查找为空后的改写，`summary.replan` 只统计反思实际发起的补查。`summary.analysis_repair` 统计固定候选上的分析重提交，`summary.reselect` 统计漏选后的重选。`attempts[].calls[].correction` 标记调用原因。原有 `replan_calls` 是两个查找修正路径合计的调用次数，`analyze_calls` 包括初次、补查、计划修正和结构修正后的分析。
+- 各组按请求统计 `triggered`，按调用统计 `calls`。`new_evidence`、`resubmitted`、`reflected_after` 分别表示获得新增候选、重提交已通过结构校验、修正后进入反思。`analysis_errors` 统计结构错误次数，再次提交失败也会计入。逐题 `reviews` 仅记录经过限制的错误码、目标序号、合法编号和预算，不保存原响应或 `need` 文本。
+- `answerable_passed` 与 `answerable` 用于核对触发修正的可答题。`correct_refusals`、`unexpected_answers`、`blocked` 分开报告，校验阻断可能与正确拒答重叠。`passed` 包含正确拒答。净改善需在同一入口、同一读点和相同题号上比较开关两组的新增通过与退化。先检查首次反思前发生的 `invalid_selection`，再核对新增证据、再次反思和最终结果。
+
+测试计划修正时，固定 `ENABLE_REPLAN_FEEDBACK=1`，只切换 `ENABLE_PLAN_REVISION`，用 `scripts/evidence_diagnostics.py` 的 `--feature plan_revision` 对照相同入口。下方复现旧版两个开关的比较时固定关闭计划修正，避免同时引入两项改动。
+
+**比赛机真实模型效果待验收。** 以 `8ce0b5e` 或 #60 实际合入版为基线，固定模型、权重、采样、已读索引和预算，先复跑 V1 双入口。下面在候选版本上对照两项独立开关。`00`、`10`、`01`、`11` 的首位控制分析重提交，次位控制补查反馈。`00` 组保留新版其余变更，旧版需要单独执行。继续按上文的 8 组矩阵核对 V1、V2、两种入口与两种引擎，记录首次反思前拦截、可答题通过、应拒误答、调用次数、P95、越界、降级及新增退化题号。
+
+```bash
+set -eu
+mkdir -p .cache
+review_dir="$(mktemp -d .cache/reflection.XXXXXXXX)"
+export ENABLE_EVENT_MEMORY=1 ENABLE_REVIEW_SEARCH=1 ENABLE_LOCAL_RESELECTION=0
+for entry in selected direct; do
+  flags=(--suite v1 --engine sglang --diagnose-evidence)
+  if [ "$entry" = direct ]; then flags+=(--direct); fi
+  for pair in 00 10 01 11; do
+    code=0
+    ENABLE_PLAN_REVISION=0 ENABLE_ANALYSIS_REPAIR="${pair:0:1}" ENABLE_REPLAN_FEEDBACK="${pair:1:1}" \
+      python scripts/eval_semantic.py "${flags[@]}" \
+      --verify-model-prefix --output "$review_dir/$entry-$pair.json" || code=$?
+    printf '%s\t%s\n' "$entry-$pair" "$code" >> "$review_dir/exit-codes.tsv"
+    if [ "$code" -ge 2 ]; then exit "$code"; fi
+  done
+  for bit in 0 1; do
+    python scripts/evidence_diagnostics.py "$review_dir/$entry-0$bit.diagnostics.json" \
+      "$review_dir/$entry-1$bit.diagnostics.json" --feature analysis_repair
+    python scripts/evidence_diagnostics.py "$review_dir/$entry-${bit}0.diagnostics.json" \
+      "$review_dir/$entry-${bit}1.diagnostics.json" --feature replan_feedback
+  done
+done
+```
+
 ### 复核补查、重选和长期记忆
 
-先按上节运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
+先按上文的 8 组矩阵运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
 
 下面沿用 8 组对照里的默认配置作为补查开、重选关组。每份报告只计分一次。文件名中的两位数字依次表示补查和重选。
 

@@ -116,7 +116,7 @@ class Controlled:
     async def understand(self, data):
         self.inputs.append(data)
         self.offers.append(tuple(data["tools"]))
-        return {"intent": "search", "goals": ["查询原文"]}
+        return {"intent": "search", "goals": ["查询原文"], "anchor": "沈墨"}
 
     async def act(self, data):
         self.inputs.append(data)

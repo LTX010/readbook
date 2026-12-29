@@ -1,5 +1,6 @@
 """Allocate a bounded search window while reserving capacity for follow-ups."""
 
+import os
 from dataclasses import dataclass
 
 MAX_STEPS = 4
@@ -9,6 +10,27 @@ MAX_CHARS = 2200
 
 MAX_CITATIONS = 3
 REQUEST_SECONDS = 12
+
+
+@dataclass(frozen=True)
+class CorrectionSettings:
+    """Pin the configured behavior for an entire question, including retries."""
+
+    review_search: bool
+    local_reselection: bool
+    analysis_repair: bool
+    replan_feedback: bool
+    plan_revision: bool
+
+    @classmethod
+    def current(cls):
+        return cls(
+            review_search=os.getenv("ENABLE_REVIEW_SEARCH") != "0",
+            local_reselection=os.getenv("ENABLE_LOCAL_RESELECTION") == "1",
+            analysis_repair=os.getenv("ENABLE_ANALYSIS_REPAIR", "1") == "1",
+            replan_feedback=os.getenv("ENABLE_REPLAN_FEEDBACK", "1") == "1",
+            plan_revision=os.getenv("ENABLE_PLAN_REVISION", "1") == "1",
+        )
 
 
 @dataclass(frozen=True)

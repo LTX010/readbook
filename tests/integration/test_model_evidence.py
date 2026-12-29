@@ -51,6 +51,7 @@ def fixed(request, tmp_path, monkeypatch):
         monkeypatch.setattr(orchestrator, name, unexpected)
     monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "0")
     db = Store(tmp_path, "rules")
+    original = state.Session.execute
     with closing(db.db):
 
         def run(model, lines=(GIVE, HIDE, COMMAND), question=Q):
@@ -58,13 +59,17 @@ def fixed(request, tmp_path, monkeypatch):
             key = db.add("review.txt", (text + "\n" + UNREAD).encode())["id"]
             db.progress(key, Change(revision=0, cursor=len(text), confirm=True))
 
-            def search(session, target, window):
+            def execute(session, action, **kwargs):
+                model.session = session
+                return original(session, action, **kwargs)
+
+            def search(target, question, limit, budget, *, query_terms):
                 target.calls.append("search")
                 assert target.prefix.text == text
-                model.session = session
                 return [(text.index(line), text.index(line) + len(line)) for line in lines]
 
-            monkeypatch.setattr(state, "search_candidates", search)
+            monkeypatch.setattr(state.Session, "execute", execute)
+            monkeypatch.setattr("backend.reading_agent.tools.search.ReadingTools.search", search)
             selection = Span(0, 2) if request.param else None
             result = asyncio.run(ReadingAgent(db, model).run(key, 1, selection, question))
             assert result["engine"] == "model" and result["fallback"] is None
@@ -116,6 +121,7 @@ def test_joint_requirements_and_whole_alternatives_cannot_be_spliced(fixed, ids,
     "invalid",
     [
         {"support": [["E9"]]},
+        {"support": [["E1", "E1"]], "alternatives": [[[{"id": "E9"}]]]},
         {"support": [["E9"]], "context": None},
         {"support": [["E1", "E1"]]},
         {"support": []},
@@ -216,7 +222,13 @@ def test_cross_chapter_replan_with_real_retrieval_then_rewind(tmp_path, selected
             self.inputs.append(data)
             if not all(data["support"]):
                 assert data["can_replan"]
-                return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+                return {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实接手者把铜铃藏在哪儿",
+                    "missing_goal": 1,
+                    "source": "E1",
+                }
             assert data["origins"]["E2"] == [["E1"]] and not data["can_replan"]
             return choose("G1")
 
@@ -229,7 +241,10 @@ def test_cross_chapter_replan_with_real_retrieval_then_rewind(tmp_path, selected
         for rev, cursor in enumerate([len(text), text.index(HIDE)]):
             store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))
             model = FollowRecipient(choose("G1"))
-            result = asyncio.run(ReadingAgent(store, model).run(key, rev + 1, sel, Q))
+            # Avoid a direct bigram match on “把它” so only the sourced lookup can
+            # reach the second chapter, even with single-clue model retrieval.
+            question = "赵青把铜铃交给了谁，接手者后来将它藏在哪里？"
+            result = asyncio.run(ReadingAgent(store, model).run(key, rev + 1, sel, question))
             assert result["tools"].count("replan") == 1 and result["fallback"] is None
             assert [step["source"] for step in result["steps"]] == ["", "E1"]
             assert UNREAD not in str(model.inputs)
@@ -269,3 +284,27 @@ def test_out_of_scope_metadata_never_reaches_another_model_call(fixed, monkeypat
     judge = Judge(choose("E1"), support=[["E1"]])
     judge.act = relations
     assert not fixed(judge)["items"] and not judge.inputs
+
+
+@pytest.mark.parametrize("fault", ["cycle", "expired", "incomplete", "wrong_position"])
+def test_structural_retry_never_masks_unsafe_evidence(fixed, fault):
+    class Damaged(Judge):
+        allow_analysis_repair = True
+
+        async def analyze(self, data):
+            from backend.reading_agent.contracts import Origin
+
+            item = self.session.evidence["E1"]
+            if fault == "cycle":
+                item.origins = [Origin("search", ("E1",), item.end)]
+            elif fault == "expired":
+                item.max_input_end = self.session.scope.cursor + 1
+            elif fault == "incomplete":
+                self.session._conflicts["赵青"] = {self.session.spans["E1"]}
+            return await super().analyze(data)
+
+    model = Damaged(choose("G1"), support=[["E1", "E1"]])
+    model.intent = "first" if fault == "wrong_position" else "search"
+    result = fixed(model)
+    assert len(model.inputs) == 1
+    assert not result["items"] and result["tools"].count("analyze") == 1

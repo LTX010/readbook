@@ -1,4 +1,4 @@
-"""V2 literal search over the authorized prefix, independent of who chose the action."""
+"""Specialized recall and follow-up heuristics for offline rule sessions."""
 
 import re
 
@@ -58,7 +58,7 @@ def _role_lookup(target, request, term, role, window):
     return spans
 
 
-def search_candidates(session, target, window):
+def offline_candidates(session, target, window):
     """None delegates to the normal registry. The caller owns authorization and charging."""
     q = session.cleaned_question
     term = target.term

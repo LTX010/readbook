@@ -1,11 +1,13 @@
 """Review complete candidate groups and request at most one independent correction."""
 
-import os
 from copy import deepcopy
 
+from pydantic import ValidationError
+
 from ..contracts import EvidenceGroup, Rejected, ReviewResult
-from ..guardrails.budget import MAX_CITATIONS, MAX_REPLANS
+from ..evidence.declarations import DeclarationError, review_declaration
 from ..guardrails.scope import ScopeGuard
+from ..llm.external import ExternalModel
 from ..llm.provider import AutonomousModel
 from ..llm.schemas import Analysis, Reflection, validate_response
 from ..llm.sglang import Model
@@ -34,56 +36,75 @@ def review_selection(selected: set[str], groups: dict[str, EvidenceGroup]) -> Re
     )
 
 
-def search_enabled():
-    return os.getenv("ENABLE_REVIEW_SEARCH") != "0"
-
-
-def declared_groups(session, analysis: Analysis) -> tuple[EvidenceGroup, ...]:
-    """Check the shape and membership of model-declared proofs, never their meaning."""
-    context = set(analysis.context)
-    if len(context) != len(analysis.context) or not context <= session.spans.keys():
-        raise Rejected("invalid_selection")
-    groups = []
-    if analysis.alternatives and not all(analysis.support):
-        raise Rejected("invalid_selection")
-    for index, support in enumerate((analysis.support, *analysis.alternatives)):
-        if len(support) != len(session.plan.goals):
-            raise Rejected("invalid_selection")
-        for ids in support:
-            if len(ids) != len(set(ids)) or not set(ids) <= session.spans.keys():
-                raise Rejected("invalid_selection")
-        required = set().union(*support)
-        if not context <= required:
-            raise Rejected("invalid_selection")
-        if not all(support):
-            if index:
-                raise Rejected("invalid_selection")
-            continue
-        # Normalize IDs for presentation, without adding any omitted candidate.
-        ordered = tuple(sorted(required, key=session.spans.get))
-        group = EvidenceGroup(ordered, tuple(i for i in ordered if i in context))
-        if group in groups or any(not set(row) - context for row in support):
-            raise Rejected("invalid_selection")
-        if len(group.display_ids) <= MAX_CITATIONS:
-            groups.append(group)
-    return tuple(groups)
+def _local(model, capability):
+    # A controlled local adapter may explicitly implement one of the two
+    # correction paths. Never add a request to the external transport.
+    return not isinstance(model, ExternalModel) and (
+        isinstance(model, Model) or getattr(model, capability, False) is True
+    )
 
 
 async def analyze(session, model: AutonomousModel, guard: ScopeGuard) -> Analysis:
+    """Ask for a fresh declaration on a frozen pool, at most once on a safe duplicate."""
     session.checkpoint(guard)
-    session.tools.calls.append("analyze")
-    payload = task_payload(session)
-    if trace := observer.get():
-        trace.call("analyze")
-    raw = await model.analyze(payload)
-    session.checkpoint(guard)
-    result = validate_response(Analysis, raw, payload)
-    if trace:
-        trace.validated("support")
-    groups = declared_groups(session, result)
-    session.coverage = ReviewResult("ready" if groups else "missing_fact", groups=groups)
-    session.record_review("coverage", session.coverage)
-    return result
+    original = task_payload(session)
+    feedback = None
+    while True:
+        payload = deepcopy(original)
+        if feedback:
+            payload["analysis_feedback"] = feedback
+        session.checkpoint(guard)
+        session.tools.calls.append("analyze")
+        if trace := observer.get():
+            trace.call("analyze")
+        try:
+            raw = await model.analyze(payload)
+            session.checkpoint(guard)
+            if task_payload(session) != original:
+                raise Rejected("invalid_source")
+            result = validate_response(Analysis, raw, original)
+        except ValidationError:
+            if feedback:
+                session.record_review(
+                    "analysis_repair", ReviewResult("unverified"), reason="malformed_analysis"
+                )
+                raise Rejected("invalid_selection") from None
+            raise
+        if trace:
+            trace.validated("support")
+        try:
+            review = review_declaration(session, result)
+        except DeclarationError as exc:
+            eligible = exc.code in {"duplicate_id", "duplicate_group"} and session.can_correct
+            retry = (
+                eligible
+                and session.corrections.analysis_repair
+                and _local(model, "allow_analysis_repair")
+            )
+            session.record_review(
+                "analysis_repair" if feedback else "analysis",
+                ReviewResult("unverified"),
+                action="analysis_repair" if retry else "",
+                eligible=eligible,
+                reason=exc.code,
+                goal=exc.goal,
+            )
+            if not retry:
+                raise
+            session.spend_correction(guard)
+            feedback = {
+                "stage": "analyze",
+                "code": exc.code,
+                "allowed_actions": ["resubmit_analysis"],
+            }
+            if exc.goal is not None:
+                feedback["goal"] = exc.goal
+            continue
+        session.coverage = review
+        if feedback:
+            session.record_review("analysis_repair", session.coverage, reason="resubmitted")
+        session.record_review("coverage", session.coverage)
+        return result
 
 
 async def _decision(session, model, guard, data, groups, operation):
@@ -107,16 +128,26 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
     """A re-selection replaces the first result. It never merges two partial answers."""
     payload, groups = session.selection_payload()
     can_replan = bool(
-        not session.corrections_closed
+        session.can_correct
         and session.remaining
-        and session.replans < MAX_REPLANS
-        and search_enabled()
+        and session.corrections.review_search
         and (session.tools.term or session.spans)
     )
     payload.update(
         goals=list(session.plan.goals),
+        positions=[p.model_dump() for p in session.plan.positions],
+        intent=session.plan.intent,
         **analysis.model_dump(),
         can_replan=can_replan,
+        can_revise_plan=bool(
+            session.can_correct
+            and session.corrections.plan_revision
+            and session.corrections.replan_feedback
+            and session.spans
+            and not groups
+            and not session.incomplete_context
+        ),
+        request_gap=session.corrections.replan_feedback,
         can_select=bool(groups) and not session.incomplete_context,
     )
     operation = "reflect"
@@ -126,6 +157,10 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
             code = "abstain" if decision.status == "INSUFFICIENT" else "conflict"
             session.record_review(operation, ReviewResult(code))
             return None, []
+        if decision.status == "REVISE_PLAN":
+            if not payload["can_revise_plan"] or decision.missing_goal > len(analysis.support):
+                raise Rejected("invalid_selection")
+            return decision, []
         if decision.status == "REPLAN":
             if (
                 decision.items
@@ -135,16 +170,19 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
                 raise Rejected("invalid_selection")
             if decision.source and decision.source not in session.spans:
                 raise Rejected("invalid_action")
-            if not can_replan or (not decision.source and not session.tools.term):
+            if not decision.source and not session.tools.term:
+                raise Rejected("invalid_action")
+            if not payload["can_replan"]:
+                reason = "budget" if session.corrections.review_search else "disabled"
+                session.record_review(
+                    operation,
+                    ReviewResult("missing_fact"),
+                    reason=reason,
+                    goal=decision.missing_goal,
+                )
                 return None, []
-            session.record_review(
-                operation,
-                ReviewResult(
-                    "missing_fact", source_ids=(decision.source,) if decision.source else ()
-                ),
-                action="search",
-                eligible=True,
-            )
+            if bool(decision.gap) != payload["request_gap"]:
+                raise Rejected("invalid_selection")
             return decision, []
         if decision.source or decision.missing_goal is not None or not decision.items:
             raise Rejected("invalid_selection")
@@ -158,21 +196,16 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
         review = review_selection(chosen, groups)
         if review.code == "complete":
             return None, spans
-        eligible = (
-            review.code == "incomplete_selection"
-            and not session.corrections_closed
-            and session.replans < MAX_REPLANS
-        )
-        local = isinstance(model, Model) or getattr(model, "allow_reselection", False) is True
-        enabled = local and os.getenv("ENABLE_LOCAL_RESELECTION") == "1"
+        eligible = review.code == "incomplete_selection" and session.can_correct
+        enabled = _local(model, "allow_reselection") and session.corrections.local_reselection
         if not eligible or not enabled:
             session.record_review(
                 operation, review, eligible=eligible, reason="disabled" if eligible else "stop"
             )
             return None, []
-        session.checkpoint(guard)
-        session.replans += 1
+        session.spend_correction(guard)
         session.record_review(operation, review, action="reselect", eligible=True)
         payload["review"] = review.feedback()
         payload["can_replan"] = False
+        payload["can_revise_plan"] = False
         operation = "reselect"

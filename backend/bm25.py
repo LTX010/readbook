@@ -12,6 +12,7 @@ K1 = 1.2
 B = 0.55
 LOCAL_RADIUS = 2500
 MAX_TERMS = 128
+MAX_QUERY_CLUES = 16
 MAX_POSTINGS = 200_000
 FILLERS = re.compile("为什么|是不是|是什么|有多少|怎么样|什么|多少|哪个|哪些|怎么|如何|是否|一共")
 QUANTITY = re.compile("多少|几[次场岁页人天件张个成斤两倍年分钟]")
@@ -20,11 +21,17 @@ NUMBER_REPLY = re.compile(
 )
 
 
-def query_terms(question, anchor):
+def query_terms(question, anchor, *, bounded=False):
     # Overlapping bigrams need no external dictionary for new names and places.
     # The exact selected phrase (including single characters) is scored separately.
-    focus = FILLERS.sub(" ", question.replace(anchor, " "))
-    return sorted(set(re.findall(r"(?=(\w\w))", focus)) - {anchor})
+    focus = FILLERS.sub(" ", question.replace(anchor, " ") if anchor else question)
+    terms = list(dict.fromkeys(re.findall(r"(?=(\w\w))", focus)))
+    if bounded and len(terms) > MAX_QUERY_CLUES:
+        # Sample across the entire question so the last subgoal is represented.
+        terms = [
+            terms[i * (len(terms) - 1) // (MAX_QUERY_CLUES - 1)] for i in range(MAX_QUERY_CLUES)
+        ]
+    return sorted(set(terms) - {anchor})
 
 
 @dataclass(slots=True)
@@ -142,11 +149,23 @@ class BM25Index:
         for doc in docs:
             yield self.starts[doc], self.ends[doc]
 
-    def rank(self, text, term, question, position, limit, cues):
+    def keyword_hits(self, text, terms, limit, *, anchor=""):
+        """BM25 union of literal posting lists. An anchor match boosts, never excludes."""
+        if not terms or limit <= 0:
+            return []
+        scores = self.scores(text, terms)
+        anchors = self.postings(text, anchor) if anchor else ()
+        docs = nsmallest(limit, scores, key=lambda i: (i not in anchors, -scores[i], i))
+        return [(self.starts[i], self.ends[i]) for i in docs]
+
+    def rank(self, text, term, question, position, limit, cues, *, for_model=False):
         anchors = self.scores(text, [term])
         if not anchors:
+            if for_model:
+                # The selection itself can be in an excluded heading.
+                return self.keyword_hits(text, query_terms(question, term, bounded=True), 2 * limit)
             return []
-        tokens = query_terms(question, term)
+        tokens = query_terms(question, term, bounded=for_model)
         topical = self.scores(text, tokens)
         speech = set()
         for cue in cues:
@@ -175,9 +194,11 @@ class BM25Index:
                 for i in range(max(0, doc - 2), min(len(self.starts), doc + 3))
                 if self.sections[i] == self.sections[doc]
             )
-        # Independent records need direct query support. A local alias may be
-        # just across a chapter break, even when an older namesake scores higher.
-        if limit > 1 and len(tokens) > 1 and topical:
+        if for_model and limit > 1:
+            # Independent hits can carry just one clue, even in a distant chapter.
+            pool.update(nsmallest(limit, topical, key=lambda i: (-topical[i], i)))
+        elif limit > 1 and len(tokens) > 1 and topical:
+            # The offline reader also checks coverage and locally revealed aliases.
             best = max(topical, key=topical.get)
             if best not in pool and self._coverage(text, tokens, best) >= 2:
                 pool.add(best)
@@ -199,10 +220,11 @@ class BM25Index:
         if not any(doc in anchors for doc in ranked[:limit]):
             ranked.remove(hits[0])
             ranked.insert(limit - 1, hits[0])
-        if limit >= 2 and QUANTITY.search(question):
-            self._pair_number_reply(text, ranked, anchors, limit)
-        if limit > 1 and len(tokens) > 1:
-            self._fill_records(text, tokens, topical, ranked, anchors, limit)
+        if not for_model:
+            if limit >= 2 and QUANTITY.search(question):
+                self._pair_number_reply(text, ranked, anchors, limit)
+            if limit > 1 and len(tokens) > 1:
+                self._fill_records(text, tokens, topical, ranked, anchors, limit)
         return [(self.starts[i], self.ends[i]) for i in ranked]
 
     def _fill_records(self, text, tokens, topical, ranked, anchors, limit):
