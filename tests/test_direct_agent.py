@@ -37,12 +37,12 @@ async def missing_support(data):
     return {"support": [[] for _ in data["goals"]]}
 
 
-def selector(*ids):
+def selector(*ids, anchor=None):
     async def reflect(data):
         choices = ids or data["evidence"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in choices]}
 
-    return WorkflowStub(reflect=reflect, steps=3, intent="chain")
+    return WorkflowStub(reflect=reflect, steps=3, intent="chain", anchor=anchor)
 
 
 @pytest.mark.parametrize("mode", ["local", "plan", "partial", "fallback"])
@@ -58,7 +58,7 @@ def test_direct_chain_uses_observed_recipient(ask, mode):
             return {"tool": "relations", "source": "E1", "term": "江河"}
         return {"tool": "finish"}
 
-    model = selector("E2") if mode == "partial" else selector("E1", "E2")
+    model = selector(*(["E2"] if mode == "partial" else ["E1", "E2"]), anchor="程青")
     model.act = act
     answer = ask(STORY, CHAIN, None if mode == "local" else model)
     assert answer["intent"] == "chain"
@@ -118,7 +118,7 @@ def test_direct_scope_is_independent_of_unread_suffix(ask):
             return {"tool": "relations", "source": "E1", "term": "江河"}
         return {"tool": "finish"}
 
-    model = selector("E1")
+    model = selector("E1", anchor="程青")
     model.act = act
     model.analyze = missing_support
     for suffix in (SECOND, "江河把木牌烧毁了。"):

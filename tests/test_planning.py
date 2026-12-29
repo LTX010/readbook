@@ -214,7 +214,13 @@ def test_stop_conditions_and_budget(book):
     class Replan(Script):
         async def reflect(self, data):
             if data["can_replan"]:
-                return {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+                return {
+                    "status": "REPLAN",
+                    "gap": "missing_link",
+                    "need": "核实后续交接",
+                    "missing_goal": 1,
+                    "source": "E1",
+                }
             return await super().reflect(data)
 
     script = Replan(

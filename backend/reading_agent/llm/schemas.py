@@ -2,11 +2,12 @@
 
 import json
 from copy import deepcopy
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from ..contracts import Rejected, Strict, ToolAction
+from ..guardrails.actions import ActionScope
 from ..guardrails.budget import MAX_CITATIONS, MAX_QUOTES, MAX_STEPS
 
 
@@ -30,12 +31,21 @@ Goal = Annotated[str, Field(min_length=1, max_length=100)]
 EvidenceIds = Annotated[list[str], Field(max_length=MAX_QUOTES)]
 
 
+class PositionGoal(Strict):
+    """A location claim to verify, not permission to use a tool."""
+
+    goal: int = Field(ge=1, le=MAX_STEPS - 1)
+    tool: Literal["first", "previous"]
+    target: Literal["anchor", "source"]
+
+
 class TaskPlan(Strict):
     """Describe the facts to verify. A subtask does not authorize a lookup."""
 
     intent: Literal["search", "person", "relations", "chain", "first", "previous"]
     goals: list[Goal] = Field(min_length=1, max_length=MAX_STEPS - 1)
     anchor: str = Field(default="", max_length=24)
+    positions: list[PositionGoal] = Field(default_factory=list, max_length=MAX_STEPS - 1)
 
 
 Support = Annotated[list[EvidenceIds], Field(max_length=MAX_STEPS - 1)]
@@ -49,6 +59,9 @@ class Analysis(Strict):
     context: EvidenceIds = Field(default_factory=list)
 
 
+Gap = Literal["missing_fact", "missing_link", "wrong_target", "position_mismatch", "ambiguous"]
+
+
 class Reflection(Strict):
     """Explicit citation decision or one missing goal to investigate."""
 
@@ -56,6 +69,27 @@ class Reflection(Strict):
     items: list[Choice] = Field(default_factory=list, max_length=MAX_QUOTES)
     missing_goal: int | None = Field(default=None, ge=1, le=MAX_STEPS - 1)
     source: str = Field(default="", max_length=2)
+    gap: Gap | None = None
+    need: str = Field(default="", min_length=1, max_length=80)
+
+    @field_validator("need")
+    @classmethod
+    def bounded_need(cls, value):
+        if not value.strip() or not value.isprintable():
+            raise ValueError("Expected a single non-blank verification target")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def check_fields(self):
+        if self.status in {"CONFLICT", "INSUFFICIENT"} and (
+            self.items or self.source or self.missing_goal is not None
+        ):
+            raise ValueError("A terminal refusal cannot authorize another action")
+        if {"gap", "need"} & self.model_fields_set and (
+            self.status != "REPLAN" or self.gap is None or not self.need
+        ):
+            raise ValueError("Only a replan can give a complete evidence gap")
+        return self
 
 
 def _check_references(schema, raw, data):
@@ -67,6 +101,9 @@ def _check_references(schema, raw, data):
             value = pending.pop()
             if isinstance(value, list):
                 pending.extend(value)
+            elif isinstance(value, dict):
+                # An ID must be a literal string, never a nested action or reference.
+                raise Rejected("invalid_selection") from None
             elif isinstance(value, str) and value not in evidence:
                 raise Rejected("invalid_selection") from None
         return
@@ -102,63 +139,37 @@ def validate_response(schema, raw, data, *, from_json=False):
 
 
 def action_schema(data):
-    """A follow-up always pairs an evidence ID with a literal term."""
-    root = ToolAction.model_json_schema()
-    fields = root["properties"]
-    fields.pop("source")
-    fields.pop("term")
-    source = data["replan_source"]
-    # No anchored lookup is permitted during a sourced replan.
-    anchored = data["tools"] if not source and data["anchor"] else ()
-    fields["tool"]["enum"] = [*anchored, "finish"]
-    if not data["evidence"] or source == "":
-        if not data["anchor"]:
-            fields["tool"]["enum"] = ["search", "finish"]
-        return root
-    follow = ToolAction.model_json_schema()
-    fields = follow["properties"]
-    fields["tool"]["enum"] = list(data["tools"])
-    fields["source"]["enum"] = [source] if source else list(data["evidence"])
-    fields["term"]["minLength"] = 1
-    fields["source"].pop("default")
-    fields["term"].pop("default")
-    follow["required"] = ["tool", "source", "term"]
-    # For relational observations constrain a hop to an actual endpoint in
-    # the cited sentence. Do not let the decoder concatenate a goal and a name.
-    # Other passages retain arbitrary literal follow-ups, validated in resolve().
-    linked = {}
-    for eid, terms in data.get("reference_terms", {}).items():
-        if eid in fields["source"]["enum"]:
-            linked[eid] = set(terms)
-    for step in data.get("observations", []):
-        for edge in step.get("links", []):
-            eid = edge["id"]
-            if eid not in fields["source"]["enum"]:
-                continue
-            for endpoint in (edge["subject"], edge["object"]):
-                if (
-                    endpoint
-                    and endpoint != step["term"]
-                    and len(endpoint) <= 24
-                    and not any(x.isspace() for x in endpoint)
-                    and endpoint in data["evidence"][eid]
-                ):
-                    linked.setdefault(eid, set()).add(endpoint)
-    if not linked:
-        return {"anyOf": [root, follow]}
-    branches = [root]
-    free = []
-    for eid in fields["source"]["enum"]:
-        if eid not in linked:
-            free.append(eid)
+    """Use the same per-route permissions as the server, with no semantic term filter."""
+    scope = ActionScope.from_context(data)
+    base = ToolAction.model_json_schema()
+    hints = base["properties"].pop("query_terms")
+    branches = []
+    for sourced, tools in ((False, scope.root), (True, scope.follow)):
+        if sourced and not tools:
             continue
-        hop = deepcopy(follow)
-        hop["properties"]["source"]["enum"] = [eid]
-        hop["properties"]["term"]["enum"] = sorted(linked[eid])
-        branches.append(hop)
-    if free:
-        fields["source"]["enum"] = free
-        branches.append(follow)
+        branch = deepcopy(base)
+        fields = branch["properties"]
+        if sourced:
+            fields["source"] = {"type": "string", "enum": list(scope.sources)}
+            fields["term"].pop("default")
+            fields["term"]["minLength"] = 1
+            branch["required"] = ["tool", "source", "term"]
+        else:
+            fields.pop("source")
+            fields.pop("term")
+        if "search" in tools:
+            search = deepcopy(branch)
+            search["properties"]["tool"]["enum"] = ["search"]
+            search["properties"]["query_terms"] = hints
+            if scope.rewrite_only:
+                search["required"].append("query_terms")
+            branches.append(search)
+        others = [tool for tool in tools if tool != "search"]
+        if not sourced:
+            others.append("finish")
+        if others:
+            fields["tool"]["enum"] = others
+            branches.append(branch)
     return {"anyOf": branches}
 
 
@@ -177,6 +188,8 @@ def reflection_schema(data):
         )
         fields.pop("source")
         fields.pop("missing_goal")
+        fields.pop("gap")
+        fields.pop("need")
         selection["required"] = ["status", "items"]
         selection["$defs"]["Choice"]["properties"]["id"]["enum"] = choices
         schema["$defs"] = selection.pop("$defs")
@@ -189,6 +202,13 @@ def reflection_schema(data):
         fields["status"]["enum"] = ["REPLAN"]
         fields["missing_goal"] = {"type": "integer", "minimum": 1, "maximum": len(data["goals"])}
         retry["required"] = ["status", "missing_goal"]
+        if data.get("request_gap", True):
+            fields["gap"] = {"type": "string", "enum": list(get_args(Gap))}
+            fields["need"].pop("default")
+            retry["required"].extend(["gap", "need"])
+        else:
+            fields.pop("gap")
+            fields.pop("need")
         if data["evidence"]:
             fields["source"] = {"type": "string", "enum": list(data["evidence"])}
             if not data["anchor"]:

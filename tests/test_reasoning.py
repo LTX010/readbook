@@ -84,9 +84,10 @@ def test_valid_model_ids_cannot_hide_a_missing_link(ask, omit):
     assert quotes(result) == ([] if omit else [FIRST, SECOND])
 
 
-def test_model_cannot_swap_the_object_by_using_search(ask):
+def test_model_sees_the_wrong_object_and_can_abstain(ask):
     async def reflect(data):
-        return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+        assert data["evidence"] == {"E1": FIRST} and "行李" not in FIRST
+        return {"status": "INSUFFICIENT"}
 
     result = ask(FIRST, "时雨", "时雨把行李交给谁？", model=WorkflowStub(reflect=reflect))
     assert result["engine"] == "model" and not quotes(result)

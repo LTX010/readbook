@@ -243,7 +243,9 @@ def test_descriptor_does_not_supply_a_name(store, name):
 @pytest.mark.parametrize("name", ["周泽", "林一帆", "司马青云"])
 def test_descriptor_does_not_hide_a_named_person(store, name):
     definition = f"江平的老师是{name}。"
-    for answer in checked_answers(store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？"):
+    for answer in checked_answers(
+        store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？", decision="last_in_book"
+    ):
         assert answer == [definition]
 
 
@@ -310,9 +312,9 @@ def test_repeated_identity_is_corroboration_and_keeps_followup_budget(store):
     definitions = ["江平的助手是张雨。", "张雨是江平的助手。"]
     fact = "张雨把密信交给了陆晨。"
     text = "\n第二章 航行\n".join(definitions * 5 + [fact])
-    for answer in checked_answers(store, text, "江平的助手是谁？"):
+    for answer in checked_answers(store, text, "江平的助手是谁？", decision="first"):
         assert len(answer) == 1 and answer[0] in definitions
-    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？", decision="pair"):
         assert len(answer) == 2 and answer[0] in definitions and answer[1] == fact
 
 
@@ -575,7 +577,9 @@ class ControlledReader:
 
     ready = True
 
-    def __init__(self, hops=(), *, tool="search", choice="members"):
+    def __init__(self, hops=(), *, tool="search", choice="members", hints=(), anchor=""):
+        self.anchor = anchor
+        self.hints = hints
         self.hops = hops
         self.tool = tool
         self.choice = choice
@@ -586,7 +590,7 @@ class ControlledReader:
         self.stages.append("understand")
         self.payloads.append(data)
         return {
-            "anchor": data["anchor"],
+            "anchor": data["anchor"] or self.anchor,
             "intent": "previous" if self.tool == "previous" else "search",
             "goals": ["起点", "关联", "结果"][: max(2, len(self.hops) + 1)],
         }
@@ -595,20 +599,36 @@ class ControlledReader:
         self.stages.append("act")
         self.payloads.append(data)
         assert sum(map(len, data["evidence"].values())) <= MAX_CHARS
+        extra = {"query_terms": [self.hints[data["goal"] - 1]]} if self.hints else {}
         if not data["observations"]:
-            return {"tool": self.tool}
+            return {"tool": self.tool, **extra}
         i = len(data["observations"]) - 1
         if i >= len(self.hops):
             return {"tool": "finish"}
         before, term = self.hops[i]
         source = next(k for k, v in data["evidence"].items() if v == before)
         assert source in data["observations"][-1]["ids"]
-        return {"tool": "search", "source": source, "term": term}
+        return {"tool": "search", "source": source, "term": term, **extra}
 
     async def analyze(self, data):
         self.stages.append("analyze")
         self.payloads.append(data)
-        ids = list(data["evidence"])
+        pool = data["evidence"]
+        ids = list(pool)
+        if self.hints:
+            # One explicit link per step. Neighbouring paragraphs, repeated
+            # questions and earlier observations are not additional answers.
+            support = []
+            for hint, step in zip(self.hints, data["observations"], strict=True):
+                matches = [i for i in step["ids"] if step["term"] in pool[i] and hint in pool[i]]
+                support.append(matches[:1])
+            return {"support": support}
+        if self.choice == "last_in_book":
+            ids = data["reading_order"][-1:]
+        elif self.choice == "first":
+            ids = ids[:1]
+        elif self.choice == "pair":
+            ids = ids[:2]
         # The scripted chain has one distinct fact per hop. An earlier
         # reading position can remove its last observation.
         if self.hops and len(ids) < len(data["goals"]):
@@ -641,9 +661,11 @@ def test_two_sourced_model_hops_and_independent_fallback(store, choice):
     model = ControlledReader(
         [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟" if choice != "bad_source" else "越权")],
         choice=choice,
+        anchor="江平",
+        hints=("领航员是", "助手", "借给"),
     )
     result = run(ReadingAgent(store, model), key, rev, Q)
-    assert model.payloads[0]["anchor"] == "江平"
+    assert model.payloads[0]["anchor"] == "" and model.payloads[1]["anchor"] == "江平"
     assert all(data["question"] == Q for data in model.payloads)
     assert model.stages[:4] == ["understand", "act", "act", "act"]
     assert result["fallback"] == ("timeout" if choice == "timeout" else None)
@@ -660,7 +682,11 @@ def test_direct_model_actions_use_only_the_read_prefix(store):
     traces = []
     for suffix in [GIVEN[-1], "航线发生了变化。"]:
         key, rev = open_book(store, prefix + suffix, len(prefix))
-        model = ControlledReader([(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")])
+        model = ControlledReader(
+            [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")],
+            anchor="江平",
+            hints=("领航员是", "助手", "借给"),
+        )
         result = run(ReadingAgent(store, model), key, rev, Q)
         assert result["status"] == "INSUFFICIENT" and not result["fallback"]
         assert "顾琪" not in str(model.payloads)
@@ -702,14 +728,14 @@ def test_question_owner_and_actual_actor_are_distinct(
             while job := store.claim():
                 store.finish(job, [])
         question = f"陈星的老师把笔{verb}给谁？"
-        model = TeacherReader() if engine == "model" else None
+        model = TeacherReader(anchor="陈星") if engine == "model" else None
         result = run(ReadingAgent(store, model), key, rev, question, selection)
         assert result["engine"] == engine and result["fallback"] is None
         assert [(i["start"], i["end"]) for i in result["items"]] == (
             [(0, 9), (10, 19)] if accepted else []
         )
         if model:
-            assert model.payloads[0]["anchor"] == "陈星"
+            assert model.payloads[1]["anchor"] == "陈星"
             assert model.stages[:3] == ["understand", "act", "act"]
             assert "reflect" in model.stages
             if cursor == 9:
@@ -735,7 +761,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
     ]:
         if store.meta(key)["cursor"] != cursor:
             rev = store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))["revision"]
-        model = ControlledReader(tool="previous") if engine == "model" else None
+        model = ControlledReader(tool="previous", anchor="银钥匙") if engine == "model" else None
         q = "上次在哪提到？" if selection else "银钥匙上次在哪提到？"
         result = run(ReadingAgent(store, model), key, rev, q, selection)
         assert result["engine"] == engine and result["fallback"] is None
@@ -744,7 +770,7 @@ def test_previous_uses_last_literal_mention_or_original_selection(
             [] if expected is None else [lines[expected]]
         )
         if model:
-            assert model.payloads[0]["anchor"] == "银钥匙"
+            assert model.payloads[1]["anchor"] == "银钥匙"
             assert ("reflect" in model.stages) == (expected is not None)
 
 
@@ -771,11 +797,11 @@ def test_search_does_not_authorize_an_arbitrary_occurrence(store, selected, prom
             wrong = next(eid for eid, quote in data["evidence"].items() if "村庄" in quote)
             return {"support": [[wrong] for _ in data["goals"]]}
 
-    model = CurrentHit()
+    model = CurrentHit(anchor="山泉")
     result = run(ReadingAgent(store, model), key, rev, prompt, selection)
     assert not result["items"] and not result["fallback"]
     assert "reflect" in model.stages
-    correct = ControlledReader(tool=tool)
+    correct = ControlledReader(tool=tool, anchor="山泉")
     result = run(ReadingAgent(store, correct), key, rev, prompt, selection)
     assert [i["text"] for i in result["items"]] == ["山泉流过山谷。"]
 
@@ -817,12 +843,16 @@ def test_recipient_help_and_role_require_three_links(store, selected, model):
     for at, expected in [(len(text), [first, help_line, post]), (text.index(post), [])]:
         if store.meta(key)["cursor"] != at:
             rev = store.progress(key, Change(revision=rev, cursor=at, confirm=True))["revision"]
-        adapter = ControlledReader([(first, "许卓"), (help_line, "林晴")]) if model else None
+        adapter = (
+            ControlledReader([(first, "许卓"), (help_line, "林晴")], anchor="叶丹")
+            if model
+            else None
+        )
         result = run(ReadingAgent(store, adapter), key, rev, q, selection)
         assert result["fallback"] is None
         assert [i["text"] for i in result["items"]] == expected
         if adapter:
-            assert adapter.payloads[0]["anchor"] == "叶丹"
+            assert adapter.payloads[1]["anchor"] == "叶丹"
             assert "reflect" in adapter.stages
             if not expected:
                 assert post not in str(adapter.payloads)

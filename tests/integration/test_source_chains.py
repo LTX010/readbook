@@ -39,7 +39,7 @@ def test_numbered_object_keeps_its_identity(tmp_path, sel, next_line, valid):
             )
 
 
-def test_decoder_cannot_append_a_goal_to_the_person():
+def test_decoder_constrains_the_source_but_leaves_the_literal_term_to_the_model():
     schema = action_schema(
         {
             "tools": ["search", "person"],
@@ -51,10 +51,15 @@ def test_decoder_cannot_append_a_goal_to_the_person():
             ],
         }
     )
-    root, follow = schema["anyOf"]
+    root, search, follow = schema["anyOf"]
+    assert "enum" not in search["properties"]["term"]
+    assert search["properties"]["term"]["minLength"] == 1
+    assert search["properties"]["tool"]["enum"] == ["search"]
+    assert "query_terms" not in follow["properties"]
     assert root["properties"]["tool"]["enum"] == ["finish"]
     assert follow["properties"]["source"]["enum"] == ["E1"]
-    assert follow["properties"]["term"]["enum"] == ["丁可"]
+    assert "enum" not in follow["properties"]["term"]
+    assert follow["properties"]["term"]["maxLength"] == 24
 
 
 def test_duplicate_stops_search_but_still_requires_explicit_selection(tmp_path):
@@ -188,7 +193,7 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
 
     class Choice(SingleChoice):
         async def understand(self, payload):
-            assert payload["anchor"] == "叶航"
+            assert payload["anchor"] == ("叶航" if sel else "")
             return await super().understand(payload)
 
         async def analyze(self, payload):
@@ -240,22 +245,27 @@ def test_follow_up_still_needs_evidence_in_a_fresh_rules_session(tmp_path, sep, 
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
 
 
-def test_a_title_must_be_visible_to_serve_as_a_literal_subject():
-    from backend.reading_agent.runtime.planner import literal_subject
-    from backend.text import Prefix
+@pytest.mark.parametrize("visible", [True, False])
+def test_a_model_supplied_title_must_be_visible_to_serve_as_an_anchor(tmp_path, visible):
+    class Title(SingleChoice):
+        async def act(self, payload):
+            assert payload["anchor"] == ("《花月》" if visible else "")
+            return {"tool": "finish"}
 
     question = "《花月》在哪一家报社连载？"
-    assert literal_subject(question, Prefix("《花月》在晚报连载。", None, [])) == "《花月》"
-    assert literal_subject(question, Prefix("他打开当天的晚报。", None, [])) == ""
+    text = "《花月》在晚报连载。" if visible else "他打开当天的晚报。"
+    answer = replay(tmp_path, text, question, Title("《花月》", "finish"))
+    assert not answer["fallback"] and not answer["items"]
 
 
-def test_previous_only_narrows_a_standalone_position_request():
-    from backend.reading_agent.runtime.planner import previous_lookup
+def test_standalone_position_check_is_only_for_verifying_provenance():
+    from backend.reading_agent.evidence.positions import explicit_position
 
-    assert previous_lookup("花船上次在哪提到？", "花船")
-    assert previous_lookup("上次在哪提到？", "花船")
-    assert not previous_lookup("上次在哪提到？", "")
-    assert not previous_lookup("花船上次在哪提到？当时是谁在划船？", "花船")
+    assert explicit_position("花船上次在哪提到？", "花船") == "previous"
+    assert explicit_position("上次在哪提到？", "花船") == "previous"
+    assert explicit_position("花船上次在哪提到？", "") == "previous"
+    assert not explicit_position("上次在哪提到？", "")
+    assert not explicit_position("花船上次在哪提到？当时是谁在划船？", "花船")
 
 
 @pytest.mark.parametrize("change", ["", "subject", "medium", "action", "negation"])

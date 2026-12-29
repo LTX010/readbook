@@ -14,20 +14,62 @@ from ..observations import observer
 from ..tasks.question import asks_for_future, direct_tools, route
 from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
-from .planner import plan_step, position_lookup, understand
+from .planner import plan_step, understand
 from .reflection import analyze, reflect
 from .state import Session
 
 
-def execute_once(session, action):
+def execute_once(session, action, goal):
     """Reject a duplicate before lookup. Never turn it into a rule-based retry."""
     try:
-        session.execute(action)
+        session.execute(action, goal=goal)
     except Rejected as exc:
         if str(exc) != "duplicate":
             raise
         return False
     return True
+
+
+async def correct_lookup(session, model, guard, goal, *, retry=None):
+    """An empty search and a reflected gap share a slot, but have distinct triggers."""
+    session.checkpoint(guard)
+    rewrite_only = retry is None
+    stage = "rewrite" if rewrite_only else "search"
+    source = retry.source if retry else ""
+    missing = ReviewResult(
+        "missing_fact",
+        source_ids=(source,) if source else (),
+        missing_facts=(retry.gap,) if retry and retry.gap else (),
+    )
+    eligible = bool(session.remaining and session.can_correct)
+    if not eligible or not session.corrections.review_search:
+        session.record_review(
+            stage,
+            missing,
+            eligible=eligible,
+            reason="disabled" if eligible else "budget",
+            goal=goal,
+        )
+        return False
+    session.spend_correction(guard)
+    session.record_review(
+        stage, missing, action="rewrite" if rewrite_only else "replan", eligible=True, goal=goal
+    )
+    if retry and retry.gap:
+        session.review_gap = retry.model_dump(include={"gap", "need", "source", "missing_goal"})
+    session.coverage = ReviewResult("not_applicable")
+    action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
+    if action is None:
+        reason = "finish"
+    elif (rewrite_only and not action.query_terms) or not execute_once(session, action, goal):
+        reason = "duplicate"
+    elif not session.observations[-1]["new_ids"]:
+        reason = "no_new_evidence"
+    else:
+        session.record_review(stage, missing, reason="new_evidence", goal=goal)
+        return True
+    session.record_review(stage, missing, reason=reason, goal=goal)
+    return False
 
 
 async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
@@ -40,16 +82,19 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         action = await plan_step(session, model, guard, goal)
         if action is None:
             break
-        if not execute_once(session, action):
+        if not execute_once(session, action, goal):
             # No more actions after a duplicate, including corrections.
             session.corrections_closed = True
             session.record_review("plan", ReviewResult("not_applicable"), reason="duplicate")
             break
-        if not session.tools.term and not session.spans:
+        if action.tool == "search" and not session.spans:
+            # A rewrite stays on the same authorized question. It has no source ID.
+            if not await correct_lookup(session, model, guard, goal):
+                return []
+        elif not session.tools.term and not session.spans:
             break
 
-    # A pending index or a memory miss still leaves a legal root for a
-    # model-directed lookup. An empty ordinary search has no new evidence.
+    # A pending index or memory miss can still be reviewed at the original anchor.
     if not session.spans and not (
         session.tools.term
         and session.observations
@@ -63,21 +108,8 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         retry, spans = await reflect(session, model, guard, analysis)
         if retry is None:
             return spans
-        session.checkpoint(guard)
-        session.replans += 1
-        session.coverage = ReviewResult("not_applicable")
-        action = await plan_step(session, model, guard, retry.missing_goal, source=retry.source)
-        before = len(session.spans)
-        if action is None:
-            reason = "finish"
-        elif not execute_once(session, action):
-            reason = "duplicate"
-        elif len(session.spans) == before:
-            reason = "no_new_evidence"
-        else:
-            continue
-        session.record_review("search", ReviewResult("missing_fact"), reason=reason)
-        return []
+        if not await correct_lookup(session, model, guard, retry.missing_goal, retry=retry):
+            return []
 
 
 def model_citations(session, spans):
@@ -90,17 +122,6 @@ def model_citations(session, spans):
     for group in session.coverage.groups:
         required = [session.spans[eid] for eid in group.required_ids]
         if len(spans) == len(required) and set(spans) == set(required):
-            position = position_lookup(session.question, session.tools.term)
-            if position and not any(
-                step["tool"] == position
-                and not step["source"]
-                and tuple(step["ids"]) == group.display_ids
-                for step in session.observations
-            ):
-                session.record_review(
-                    "final", ReviewResult("safety_block"), reason="invalid_source"
-                )
-                return []
             return session.select(group.display_ids)
     return []
 

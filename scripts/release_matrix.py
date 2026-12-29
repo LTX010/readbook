@@ -124,8 +124,7 @@ def check_header(report, detail, parts, expected):
     require(detail["pipeline_version"] == "eval-rules", "wrong_pipeline")
     flags = detail["features"]
     require(
-        set(flags) == {"event_memory", "review_search", "local_reselection"}
-        and all(type(v) is bool for v in flags.values()),
+        set(flags) == set(diagnostics.FEATURES) and all(type(v) is bool for v in flags.values()),
         "invalid_features",
     )
     model = report["model"]
@@ -148,7 +147,73 @@ def check_header(report, detail, parts, expected):
         require(same(detail["temperature"], 0), "wrong_sampling")
 
 
-def check_calls(row, engine):
+def check_corrections(attempt, flags):
+    calls = attempt["calls"]
+    if not calls:
+        return
+    causes = [(i, c["correction"]) for i, c in enumerate(calls) if c.get("correction")]
+    require(len(causes) <= diagnostics.MAX_REPLANS, "correction_budget_exceeded")
+    switches = {
+        "analysis_repair": "analysis_repair",
+        "rewrite": "review_search",
+        "replan": "review_search",
+        "reselect": "local_reselection",
+    }
+    for i, cause in causes:
+        require(cause in switches and flags[switches[cause]], "disabled_correction")
+        triggers = [
+            v
+            for v in attempt["reviews"]
+            if v["call"] == i and v["action"] == cause and v["eligible"]
+        ]
+        require(
+            i > 0
+            and calls[i]["operation"] == diagnostics.CORRECTION_CALLS[cause]
+            and len(triggers) == 1,
+            "invalid_correction",
+        )
+        previous = calls[i - 1]
+        review = triggers[0]
+        if cause == "replan":
+            require(
+                previous["operation"] == "reflect" and previous.get("decision") == "REPLAN",
+                "missing_replan_decision",
+            )
+            require(bool(review["missing_facts"]) == flags["replan_feedback"], "wrong_feedback")
+        elif cause == "rewrite":
+            require(
+                previous["operation"] == "act"
+                and previous.get("decision") == "search"
+                and 0 < review["step"] <= len(attempt["steps"])
+                and not any(step["ids"] for step in attempt["steps"][: review["step"]]),
+                "invalid_rewrite",
+            )
+        elif cause == "analysis_repair":
+            require(
+                previous["operation"] == "analyze"
+                and review["reason"] in {"duplicate_id", "duplicate_group"},
+                "invalid_repair",
+            )
+        else:
+            require(
+                previous["operation"] == "reflect"
+                and previous.get("decision") == "EVIDENCE"
+                and review["code"] == "incomplete_selection",
+                "invalid_reselection",
+            )
+    operations = [c["operation"] for c in calls]
+    require(
+        operations.count("analyze") <= 2 and operations.count("reflect") <= 2, "excessive_review"
+    )
+    for i, call in enumerate(calls):
+        op = call["operation"]
+        if op in {"replan", "reselect"} or (
+            op == "analyze" and i and calls[i - 1]["operation"] == "analyze"
+        ):
+            require(call.get("correction"), "unattributed_correction")
+
+
+def check_calls(row, engine, flags):
     attempts = row["attempts"]
     fallback = row["fallback"]
     actual = row["actual_engine"]
@@ -159,6 +224,7 @@ def check_calls(row, engine):
     )
     if fallback:
         require(actual == "rules" and attempts[0]["failure"] == fallback, "invalid_fallback")
+    check_corrections(attempts[0], flags)
     calls = [c for a in attempts for c in a["calls"]]
     markers = diagnostics.STAGE_CALLS
     operations = [c["operation"] for c in calls]
@@ -221,7 +287,7 @@ def validate_time(value):
     require(type(value) in (float, int) and math.isfinite(value) and value >= 0, "invalid_latency")
 
 
-def check_trace(row, case, actual, issues, engine, kind):
+def check_trace(row, case, actual, issues, engine, kind, flags):
     require(row["run_kind"] == kind and row["category"] == case.category, "wrong_population")
     require(
         re.fullmatch("B[1-9][0-9]*", row["book"])
@@ -245,7 +311,7 @@ def check_trace(row, case, actual, issues, engine, kind):
     require(isinstance(row["initial_intent"], str), "missing_intent")
     validate_time(row["ms"])
     validate_time(row["route_ms"])
-    check_calls(row, engine)
+    check_calls(row, engine, flags)
     for number, attempt in enumerate(row["attempts"], 1):
         require(
             attempt["attempt"] == number and (attempt["engine"] == "model" or not attempt["calls"]),
@@ -370,11 +436,11 @@ def check_scores(report, detail, parts, frozen):
         require(issues == item["issues"] and same(exact, item["exact"]), "wrong_grade")
         validate_time(item["ms"])
         require(item["ms"] == trace["ms"], "wrong_latency")
-        check_trace(trace, case, actual, issues, engine, "primary")
+        check_trace(trace, case, actual, issues, engine, "primary", detail["features"])
         if case.id in paired:
             twin = twins[case.id]
             require(twin["book"] != trace["book"], "reused_book")
-            check_trace(twin, case, actual, issues, engine, "replay")
+            check_trace(twin, case, actual, issues, engine, "replay", detail["features"])
             require(twin["first_seen_steps"] == trace["first_seen_steps"], "prefix_mismatch")
     require(len(set(book_keys.values())) == len(books), "cross_book")
     summary = benchmark.summarize(report["results"])
@@ -446,8 +512,7 @@ def metrics(report, detail, status):
                 "model_dispatched",
                 "fallbacks",
                 "total_tokens",
-                "reselect",
-                "replan",
+                *diagnostics.CORRECTION_CALLS,
             )
         },
         "prefix_checks": detail["prefix_checks"],

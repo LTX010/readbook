@@ -5,8 +5,10 @@ class WorkflowStub:
     ready = True
     steps = 1
     intent = "search"
+    anchor = None
 
-    def __init__(self, *, act=None, reflect=None, steps=1, intent="search"):
+    def __init__(self, *, act=None, reflect=None, steps=1, intent="search", anchor=None):
+        self.anchor = anchor
         self.steps = steps
         self.intent = intent
         if act is not None:
@@ -17,7 +19,7 @@ class WorkflowStub:
     async def understand(self, data):
         return {
             "intent": self.intent,
-            "anchor": data["anchor"],
+            "anchor": data["anchor"] if self.anchor is None else self.anchor,
             "goals": [f"查证第{i + 1}项" for i in range(self.steps)],
         }
 

@@ -76,7 +76,13 @@ def ask(reader, model, question=QUESTION, selection=None):
 
 ROOT = {"tool": "relations"}
 NEXT_PERSON = {"tool": "relations", "source": "E1", "term": "方晓"}
-REPLAN = {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+REPLAN = {
+    "status": "REPLAN",
+    "gap": "missing_link",
+    "need": "核实转交对象",
+    "missing_goal": 1,
+    "source": "E1",
+}
 
 
 @pytest.mark.parametrize("selection", [None, Span(0, 2)])
@@ -124,7 +130,11 @@ def test_followup_budget_and_duplicate_stop(reader):
     model = Script([ROOT, NEXT_PERSON], [[[]], [[]]], [REPLAN, REPLAN])
     assert ask(reader, model)["items"] == []
     assert model.stages.count("replan") == 1
-    duplicate = Script([ROOT, ROOT], [[[]]], [{"status": "REPLAN", "missing_goal": 1}])
+    duplicate = Script(
+        [ROOT, ROOT],
+        [[[]]],
+        [{"status": "REPLAN", "gap": "missing_link", "need": "核实转交对象", "missing_goal": 1}],
+    )
     result = ask(reader, duplicate)
     assert len(result["steps"]) == 1 and not result["items"] and not result["fallback"]
 

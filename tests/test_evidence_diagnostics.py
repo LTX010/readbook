@@ -652,7 +652,7 @@ def test_v2_retry_and_events_are_separate_from_lookup_and_final_selection(db):
     assert case.question not in str(row) and "private" not in str(row)
     totals = summarize([row])
     assert totals["events"] == {"triggered": 1, "passed": 1, "outcomes": {"hit": 1}}
-    assert totals["reselect"] == {"eligible": 1, "triggered": 1, "passed": 1}
+    assert all(totals["reselect"][k] == 1 for k in ("eligible", "triggered", "calls", "passed"))
     assert totals["replan"]["triggered"] == 0
     assert totals["calls"]["reselect"]["network_success"] == 0
 
@@ -681,7 +681,16 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
         goals.append("找出去向")
         decisions.insert(0, answer("E1"))
     else:
-        decisions.insert(0, {"status": "REPLAN", "missing_goal": 1, "source": "E1"})
+        decisions.insert(
+            0,
+            {
+                "status": "REPLAN",
+                "gap": "missing_link",
+                "need": "核实地图去向",
+                "missing_goal": 1,
+                "source": "E1",
+            },
+        )
 
     def run(enabled):
         adapter = SimpleNamespace(
@@ -717,7 +726,10 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
     attempt = row["attempts"][0]
     assert attempt["steps"][1]["source"] == "E1"
     assert attempt["selection"]["expanded_ids"] == ["E1", "E2"]
-    assert summarize([row])[correction] == {"eligible": 1, "triggered": 1, "passed": 1}
+    stats = summarize([row])[correction]
+    assert all(
+        stats[k] == 1 for k in ("eligible", "triggered", "calls", "passed", "answerable_passed")
+    )
     assert "许芒" not in str(row) and "找出" not in str(row)
 
 
@@ -742,3 +754,95 @@ def test_wrong_semantics_with_authorized_quotes_are_scored_as_a_model_error(db):
     assert "model_citation_mismatch" in row["reasons"]
     assert "safety_block" not in row["reasons"]
     assert not any(line in str(row) for line in lines)
+
+
+def test_rewrite_diagnostics_count_new_hits_without_recording_terms(db):
+    text = "宋山把银票收进鞋底。"
+    story = scenario(db, [text], "宋山", "隐匿物件的地点？", (0,))
+    scripts = [
+        Script(SEARCH, {**SEARCH, "query_terms": ["鞋底", "仅供召回"]}, choice=answer("E1"))
+        for _ in range(2)
+    ]
+    for model in scripts:
+        model.steps = 1  # The second action is a retry of the sole goal.
+    expected, _ = asyncio.run(execute(db, story, scripts[0], direct=True, enabled=False))
+    result, row = asyncio.run(execute(db, story, scripts[1], direct=True))
+    assert expected == result and scripts[0].received == scripts[1].received
+    assert result["status"] == "EVIDENCE" and row["outcome"] == "passed"
+    attempts = row["attempts"]
+    assert len(attempts) == 1 and row["first_seen_steps"] == [2]
+    assert [s["new_count"] for s in attempts[0]["steps"]] == [0, 1]
+    assert [s["rewritten"] for s in attempts[0]["steps"]] == [False, True]
+    stats = summarize([row])
+    assert stats["search"] == {
+        "actions": 2,
+        "rewritten": 1,
+        "empty": 1,
+        "new_candidates": 1,
+        "new_from_rewrites": 1,
+        "required_first_seen_on_rewrite": 1,
+    }
+    assert stats["replan"]["triggered"] == 0
+    assert all(
+        stats["rewrite"][k] == 1
+        for k in ("eligible", "triggered", "calls", "passed", "new_evidence")
+    )
+    assert "仅供召回" not in str((row, result, stats))
+    assert not any(word in str(row) for word in (text, "宋山", "隐匿物件", "鞋底"))
+
+
+def test_repair_counts_and_outcomes_include_blocked_refusals_without_private_content(
+    db, monkeypatch
+):
+    monkeypatch.setenv("ENABLE_ANALYSIS_REPAIR", "1")
+
+    class Repair(Script):
+        allow_analysis_repair = True
+        fail = False
+
+        async def analyze(self, data):
+            self.received.append(data)
+            if not data.get("analysis_feedback") or self.fail:
+                return {"support": [["E1", "E1"]]}
+            return {"support": [["E1", "E2"]]}
+
+    def attempt(story, ids, fail, enabled):
+        model = Repair(SEARCH, choice=answer(*ids))
+        model.fail = fail
+        out, row = asyncio.run(execute(db, story, model, enabled=enabled))
+        return out, model.received, row
+
+    rows = []
+    for positive, ids, fail in [
+        (True, ("G1",), False),
+        (False, (), False),
+        (False, ("G1",), False),
+        (True, (), True),
+    ]:
+        story = scenario(db, required=(0, 1) if positive else ())
+
+        before = attempt(story, ids, fail, False)
+        after = attempt(story, ids, fail, True)
+        assert before[:2] == after[:2]
+        row = after[2]
+        assert row["analyze_calls"] == 2 and not row["replan_calls"]
+        assert not any(value in str(row) for value in [*LINES, NAME, "浮云", "private"])
+        rows.append(row)
+    summary = summarize(rows)
+    assert summary["analysis_errors"] == {"duplicate_id": 5}
+    assert summary["analysis_repair"] == {
+        "eligible": 4,
+        "triggered": 4,
+        "calls": 4,
+        "passed": 2,
+        "answerable": 2,
+        "answerable_passed": 1,
+        "correct_refusals": 1,
+        "unexpected_answers": 1,
+        "blocked": 1,
+        "new_evidence": 0,
+        "resubmitted": 3,
+        "reflected_after": 3,
+    }
+    assert summary["calls"]["analyze"]["attempted"] == 8
+    assert not summary["rewrite"]["triggered"] and not summary["replan"]["triggered"]
