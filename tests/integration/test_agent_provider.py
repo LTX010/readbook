@@ -32,15 +32,21 @@ def test_default_workflow_uses_scoped_schemas_and_replans(tmp_path, monkeypatch)
         elif name == "ToolAction":
             actions = ["search", "person", "relations", "memory"]
             if not data["observations"]:
-                assert set(fields) == {"tool"}
-                assert fields["tool"]["enum"] == [*actions, "finish"]
+                search, others = schema["schema"]["anyOf"]
+                assert set(search["properties"]) == {"tool", "query_terms"}
+                assert search["properties"]["tool"]["enum"] == ["search"]
+                assert set(others["properties"]) == {"tool"}
+                assert others["properties"]["tool"]["enum"] == [*actions[1:], "finish"]
                 result = {"tool": "relations"}
             else:
                 assert data["replan_source"] == "E1"
-                root, follow = schema["schema"]["anyOf"]
+                root, search, follow = schema["schema"]["anyOf"]
+                assert search["properties"]["source"]["enum"] == ["E1"]
+                assert search["properties"]["tool"]["enum"] == ["search"]
+                assert "query_terms" not in follow["properties"]
                 assert root["properties"]["tool"]["enum"] == ["finish"]
                 assert follow["required"] == ["tool", "source", "term"]
-                assert follow["properties"]["tool"]["enum"] == actions
+                assert follow["properties"]["tool"]["enum"] == actions[1:]
                 assert follow["properties"]["source"]["enum"] == ["E1"]
                 result = {"tool": "relations", "source": "E1", "term": "江岚"}
         elif name == "Analysis":

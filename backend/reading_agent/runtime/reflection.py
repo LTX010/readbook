@@ -137,14 +137,6 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
                 raise Rejected("invalid_action")
             if not can_replan or (not decision.source and not session.tools.term):
                 return None, []
-            session.record_review(
-                operation,
-                ReviewResult(
-                    "missing_fact", source_ids=(decision.source,) if decision.source else ()
-                ),
-                action="search",
-                eligible=True,
-            )
             return decision, []
         if decision.source or decision.missing_goal is not None or not decision.items:
             raise Rejected("invalid_selection")

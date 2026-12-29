@@ -64,7 +64,12 @@ class Selector:
         return {"tool": self.tool}
 
     async def analyze(self, data):
-        return {"support": [list(data["evidence"])]}
+        # Plain retrieval includes earlier transfers. Select the requested
+        # latest record explicitly instead of accepting every candidate.
+        ids = data["reading_order"]
+        if data["question"] == LAST:
+            ids = ids[-1:]
+        return {"support": [ids]}
 
     async def reflect(self, data):
         if any(step["outcome"] == "conflict" for step in data["observations"]):

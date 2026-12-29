@@ -102,20 +102,39 @@ def validate_response(schema, raw, data, *, from_json=False):
 
 
 def action_schema(data):
+    """Constrain search hints independently from root and sourced permissions."""
+    base = ToolAction.model_json_schema()
+    hints = base["properties"].pop("query_terms")
+    branches = []
+    for branch in _action_branches(data, base):
+        tools = branch["properties"]["tool"]["enum"]
+        if "search" in tools:
+            search = deepcopy(branch)
+            fields = search["properties"]
+            fields["tool"]["enum"] = ["search"]
+            fields["query_terms"] = hints
+            if data.get("rewrite_only"):
+                search["required"].append("query_terms")
+            branches.append(search)
+            tools.remove("search")
+        if tools:
+            branches.append(branch)
+    return {"anyOf": branches}
+
+
+def _action_branches(data, base):
     """A follow-up always pairs an evidence ID with a literal term."""
-    root = ToolAction.model_json_schema()
+    root = deepcopy(base)
     fields = root["properties"]
     fields.pop("source")
     fields.pop("term")
     source = data["replan_source"]
     # No anchored lookup is permitted during a sourced replan.
-    anchored = data["tools"] if not source and data["anchor"] else ()
-    fields["tool"]["enum"] = [*anchored, "finish"]
+    available = data["tools"] if data["anchor"] else ("search",)
+    fields["tool"]["enum"] = ["finish"] if source else [*available, "finish"]
     if not data["evidence"] or source == "":
-        if not data["anchor"]:
-            fields["tool"]["enum"] = ["search", "finish"]
-        return root
-    follow = ToolAction.model_json_schema()
+        return [root]
+    follow = base
     fields = follow["properties"]
     fields["tool"]["enum"] = list(data["tools"])
     fields["source"]["enum"] = [source] if source else list(data["evidence"])
@@ -145,7 +164,7 @@ def action_schema(data):
                 ):
                     linked.setdefault(eid, set()).add(endpoint)
     if not linked:
-        return {"anyOf": [root, follow]}
+        return [root, follow]
     branches = [root]
     free = []
     for eid in fields["source"]["enum"]:
@@ -159,7 +178,7 @@ def action_schema(data):
     if free:
         fields["source"]["enum"] = free
         branches.append(follow)
-    return {"anyOf": branches}
+    return branches
 
 
 def reflection_schema(data):

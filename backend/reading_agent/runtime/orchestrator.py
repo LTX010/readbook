@@ -5,7 +5,7 @@ import asyncio
 from ..contracts import QuestionRequest, QuestionTools, Rejected, ReviewResult, ToolAction
 from ..evidence.coverage import review_candidates, verify_group
 from ..evidence.verify import verify_selection
-from ..guardrails.budget import REQUEST_SECONDS
+from ..guardrails.budget import MAX_REPLANS, REQUEST_SECONDS
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
 from ..memory.events import request as event_request
@@ -15,7 +15,7 @@ from ..tasks.question import asks_for_future, direct_tools, route
 from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
 from .planner import plan_step, position_lookup, understand
-from .reflection import analyze, reflect
+from .reflection import analyze, reflect, search_enabled
 from .state import Session
 
 
@@ -28,6 +28,34 @@ def execute_once(session, action):
             raise
         return False
     return True
+
+
+async def correct_lookup(session, model, guard, goal, source, *, rewrite_only=False):
+    """One correction budget shared with reflection and local re-selection."""
+    session.checkpoint(guard)
+    missing = ReviewResult("missing_fact", source_ids=(source,) if source else ())
+    eligible = bool(
+        session.remaining and session.replans < MAX_REPLANS and not session.corrections_closed
+    )
+    if not eligible or not search_enabled():
+        session.record_review(
+            "search", missing, eligible=eligible, reason="disabled" if eligible else "budget"
+        )
+        return False
+    session.record_review("search", missing, action="search", eligible=True)
+    session.replans += 1
+    session.coverage = ReviewResult("not_applicable")
+    action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
+    if action is None:
+        reason = "finish"
+    elif (rewrite_only and not action.query_terms) or not execute_once(session, action):
+        reason = "duplicate"
+    elif not session.observations[-1]["new_ids"]:
+        reason = "no_new_evidence"
+    else:
+        return True
+    session.record_review("search", missing, reason=reason)
+    return False
 
 
 async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
@@ -45,11 +73,14 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
             session.corrections_closed = True
             session.record_review("plan", ReviewResult("not_applicable"), reason="duplicate")
             break
-        if not session.tools.term and not session.spans:
+        if action.tool == "search" and not session.spans:
+            # A rewrite stays on the same authorized question. It has no source ID.
+            if not await correct_lookup(session, model, guard, goal, "", rewrite_only=True):
+                return []
+        elif not session.tools.term and not session.spans:
             break
 
-    # A pending index or a memory miss still leaves a legal root for a
-    # model-directed lookup. An empty ordinary search has no new evidence.
+    # A pending index or memory miss can still be reviewed at the original anchor.
     if not session.spans and not (
         session.tools.term
         and session.observations
@@ -63,21 +94,8 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         retry, spans = await reflect(session, model, guard, analysis)
         if retry is None:
             return spans
-        session.checkpoint(guard)
-        session.replans += 1
-        session.coverage = ReviewResult("not_applicable")
-        action = await plan_step(session, model, guard, retry.missing_goal, source=retry.source)
-        before = len(session.spans)
-        if action is None:
-            reason = "finish"
-        elif not execute_once(session, action):
-            reason = "duplicate"
-        elif len(session.spans) == before:
-            reason = "no_new_evidence"
-        else:
-            continue
-        session.record_review("search", ReviewResult("missing_fact"), reason=reason)
-        return []
+        if not await correct_lookup(session, model, guard, retry.missing_goal, retry.source):
+            return []
 
 
 def model_citations(session, spans):
