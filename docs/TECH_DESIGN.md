@@ -273,7 +273,7 @@ V2 在模型就绪时先取得 `TaskPlan`。划选时保留读者的原始位置
 {"tool":"first","source":"E1","term":"宋山"}
 ```
 
-`runtime/reflection.py` 逐项目标检查分析和选证覆盖。模型选中证据组时，服务端只展开这个组。缺少事实且有可靠来源时可补查一次。仅本机显式开启 `ENABLE_LOCAL_RESELECTION=1` 时，唯一可定位的漏选可以在原候选上独立重选。原文检索没有候选时可设置 `rewrite_only`，此时只接受带新词的 `search` 或 `finish`。空结果改写、分析重提交、补查与重选共用一次修正机会。遇到重复动作停止查找，补查无新增时拒答。服务端不会用未选原文补全回答。进度变化优先于超时与降级。请求仍有效时，传输或协议故障最多触发一次独立规则会话。
+`runtime/reflection.py` 逐项目标检查分析和选证覆盖。模型选中证据组时，服务端只展开这个组。缺少事实且有可靠来源时可补查一次。仅本机显式开启 `ENABLE_LOCAL_RESELECTION=1` 时，唯一可定位的漏选可以在原候选上独立重选。原文检索没有候选时可设置 `rewrite_only`，此时只接受带新词的 `search` 或 `finish`。空结果改写、分析重提交、计划修正、补查与重选共用一次修正机会。重复动作停止查找。补查若没有新编号，只有新增对应目标、来源和实际位置均通过核验的位置证明时才继续。服务端不会用未选原文补全回答。进度变化优先于超时与降级。请求仍有效时，传输或协议故障最多触发一次独立规则会话。
 
 `runtime/local.py` 用于离线和降级查询。规则与模型使用相同的只读工具、证据表和引文核验器。首次与上次提及通过 `first` 和 `previous` 工具查询。
 
@@ -283,17 +283,25 @@ V2 在模型就绪时先取得 `TaskPlan`。划选时保留读者的原始位置
 
 组号 `G1`、`G2` 仅用于本次反思，不能作为补查来源。补查后重新生成分组。与原文对应的 `E` 编号在同一模型会话内稳定，降级时另行登记。
 
-#### 固定候选重提交与反思补查
+#### 固定候选重提交、计划修正与反思补查
 
 本机 `ENABLE_ANALYSIS_REPAIR=1` 默认启用。所有方案及其来源先通过检查，同一目标内的重复编号和等价方案重复可分别反馈 `duplicate_id`、`duplicate_group`。若存在未登记编号，即使另一个目标仅有重复错误也禁止重提交。新分析只拿到固定候选、原目标与 `analysis_feedback`，不附带旧声明、原始异常或建议选项。服务端重新验证全部方案，仍由模型独立反思、显式选择。
 
-默认 `ENABLE_REPLAN_FEEDBACK=1`。只有 `REPLAN` 同时提交 `gap` 和 `need`。前者允许 `missing_fact`、`missing_link`、`wrong_target`、`position_mismatch`、`ambiguous`，后者为不超过 80 个码点的单行待核实事项。沿原始锚点补查时可省略 `source`，沿证据追查必须指定本轮可见的原句编号。示例中第二个目标缺少一条衔接事实。
+默认 `ENABLE_REPLAN_FEEDBACK=1`。`REPLAN` 和 `REVISE_PLAN` 同时提交 `gap` 和 `need`。前者允许 `missing_fact`、`missing_link`、`wrong_target`、`position_mismatch`、`ambiguous`，后者为不超过 80 个码点的单行待核实事项。沿原始锚点补查时可省略 `source`，沿证据追查必须指定本轮可见的原句编号。示例中第二个目标缺少一条衔接事实。
 
 ```json
 {"status":"REPLAN","missing_goal":2,"source":"E1","gap":"missing_link","need":"核实接手者将铜铃放在哪里"}
 ```
 
-缺口以 `review_gap` 传入获准的补查及后续复核，只用于本轮，不提供额外定位权限。关闭该开关后沿用仅含目标和可选来源的补查协议。关闭 `ENABLE_REVIEW_SEARCH` 则同时禁用空结果改写和反思补查。`ENABLE_LOCAL_RESELECTION` 默认关闭，单独控制最终漏选重选。
+缺口以 `review_gap` 传入本轮获准的修正及后续复核，不提供额外定位权限。核验失败时，`verification_issues` 区分缺少事实、位置不匹配、事件依据不足和引文超限。位置不符时附带目标编号、位置工具、起点类型和约束来源。关闭 `ENABLE_REPLAN_FEEDBACK` 后沿用仅含目标和可选来源的补查协议，同时关闭计划修正。关闭 `ENABLE_REVIEW_SEARCH` 则同时禁用空结果改写和反思补查。`ENABLE_LOCAL_RESELECTION` 默认关闭，单独控制最终漏选重选。
+
+`ENABLE_PLAN_REVISION=1` 默认开启。反思发现计划有误且有候选但无可选组时，可以请求下列操作。
+
+```json
+{"status":"REVISE_PLAN","missing_goal":1,"gap":"wrong_target","need":"核实交接对象，原问题没有询问首次提及"}
+```
+
+请求中不允许 `source` 或 `items`。规划器根据 `previous_plan` 和本轮上下文返回完整 `TaskPlan`，其中 `anchor` 固定为实际起点。修正不能撤销明确的位置证明要求。原计划不变则停止。否则保留原候选、来源和工具记录，重新执行分析、核验和反思。无论是否还有查找次数，修正计划都不再调用查找工具。
 
 #### 离线问答的证据选择
 

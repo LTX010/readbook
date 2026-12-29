@@ -4,6 +4,7 @@ import asyncio
 
 from ..contracts import QuestionRequest, QuestionTools, Rejected, ReviewResult, ToolAction
 from ..evidence.coverage import review_candidates, verify_group
+from ..evidence.positions import new_position_proof
 from ..evidence.verify import verify_selection
 from ..guardrails.budget import REQUEST_SECONDS
 from ..guardrails.scope import ScopeGuard
@@ -14,7 +15,7 @@ from ..observations import observer
 from ..tasks.question import asks_for_future, direct_tools, route
 from .fallback import MODEL_FAILURES, failure_code, restart_local, safety_failure
 from .local import bind_anchor, review_anchor, run_local
-from .planner import plan_step, understand
+from .planner import plan_step, revise_plan, understand
 from .reflection import analyze, reflect
 from .state import Session
 
@@ -57,13 +58,16 @@ async def correct_lookup(session, model, guard, goal, *, retry=None):
     )
     if retry and retry.gap:
         session.review_gap = retry.model_dump(include={"gap", "need", "source", "missing_goal"})
-    session.coverage = ReviewResult("not_applicable")
     action = await plan_step(session, model, guard, goal, source=source, rewrite_only=rewrite_only)
+    session.coverage = ReviewResult("not_applicable")
     if action is None:
         reason = "finish"
     elif (rewrite_only and not action.query_terms) or not execute_once(session, action, goal):
         reason = "duplicate"
     elif not session.observations[-1]["new_ids"]:
+        if not rewrite_only and new_position_proof(session):
+            session.record_review(stage, missing, reason="new_proof", goal=goal)
+            return True
         reason = "no_new_evidence"
     else:
         session.record_review(stage, missing, reason="new_evidence", goal=goal)
@@ -108,7 +112,10 @@ async def run_autonomous(session, model: AutonomousModel, guard: ScopeGuard):
         retry, spans = await reflect(session, model, guard, analysis)
         if retry is None:
             return spans
-        if not await correct_lookup(session, model, guard, retry.missing_goal, retry=retry):
+        if retry.status == "REVISE_PLAN":
+            if not await revise_plan(session, model, guard, retry):
+                return []
+        elif not await correct_lookup(session, model, guard, retry.missing_goal, retry=retry):
             return []
 
 

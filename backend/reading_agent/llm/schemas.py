@@ -63,9 +63,9 @@ Gap = Literal["missing_fact", "missing_link", "wrong_target", "position_mismatch
 
 
 class Reflection(Strict):
-    """Explicit citation decision or one missing goal to investigate."""
+    """A terminal decision, one lookup request or a revision on the current pool."""
 
-    status: Literal["EVIDENCE", "REPLAN", "INSUFFICIENT", "CONFLICT"]
+    status: Literal["EVIDENCE", "REPLAN", "REVISE_PLAN", "INSUFFICIENT", "CONFLICT"]
     items: list[Choice] = Field(default_factory=list, max_length=MAX_QUOTES)
     missing_goal: int | None = Field(default=None, ge=1, le=MAX_STEPS - 1)
     source: str = Field(default="", max_length=2)
@@ -81,14 +81,19 @@ class Reflection(Strict):
 
     @model_validator(mode="after")
     def check_fields(self):
+        if self.status == "REVISE_PLAN" and (
+            self.model_fields_set != {"status", "missing_goal", "gap", "need"}
+            or self.missing_goal is None
+        ):
+            raise ValueError("A plan revision can only describe a goal and its problem")
         if self.status in {"CONFLICT", "INSUFFICIENT"} and (
             self.items or self.source or self.missing_goal is not None
         ):
             raise ValueError("A terminal refusal cannot authorize another action")
         if {"gap", "need"} & self.model_fields_set and (
-            self.status != "REPLAN" or self.gap is None or not self.need
+            self.status not in {"REPLAN", "REVISE_PLAN"} or self.gap is None or not self.need
         ):
-            raise ValueError("Only a replan can give a complete evidence gap")
+            raise ValueError("Only a correction can give a complete evidence gap")
         return self
 
 
@@ -194,6 +199,24 @@ def reflection_schema(data):
         selection["$defs"]["Choice"]["properties"]["id"]["enum"] = choices
         schema["$defs"] = selection.pop("$defs")
         branches.append(selection)
+    if data.get("can_revise_plan"):
+        branches.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "status": {"type": "string", "enum": ["REVISE_PLAN"]},
+                    "missing_goal": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": len(data["goals"]),
+                    },
+                    "gap": {"type": "string", "enum": list(get_args(Gap))},
+                    "need": {"type": "string", "minLength": 1, "maxLength": 80},
+                },
+                "required": ["status", "missing_goal", "gap", "need"],
+            }
+        )
     if data["can_replan"]:
         retry = Reflection.model_json_schema()
         retry.pop("$defs")
@@ -242,6 +265,8 @@ def output_schema(model, data):
         fields["anchor"].pop("default", None)
         schema["properties"] = {"anchor": fields.pop("anchor"), **fields}
         schema["required"] = ["anchor", "intent", "goals"]
+        if "previous_plan" in data:
+            schema["properties"]["anchor"]["enum"] = [data["anchor"]]
     if model is Analysis:
         support = fields["support"]
         support["minItems"] = support["maxItems"] = len(data["goals"])

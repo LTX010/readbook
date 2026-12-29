@@ -117,9 +117,11 @@ def two_books(tmp_path):
     return tmp_path
 
 
-def test_v2_replan_and_preview(two_books, monkeypatch):
+@pytest.mark.parametrize("scenario", ["autonomousToolTrace", "revisedToolTrace"])
+def test_v2_replan_and_preview(two_books, monkeypatch, scenario):
     # Exercise a real index miss even after the new local event index became available.
     monkeypatch.setattr(Store, "events_ready", lambda self, scope: False)
+    revise = scenario == "revisedToolTrace"
 
     class Model(WorkflowStub):
         front = 0
@@ -134,15 +136,24 @@ def test_v2_replan_and_preview(two_books, monkeypatch):
             return []
 
         async def understand(self, data):
+            if revise and "previous_plan" not in data:
+                return {"intent": "first", "goals": ["首次出现"], "anchor": "林安"}
             return {"intent": "relations", "goals": ["交接"], "anchor": "林安"}
 
         async def act(self, data):
-            return {"tool": "person" if data["observations"] else "memory"}
+            return {"tool": "person" if revise or data["observations"] else "memory"}
 
         async def analyze(self, data):
             return {"support": [[i for i, text in data["evidence"].items() if "交给" in text]]}
 
         async def reflect(self, data):
+            if revise and data["can_revise_plan"]:
+                return {
+                    "status": "REVISE_PLAN",
+                    "gap": "wrong_target",
+                    "need": "重新理解交接对象",
+                    "missing_goal": 1,
+                }
             if not data["support"][0]:
                 return {
                     "status": "REPLAN",
@@ -154,7 +165,7 @@ def test_v2_replan_and_preview(two_books, monkeypatch):
             return {"status": "EVIDENCE", "items": [item]}
 
     app = create_app(two_books, model=Model(), samples=False)
-    run_reader(two_books, "autonomousToolTrace", app=app)
+    run_reader(two_books, scenario, app=app)
 
 
 def test_empty_tool_steps(two_books):

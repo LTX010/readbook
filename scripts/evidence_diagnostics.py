@@ -38,6 +38,7 @@ STAGE_CALLS = {
     "analyze": "analyze",
     "reflect": "reflect",
     "replan": "replan",
+    "revise_plan": "revise_plan",
     "reselect": "reselect",
 }
 OPERATIONS = tuple(STAGE_CALLS.values())
@@ -47,6 +48,7 @@ SELECTIONS = {"reflect", "reselect"}
 CORRECTION_CALLS = {
     "rewrite": "replan",
     "replan": "replan",
+    "revise_plan": "revise_plan",
     "analysis_repair": "analyze",
     "reselect": "reselect",
 }
@@ -86,6 +88,12 @@ REVIEW_CODES = {
     "budget",
     "finish",
     "no_new_evidence",
+    "new_proof",
+    "revise_plan",
+    "revised",
+    "unchanged_plan",
+    "citation_limit",
+    "event_proof",
     "goal_support",
     "stop",
     "incomplete_context",
@@ -724,7 +732,7 @@ def counts(rows):
 def corrections(rows, name):
     """Count requests and actual calls separately, even when the final answer was a refusal."""
     triggered = []
-    eligible = calls = resubmitted = added = rechecked = 0
+    eligible = calls = resubmitted = added = proofs = revised = rechecked = 0
     for row in rows:
         attempt = row["attempts"][0]
         if attempt["engine"] != "model":
@@ -747,6 +755,8 @@ def corrections(rows, name):
         triggered.append(row)
         calls += len(indices)
         added += any(v["reason"] == "new_evidence" for v in reviews)
+        proofs += any(v["reason"] == "new_proof" for v in reviews)
+        revised += any(v["reason"] == "revised" for v in reviews)
         resubmitted += any(v["reason"] == "resubmitted" for v in reviews)
         rechecked += any(c["operation"] == "reflect" for c in attempt["calls"][indices[0] + 1 :])
     return {
@@ -760,6 +770,8 @@ def corrections(rows, name):
         "unexpected_answers": sum(r["outcome"] == "unexpected_answer" for r in triggered),
         "blocked": sum("safety_block" in r["reasons"] for r in triggered),
         "new_evidence": added,
+        **({"new_proof": proofs} if name == "replan" else {}),
+        **({"revised": revised} if name == "revise_plan" else {}),
         "resubmitted": resubmitted,
         "reflected_after": rechecked,
     }

@@ -1,6 +1,7 @@
 """Mutable state is owned by one model or fallback attempt."""
 
 from copy import deepcopy
+from dataclasses import asdict
 from functools import cached_property
 from time import monotonic
 
@@ -147,6 +148,11 @@ class Session(EvidencePool):
         if not self.within_scope(self.spans.values(), self.scope.cursor):
             raise Rejected("invalid_source")
         return {
+            **(
+                {"verification_issues": [asdict(issue) for issue in self.coverage.issues]}
+                if self.coverage.issues and self.corrections.replan_feedback
+                else {}
+            ),
             **({"review_gap": self.review_gap.copy()} if self.review_gap else {}),
             "origins": {
                 eid: [list(o.dependencies) for o in self.visible_origins(eid, self.scope.cursor)]

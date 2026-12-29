@@ -20,6 +20,7 @@ class CorrectionSettings:
     local_reselection: bool
     analysis_repair: bool
     replan_feedback: bool
+    plan_revision: bool
 
     @classmethod
     def current(cls):
@@ -28,6 +29,7 @@ class CorrectionSettings:
             local_reselection=os.getenv("ENABLE_LOCAL_RESELECTION") == "1",
             analysis_repair=os.getenv("ENABLE_ANALYSIS_REPAIR", "1") == "1",
             replan_feedback=os.getenv("ENABLE_REPLAN_FEEDBACK", "1") == "1",
+            plan_revision=os.getenv("ENABLE_PLAN_REVISION", "1") == "1",
         )
 
 

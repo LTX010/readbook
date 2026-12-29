@@ -1,8 +1,8 @@
 """Validate the model's complete proof declarations before offering any correction."""
 
-from ..contracts import EvidenceGroup, Rejected, ReviewResult
+from ..contracts import EvidenceGroup, Rejected, ReviewResult, VerificationIssue
 from ..guardrails.budget import MAX_CITATIONS
-from .positions import positions_match
+from .positions import position_issue
 
 
 class DeclarationError(Rejected):
@@ -14,7 +14,7 @@ class DeclarationError(Rejected):
         self.goal = goal
 
 
-def declared_groups(session, analysis) -> tuple[EvidenceGroup, ...]:
+def review_declaration(session, analysis) -> ReviewResult:
     options = (analysis.support, *analysis.alternatives)
     context = set(analysis.context)
     # Check every referenced ID, including alternatives that won't be selected.
@@ -30,7 +30,7 @@ def declared_groups(session, analysis) -> tuple[EvidenceGroup, ...]:
     groups = []
     assignments = set()
     duplicate = None
-    blocked = False
+    issues = []
     for index, support in enumerate(options):
         if len(support) != len(session.plan.goals):
             raise DeclarationError("goal_count")
@@ -46,20 +46,26 @@ def declared_groups(session, analysis) -> tuple[EvidenceGroup, ...]:
             if index:
                 raise DeclarationError("incomplete_alternative")
             # A valid empty goal is a gap for reflection, not a syntax error.
+            issues.extend(
+                VerificationIssue("missing_fact", goal)
+                for goal, row in enumerate(rows, 1)
+                if not row
+            )
             continue
         if any(not row - context for row in rows):
             raise DeclarationError("context_only")
 
         ordered = tuple(sorted(required, key=session.spans.get))
         group = EvidenceGroup(ordered, tuple(i for i in ordered if i in context))
-        if not positions_match(session, support, group):
-            session.record_review(
-                "coverage", ReviewResult("unverified"), reason="position_mismatch"
-            )
-            blocked = True
-            continue
-        if len(group.display_ids) > MAX_CITATIONS:
-            blocked = True
+        issue = position_issue(session, support, group)
+        if issue is None and len(group.display_ids) > MAX_CITATIONS:
+            issue = VerificationIssue("citation_limit")
+        if issue:
+            if issue not in issues:
+                issues.append(issue)
+                session.record_review(
+                    "coverage", ReviewResult("unverified"), reason=issue.code, goal=issue.goal
+                )
             continue
         if group in groups:
             if rows not in assignments:
@@ -72,7 +78,10 @@ def declared_groups(session, analysis) -> tuple[EvidenceGroup, ...]:
     if duplicate:
         # Never return a locally normalized proof, including for an otherwise
         # valid primary with a malformed alternative.
-        if blocked or session.incomplete_context:
+        if issues or session.incomplete_context:
             raise DeclarationError("uncertified_group")
         raise duplicate
-    return tuple(groups)
+    if groups:
+        return ReviewResult("ready", groups=tuple(groups))
+    code = "missing_fact" if all(i.code == "missing_fact" for i in issues) else "unverified"
+    return ReviewResult(code, issues=tuple(issues))

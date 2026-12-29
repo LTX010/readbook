@@ -74,7 +74,12 @@ def test_default_workflow_uses_scoped_schemas_and_replans(tmp_path, monkeypatch)
                 for status in branch["properties"]["status"]["enum"]
             }
             if len(data["observations"]) == 1:
-                assert data["can_replan"] and allowed == {"REPLAN", "INSUFFICIENT", "CONFLICT"}
+                assert data["can_replan"] and allowed == {
+                    "REPLAN",
+                    "REVISE_PLAN",
+                    "INSUFFICIENT",
+                    "CONFLICT",
+                }
                 result = {
                     "status": "REPLAN",
                     "gap": "missing_link",

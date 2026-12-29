@@ -247,7 +247,9 @@ def test_no_model_success_from_renamed_rules(matrix, tmp_path):
     assert result["groups"][name]["model_skipped"] == 45
 
 
-@pytest.mark.parametrize("cause", ["analysis_repair", "rewrite", "replan", "reselect"])
+@pytest.mark.parametrize(
+    "cause", ["analysis_repair", "rewrite", "replan", "revise_plan", "reselect"]
+)
 def test_matrix_checks_correction_source_and_shared_slot(cause):
     from scripts.release_matrix import InvalidReport, check_corrections
 
@@ -255,6 +257,7 @@ def test_matrix_checks_correction_source_and_shared_slot(cause):
         "analysis_repair": ("analyze", "support", "analysis_repair"),
         "rewrite": ("act", "search", "review_search"),
         "replan": ("reflect", "REPLAN", "review_search"),
+        "revise_plan": ("reflect", "REVISE_PLAN", "plan_revision"),
         "reselect": ("reflect", "EVIDENCE", "local_reselection"),
     }[cause]
     flags = dict.fromkeys(diagnostics.FEATURES, True)
@@ -283,6 +286,9 @@ def test_matrix_checks_correction_source_and_shared_slot(cause):
         )
     with pytest.raises(InvalidReport, match="invalid_correction"):
         check_corrections({**attempt, "reviews": []}, flags)
-    if cause == "replan":
+    if cause in {"replan", "revise_plan"}:
         with pytest.raises(InvalidReport, match="wrong_feedback"):
             check_corrections(attempt, {**flags, "replan_feedback": False})
+    if cause == "revise_plan":
+        with pytest.raises(InvalidReport, match="lookup_after_plan_revision"):
+            check_corrections({**attempt, "steps": attempt["steps"] * 2}, flags)

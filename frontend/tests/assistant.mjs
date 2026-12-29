@@ -425,7 +425,7 @@ export async function autonomousToolTrace() {
   assert.match(trace, /模型复核与补查.*2 次查找/);
   assert.match(
     trace,
-    /理解问题与拆解任务.*分析证据.*复核证据.*重新规划.*核对出处/,
+    /理解问题与拆解任务.*分析证据.*复核证据.*选择补查方式.*核对出处/,
   );
   assert.match(trace, /查询长期记忆.*0 条原文.*查询人物/);
   assert.match(q(".assistant").textContent, /本机模型已就绪.*V2/);
@@ -434,6 +434,19 @@ export async function autonomousToolTrace() {
     () => q("dialog mark")?.textContent === transfer,
     "Verified source",
   );
+}
+
+export async function revisedToolTrace() {
+  fill(".find input", "林安把纸舟交给谁？");
+  await click("提问");
+  await wait(
+    () => q(".excerpt")?.textContent.includes(transfer),
+    "Verified quote after plan revision",
+  );
+  const trace = q(".toolTrace").textContent;
+  assert.match(trace, /模型修正计划与复核.*1 次查找/);
+  assert.match(trace, /复核证据.*修正问题理解与目标.*分析证据.*核对出处/);
+  assert.doesNotMatch(trace, /重新理解交接对象|首次出现|wrong_target/);
 }
 
 export async function emptyToolTrace() {

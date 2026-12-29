@@ -1,6 +1,9 @@
 """Let the model choose each lookup within an immutable, request-local scope."""
 
-from ..contracts import Rejected, Span, ToolAction
+from pydantic import ValidationError
+
+from ..contracts import Rejected, ReviewResult, Span, ToolAction
+from ..evidence.positions import preserves_positions
 from ..guardrails.actions import ActionScope
 from ..guardrails.scope import ScopeGuard
 from ..llm.provider import AutonomousModel
@@ -11,6 +14,14 @@ from ..tools.registry import READ_TOOLS, enabled_tools
 
 def capabilities(names):
     return {name: READ_TOOLS[name] for name in names}
+
+
+def validate_plan(raw):
+    plan = TaskPlan.model_validate(raw)
+    positions = {p.goal for p in plan.positions}
+    if len(positions) != len(plan.positions) or any(i > len(plan.goals) for i in positions):
+        raise Rejected("invalid_action")
+    return plan
 
 
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):
@@ -31,12 +42,9 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
         }
     )
     session.checkpoint(guard)
-    plan = TaskPlan.model_validate(raw)
+    plan = validate_plan(raw)
     if trace:
         trace.validated(plan.intent)
-    positions = {p.goal for p in plan.positions}
-    if len(positions) != len(plan.positions) or any(i > len(plan.goals) for i in positions):
-        raise Rejected("invalid_action")
     if tools.sel is None and plan.anchor:
         proposed = plan.anchor
         if proposed not in session.question or any(c.isspace() for c in proposed):
@@ -45,6 +53,42 @@ async def understand(session, model: AutonomousModel, guard: ScopeGuard):
         if start >= 0:
             session.tools = tools.focus(Span(start, start + len(proposed)))
     session.plan = plan
+
+
+async def revise_plan(session, model: AutonomousModel, guard: ScopeGuard, decision):
+    """Reread the question on a frozen pool. A plan revision grants no lookups."""
+    session.spend_correction(guard)
+    session.review_gap = decision.model_dump(include={"gap", "need", "missing_goal"})
+    session.record_review(
+        "plan",
+        ReviewResult("unverified", missing_facts=(decision.gap,)),
+        action="revise_plan",
+        eligible=True,
+        goal=decision.missing_goal,
+    )
+    # The effective anchor can differ from the initial proposal (e.g. a reader selection).
+    previous = session.plan.model_copy(update={"anchor": session.tools.term})
+    payload = {**session.payload(), "previous_plan": previous.model_dump(exclude={"anchor"})}
+    session.tools.calls.append("revise_plan")
+    if trace := observer.get():
+        trace.call("revise_plan")
+    try:
+        raw = await model.understand(payload)
+        session.checkpoint(guard)
+        revised = validate_plan(raw)
+    except ValidationError:
+        raise Rejected("invalid_action") from None
+    if revised.anchor != session.tools.term or not preserves_positions(session, revised):
+        raise Rejected("invalid_action")
+    if trace:
+        trace.validated(revised.intent)
+    if revised == previous:
+        session.record_review("plan", ReviewResult("unverified"), reason="unchanged_plan")
+        return False
+    session.plan = revised
+    session.coverage = ReviewResult("not_applicable")
+    session.record_review("plan", ReviewResult("ready"), reason="revised")
+    return True
 
 
 def task_payload(session):

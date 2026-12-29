@@ -5,7 +5,7 @@ from copy import deepcopy
 from pydantic import ValidationError
 
 from ..contracts import EvidenceGroup, Rejected, ReviewResult
-from ..evidence.declarations import DeclarationError, declared_groups
+from ..evidence.declarations import DeclarationError, review_declaration
 from ..guardrails.scope import ScopeGuard
 from ..llm.external import ExternalModel
 from ..llm.provider import AutonomousModel
@@ -73,7 +73,7 @@ async def analyze(session, model: AutonomousModel, guard: ScopeGuard) -> Analysi
         if trace:
             trace.validated("support")
         try:
-            groups = declared_groups(session, result)
+            review = review_declaration(session, result)
         except DeclarationError as exc:
             eligible = exc.code in {"duplicate_id", "duplicate_group"} and session.can_correct
             retry = (
@@ -100,7 +100,7 @@ async def analyze(session, model: AutonomousModel, guard: ScopeGuard) -> Analysi
             if exc.goal is not None:
                 feedback["goal"] = exc.goal
             continue
-        session.coverage = ReviewResult("ready" if groups else "missing_fact", groups=groups)
+        session.coverage = review
         if feedback:
             session.record_review("analysis_repair", session.coverage, reason="resubmitted")
         session.record_review("coverage", session.coverage)
@@ -139,6 +139,14 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
         intent=session.plan.intent,
         **analysis.model_dump(),
         can_replan=can_replan,
+        can_revise_plan=bool(
+            session.can_correct
+            and session.corrections.plan_revision
+            and session.corrections.replan_feedback
+            and session.spans
+            and not groups
+            and not session.incomplete_context
+        ),
         request_gap=session.corrections.replan_feedback,
         can_select=bool(groups) and not session.incomplete_context,
     )
@@ -149,6 +157,10 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
             code = "abstain" if decision.status == "INSUFFICIENT" else "conflict"
             session.record_review(operation, ReviewResult(code))
             return None, []
+        if decision.status == "REVISE_PLAN":
+            if not payload["can_revise_plan"] or decision.missing_goal > len(analysis.support):
+                raise Rejected("invalid_selection")
+            return decision, []
         if decision.status == "REPLAN":
             if (
                 decision.items
@@ -195,4 +207,5 @@ async def reflect(session, model: AutonomousModel, guard: ScopeGuard, analysis: 
         session.record_review(operation, review, action="reselect", eligible=True)
         payload["review"] = review.feedback()
         payload["can_replan"] = False
+        payload["can_revise_plan"] = False
         operation = "reselect"

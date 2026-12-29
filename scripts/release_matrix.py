@@ -157,6 +157,7 @@ def check_corrections(attempt, flags):
         "analysis_repair": "analysis_repair",
         "rewrite": "review_search",
         "replan": "review_search",
+        "revise_plan": "plan_revision",
         "reselect": "local_reselection",
     }
     for i, cause in causes:
@@ -174,7 +175,14 @@ def check_corrections(attempt, flags):
         )
         previous = calls[i - 1]
         review = triggers[0]
-        if cause == "replan":
+        if cause == "revise_plan":
+            require(
+                previous["operation"] == "reflect" and previous.get("decision") == "REVISE_PLAN",
+                "missing_plan_revision_decision",
+            )
+            require(flags["replan_feedback"] and bool(review["missing_facts"]), "wrong_feedback")
+            require(len(attempt["steps"]) == review["step"], "lookup_after_plan_revision")
+        elif cause == "replan":
             require(
                 previous["operation"] == "reflect" and previous.get("decision") == "REPLAN",
                 "missing_replan_decision",
@@ -207,7 +215,7 @@ def check_corrections(attempt, flags):
     )
     for i, call in enumerate(calls):
         op = call["operation"]
-        if op in {"replan", "reselect"} or (
+        if op in {"replan", "revise_plan", "reselect"} or (
             op == "analyze" and i and calls[i - 1]["operation"] == "analyze"
         ):
             require(call.get("correction"), "unattributed_correction")
@@ -351,7 +359,8 @@ def check_trace(row, case, actual, issues, engine, kind, flags):
             validate_time(stage["ms"])
         for selection in attempt["selections"]:
             require(
-                selection["decision"] in {"REPLAN", "CONFLICT", "INSUFFICIENT", "EVIDENCE"},
+                selection["decision"]
+                in {"REPLAN", "REVISE_PLAN", "CONFLICT", "INSUFFICIENT", "EVIDENCE"},
                 "invalid_decision",
             )
             expanded = [

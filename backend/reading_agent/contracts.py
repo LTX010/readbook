@@ -136,6 +136,17 @@ class QuestionRequest:
 
 
 @dataclass(frozen=True)
+class VerificationIssue:
+    """An actionable proof requirement. Never include model text or a new source."""
+
+    code: Literal["position_mismatch", "missing_fact", "citation_limit", "event_proof"]
+    goal: int | None = None
+    tool: Literal["first", "previous"] | None = None
+    target: Literal["anchor", "source"] | None = None
+    origin: Literal["question", "intent", "position"] | None = None
+
+
+@dataclass(frozen=True)
 class ReviewResult:
     code: Literal[
         "complete",
@@ -155,6 +166,7 @@ class ReviewResult:
     source_ids: tuple[str, ...] = ()
     allowed_actions: tuple[str, ...] = ()
     groups: tuple[EvidenceGroup, ...] = ()
+    issues: tuple[VerificationIssue, ...] = ()
 
     def feedback(self):
         return {

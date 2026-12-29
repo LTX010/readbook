@@ -7,10 +7,12 @@ from ..contracts import ToolAction
 from .prompts.workflow import (
     ACT,
     ANALYZE,
+    PLAN_FEEDBACK,
     POSITION_EVIDENCE,
     REFLECT,
     REPAIR_ANALYSIS,
     REPLAN_FEEDBACK,
+    REVISE_PLAN,
     UNDERSTAND,
 )
 from .schemas import Analysis, Reflection, TaskPlan
@@ -45,7 +47,8 @@ class WorkflowModel(ABC):
     async def foreground(self, schema, prompt, data, tokens): ...
 
     async def understand(self, data):
-        return await self.foreground(TaskPlan, UNDERSTAND, data, 240)
+        prompt = REVISE_PLAN if "previous_plan" in data else UNDERSTAND
+        return await self.foreground(TaskPlan, prompt, data, 240)
 
     async def act(self, data):
         return await self.foreground(ToolAction, ACT, data, 96)
@@ -58,7 +61,9 @@ class WorkflowModel(ABC):
 
     async def reflect(self, data):
         prompt = position_prompt(REFLECT, data)
-        if data["can_replan"] and data.get("request_gap", True):
+        if data.get("can_revise_plan"):
+            prompt += PLAN_FEEDBACK
+        if (data["can_replan"] or data.get("can_revise_plan")) and data.get("request_gap", True):
             prompt += REPLAN_FEEDBACK
         return await self.foreground(Reflection, prompt, data, 192)
 
