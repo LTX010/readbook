@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ...text import HEADING, sentences
+from ..guardrails.budget import MAX_QUOTES
 from ..language import DENY, UNCERTAIN, VERBS, label, normalize_item
 from .claim_context import QuoteIndex, complete_statement
 from .claim_rules import (
@@ -122,7 +123,8 @@ class InvalidEvent(ValueError):
     """An indexed fact failed independent source verification."""
 
 
-def _lookup(reader, prefix, term, quotes):
+def _lookup(reader, prefix, term, quotes, candidates=None):
+    ambiguous = False
     records = set()
     stream = _visible(prefix, term, quotes) if reader is visible_records else reader(prefix, term)
     for event in stream:
@@ -137,18 +139,25 @@ def _lookup(reader, prefix, term, quotes):
         if _claim(line) != event[3:]:
             raise InvalidEvent("unverified indexed event")
         if event.verb == "ambiguous":
-            if _conflicts(term, line):
+            if not _conflicts(term, line):
+                continue
+            ambiguous = True
+            if candidates is None:
                 return None
-            continue
-        # Recheck the source, including its roles and tone, before offering it to the agent.
-        if term not in (event.subject, event.object, event.item):
+        elif term not in (event.subject, event.object, event.item):
             raise InvalidEvent("unverified indexed event")
         records.add(event)
+        # Keep only source-checked observations. One overflow entry suffices
+        # to signal that the conflict could not fit in the candidate budget.
+        if candidates is not None and len(candidates) <= MAX_QUOTES:
+            candidates.add(event)
+    if ambiguous:
+        return None
     return sorted(records)
 
 
-def actor_events(reader, prefix, term):
-    records = _lookup(reader, prefix, term, QuoteIndex())
+def actor_events(reader, prefix, term, *, candidates=None):
+    records = _lookup(reader, prefix, term, QuoteIndex(), candidates)
     if records is None:
         return None
     return [
@@ -158,9 +167,9 @@ def actor_events(reader, prefix, term):
     ]
 
 
-def _transfers(reader, prefix, item, verb, all_steps):
+def _transfers(reader, prefix, item, verb, all_steps, candidates):
     quotes = QuoteIndex()
-    records = _lookup(reader, prefix, item, quotes)
+    records = _lookup(reader, prefix, item, quotes, candidates)
     path = [e for e in records or () if e.item == item]
     if not path or any(e.verb == UNCERTAIN_TRANSFER for e in path):
         return []
@@ -176,17 +185,18 @@ def _transfers(reader, prefix, item, verb, all_steps):
     if verb not in {"到", "给"} and any(e.verb not in allowed for e in selected):
         return []
     # Connecting two identical spellings across chapters requires a unique recipient.
-    if any(
-        _lookup(reader, prefix, person, quotes) is None
-        for person in dict.fromkeys(e.object for e in path[:-1])
-    ):
-        return []
+    for person in dict.fromkeys(e.object for e in path[:-1]):
+        related = set() if candidates is not None else None
+        if _lookup(reader, prefix, person, quotes, related) is None:
+            if candidates is not None:
+                candidates.update(related)
+            return []
     return selected
 
 
-def _person(reader, prefix, name, verb, item):
+def _person(reader, prefix, name, verb, item, candidates):
     quotes = QuoteIndex()
-    records = _lookup(reader, prefix, name, quotes)
+    records = _lookup(reader, prefix, name, quotes, candidates)
     if records is None:
         return []
     definitions = [e for e in records if e.verb == "alias"]
@@ -196,7 +206,7 @@ def _person(reader, prefix, name, verb, item):
     if len(others) != 1:
         return []
     other = others.pop()
-    linked = _lookup(reader, prefix, other, quotes)
+    linked = _lookup(reader, prefix, other, quotes, candidates)
     if linked is None or any(e.verb == "alias" and e not in definitions for e in linked):
         return []
 
@@ -260,11 +270,11 @@ def request(question, anchor=""):
     return Request(name, verb, item) if name else None
 
 
-def recall(reader, prefix, query):
+def recall(reader, prefix, query, *, candidates=None):
     """None delegates to normal search. An empty proof cannot establish a unique answer."""
     if query.by_item:
-        return _transfers(reader, prefix, query.item, query.verb, query.sequence)
-    return _person(reader, prefix, query.term, query.verb, query.item)
+        return _transfers(reader, prefix, query.item, query.verb, query.sequence, candidates)
+    return _person(reader, prefix, query.term, query.verb, query.item, candidates)
 
 
 def visible_records(prefix, term):

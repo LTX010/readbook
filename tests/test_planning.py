@@ -175,32 +175,32 @@ def test_http_decisions_follow_observed_person(tmp_path, who, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "action,reason",
+    "action",
     [
-        ({"tool": "open_file"}, "invalid_response"),
-        ({"tool": "search", "cursor": 999}, "invalid_response"),
-        ({"tool": "finish", "explanation": "秘密"}, "invalid_response"),
-        ({"tool": "search", "source": "E9", "term": "苏禾"}, "invalid_action"),
-        ({"tool": "first", "source": "E1", "term": "沈舟"}, "invalid_action"),
-        ({"tool": "first", "term": "秘密"}, "invalid_action"),
-        ({"tool": "finish", "source": "E1"}, "invalid_action"),
+        {"tool": "open_file"},
+        {"tool": "search", "cursor": 999},
+        {"tool": "finish", "explanation": "秘密"},
+        {"tool": "search", "source": "E9", "term": "苏禾"},
+        {"tool": "first", "source": "E1", "term": "沈舟"},
+        {"tool": "first", "term": "秘密"},
+        {"tool": "finish", "source": "E1"},
     ],
 )
-def test_bad_actions_restart_cleanly(book, action, reason):
+def test_forbidden_actions_stop_without_rule_retry(book, action):
     script = Script(FIRST, action)
     result = ask(book, script)
-    local = ask(book, None)
     assert len(script.requests) == 2
-    assert result["fallback"] == reason and result["engine"] == "rules"
-    assert result["steps"] == local["steps"] and result["items"] == local["items"]
+    assert not result["fallback"] and result["engine"] == "model"
+    assert not result["items"] and result["status"] == "INSUFFICIENT"
+    assert len(result["steps"]) == 1
     assert "秘密" not in str(result)
 
 
 @pytest.mark.parametrize("ids", [("E9",), ("E1", "E1")])
 def test_reject_invalid_final_ids(book, ids):
     result = ask(book, Script(FIRST, FOLLOW, FINISH, result=answer(*ids)))
-    assert result["fallback"] == "invalid_selection"
-    assert result["status"] == "RAW_ONLY"
+    assert not result["fallback"] and result["engine"] == "model"
+    assert result["status"] == "INSUFFICIENT" and not result["items"]
 
 
 def test_stop_conditions_and_budget(book):

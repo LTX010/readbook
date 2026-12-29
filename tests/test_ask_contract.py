@@ -219,14 +219,14 @@ def test_explicit_model_refusal_does_not_fall_back(book, model, entry):
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
 
 
-def test_duplicate_selection_restarts_rules_without_exposing_model_ids(book, model, entry):
+def test_duplicate_selection_stops_without_exposing_model_ids(book, model, entry):
     model.reflect.return_value["items"] *= 2
     result = book.ask(**entry)
     assert_scoped_workflow(model)
-    assert result["fallback"] == "invalid_selection"
-    assert (result["engine"], result["status"]) == ("rules", "RAW_ONLY")
-    assert result["steps"] == [PENDING, SEARCH_HIT] and result["items"] == [QUOTE]
-    assert result["tools"][-5:] == ["select", "fallback", "memory", "search", "verify"]
+    assert result["fallback"] is None
+    assert (result["engine"], result["status"]) == ("model", "INSUFFICIENT")
+    assert result["steps"] == [SEARCH_HIT] and result["items"] == []
+    assert result["tools"][-2:] == ["select", "verify"]
 
 
 def test_timeout_restarts_rule_steps_but_keeps_tool_history(book, model, entry):

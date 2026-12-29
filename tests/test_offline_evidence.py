@@ -173,10 +173,8 @@ def test_time_comparison_matches_event_not_just_the_name(ask):
 @pytest.mark.parametrize("use_model", [False, True])
 def test_departure_does_not_establish_arrival(ask, use_model):
     async def reflect(data):
-        return {
-            "status": "EVIDENCE",
-            "items": [{"id": eid, "kind": "QUOTE"} for eid in data["evidence"]],
-        }
+        assert any("发车" in quote for quote in data["evidence"].values())
+        return {"status": "INSUFFICIENT"}
 
     model = WorkflowStub(reflect=reflect) if use_model else None
     result = ask(

@@ -47,7 +47,11 @@ def test_default_workflow_uses_scoped_schemas_and_replans(tmp_path, monkeypatch)
             ids = list(data["evidence"])
             assert fields["support"]["items"]["items"]["enum"] == ids
             assert fields["support"]["items"]["maxItems"] == len(ids)
-            result = {"support": [ids if len(ids) == 2 else []]}
+            assert fields["alternatives"]["items"] == fields["support"]
+            assert fields["context"]["items"]["enum"] == ids
+            item = "雨伞" if "雨伞" in data["question"] else "车票"
+            matches = [eid for eid in ids if item in data["evidence"][eid]]
+            result = {"support": [matches if len(matches) == 2 else []]}
         else:
             assert name == "Reflection"
             allowed = {
@@ -58,6 +62,9 @@ def test_default_workflow_uses_scoped_schemas_and_replans(tmp_path, monkeypatch)
             if len(data["observations"]) == 1:
                 assert data["can_replan"] and allowed == {"REPLAN", "INSUFFICIENT", "CONFLICT"}
                 result = {"status": "REPLAN", "missing_goal": 1, "source": "E1"}
+            elif not all(data["support"]):
+                assert allowed == {"INSUFFICIENT", "CONFLICT"}
+                result = {"status": "INSUFFICIENT"}
             else:
                 assert not data["can_replan"] and allowed == {
                     "EVIDENCE",

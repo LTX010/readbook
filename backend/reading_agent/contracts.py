@@ -123,6 +123,8 @@ class ReviewResult:
         "conflict",
         "unverified",
         "not_applicable",
+        "safety_block",
+        "incomplete_context",
     ]
     missing_ids: tuple[str, ...] = ()
     missing_facts: tuple[str, ...] = ()

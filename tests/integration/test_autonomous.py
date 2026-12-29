@@ -132,7 +132,7 @@ def test_followup_budget_and_duplicate_stop(reader):
 def test_bad_reference_abandons_model_session(reader):
     model = Script([ROOT], [[[]]], [{**REPLAN, "source": "E9"}])
     result = ask(reader, model)
-    assert result["engine"] == "rules" and result["fallback"] == "invalid_action"
+    assert result["engine"] == "model" and not result["fallback"] and not result["items"]
     assert result["steps"][0]["ids"] == ["E1"]
     assert "replan" not in model.stages
 
@@ -215,11 +215,11 @@ def test_unfinished_memory_has_distinct_result_and_never_writes(reader):
     assert missing.execute(ToolAction(tool="memory"))["outcome"] == "miss"
 
 
-def test_repeat_during_decomposition_stops_without_an_extra_model_call(reader):
-    model = Script([ROOT, ROOT], [], [], ("第一问", "第二问"))
+def test_repeat_stops_retrieval_but_still_reviews_candidates(reader):
+    model = Script([ROOT, ROOT], [[["E1"], []]], [{"status": "INSUFFICIENT"}], ("第一问", "第二问"))
     result = ask(reader, model)
     assert result["status"] == "INSUFFICIENT" and not result["fallback"]
-    assert model.stages == ["understand", "act", "act"]
+    assert model.stages == ["understand", "act", "act", "analyze", "reflect"]
     assert len(result["steps"]) == 1
 
 
@@ -247,7 +247,7 @@ def test_chain_verification_is_independent_of_tool_choice(reader, tool):
     for item, expected in [("书", "EVIDENCE"), ("雨伞", "INSUFFICIENT")]:
         model = Script(
             [{"tool": tool}, {**NEXT_PERSON, "tool": tool}],
-            [[["E1"], ["E2"]]],
+            [[["E1"], ["E2"]] if item == "书" else [[], []]],
             [evidence("E1", "E2")],
             ("交付", "转交"),
         )
@@ -311,14 +311,8 @@ def test_issue_43_three_sources_and_rollback(tmp_path, selection):
             answer = asyncio.run(
                 agent.run(book["id"], book["revision"], selection, case["question"])
             )
-            # Both checkpoints must enter planning. The incomplete checkpoint
-            # stops at the coverage check, before any selection can hide the gap.
-            assert model.calls[:4] == ["understand", "act", "act", "act"]
-            if case["evidence"]:
-                assert model.calls[4:] == ["analyze", "reflect"]
-                assert model.selected[-1]
-            else:
-                assert not model.calls[4:] and model.selected == []
+            assert model.calls == ["understand", "act", "act", "act", "analyze", "reflect"]
+            assert bool(model.selected[-1]) == bool(case["evidence"])
             assert answer["engine"] == "model" and not answer["fallback"]
             assert [[item["start"], item["end"]] for item in answer["items"]] == case["evidence"]
             assert answer["status"] == ("EVIDENCE" if case["evidence"] else "INSUFFICIENT")

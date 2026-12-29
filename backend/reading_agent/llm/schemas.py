@@ -37,10 +37,15 @@ class TaskPlan(Strict):
     anchor: str = Field(default="", max_length=24)
 
 
-class Analysis(Strict):
-    """Candidate IDs per goal, in plan order. No free-form reasoning."""
+Support = Annotated[list[EvidenceIds], Field(max_length=MAX_STEPS - 1)]
 
-    support: list[EvidenceIds] = Field(max_length=MAX_STEPS - 1)
+
+class Analysis(Strict):
+    """Each row is conjunctive. Alternatives replace the entire matrix."""
+
+    support: Support
+    alternatives: list[Support] = Field(default_factory=list, max_length=2)
+    context: EvidenceIds = Field(default_factory=list)
 
 
 class Reflection(Strict):
@@ -117,7 +122,7 @@ def reflection_schema(data):
     """Offer only the fields used by a given terminal decision or replan."""
     branches = []
     schema = {"anyOf": branches}
-    if data["evidence"] and all(data["support"]):
+    if data["evidence"] and all(data["support"]) and data.get("can_select", True):
         choices = [*data["evidence"], *data.get("joint_candidates", {})]
         selection = Reflection.model_json_schema()
         fields = selection["properties"]
@@ -172,10 +177,12 @@ def output_schema(model, data):
         schema["properties"] = {"anchor": fields.pop("anchor"), **fields}
         schema["required"] = ["anchor", "intent", "goals"]
     if model is Analysis:
-        fields["support"]["minItems"] = fields["support"]["maxItems"] = len(data["goals"])
-        ids = fields["support"]["items"]
-        # A list of distinct IDs can never exceed the registered candidate count.
+        support = fields["support"]
+        support["minItems"] = support["maxItems"] = len(data["goals"])
+        ids = support["items"]
         ids["maxItems"] = len(data["evidence"])
         if data["evidence"]:
             ids["items"]["enum"] = list(data["evidence"])
+        fields["alternatives"]["items"] = deepcopy(support)
+        fields["context"] = deepcopy(ids)
     return schema

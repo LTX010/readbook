@@ -30,11 +30,20 @@ def literal_subject(question, prefix):
     return ""
 
 
+def position_lookup(question, anchor):
+    """Only a literal occurrence lookup needs a position certified by that tool."""
+    if not anchor:
+        return None
+    tail = direct.clean(question).removeprefix(anchor)
+    if direct.PREVIOUS_MENTION.fullmatch(tail):
+        return "previous"
+    if direct.POSITION_START.fullmatch(tail):
+        return "first"
+    return None
+
+
 def previous_lookup(question, anchor):
-    """Narrow the plan only for a standalone occurrence lookup."""
-    return bool(
-        anchor and direct.PREVIOUS_MENTION.fullmatch(direct.clean(question).removeprefix(anchor))
-    )
+    return position_lookup(question, anchor) == "previous"
 
 
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):

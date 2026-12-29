@@ -67,8 +67,9 @@ PowerShell 若不允许运行脚本，可在根目录直接执行 `.venv\Scripts
 ### 运行边界
 
 - [运行器](backend/reading_agent/runtime/orchestrator.py) 在本机问答中为模型排队、规划、分析、反思和补查共用 12 秒。请求期间进度变化会终止问答。明确拒答、冲突或校验不完整时显示依据不足。
-- [证据筛选](backend/reading_agent/evidence/checks/support.py) 用于离线普通问答、模型选证和失败后的本地重试。先检查候选原文能否支持问题，再按相关性选句。例如问页数时，只有书名或其他单位的数字不足以作答。没有合适的证据时返回 `INSUFFICIENT`，仍可用人物卡查看字面命中。
-- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。模型漏选关键环节且未能在本轮修正时返回依据不足。见[离线推理复评](eval/doupo/agent.md)。
+- [模型分析与反思](backend/reading_agent/runtime/reflection.py) 负责判断原句是否回答了每一问，核对同名、时间、归属和冲突。服务端验证编号、整组选择、来源与读点，按原文生成引文。模型可能选错真实存在的句子，请通过出处核对。
+- [离线证据筛选](backend/reading_agent/evidence/checks/support.py) 用于规则问答和服务故障后的独立规则会话。模型明确拒答、出现越权或伪造引用时直接停止。
+- [多段取证](backend/reading_agent/evidence/checks/joins.py) 支持部分需要联合核对的问法，如转交同一件物品、核对报价与出价人、沿别名查找后续行动。规则路径检查各段是否能连成完整证据。见[离线推理复评](eval/doupo/agent.md)。
 - [时间对照](backend/reading_agent/evidence/checks/comparison.py) 支持部分明确点出两份来源的问法。例如选中“列车”后问“车票和时刻表上列车到站时间一致吗？”。助手按事件查找两方记录，必要时沿已有引文补查一次，再展示原句供读者核对。
 - [多步查找](backend/reading_agent/runtime/state.py) 只在当前问题内保存证据与工具结果。每个模型会话合计最多执行 4 次查找，证据表最多 8 段、合计 2200 字符，最终引用最多 3 段。离线策略支持从明确关系追查对方的首次或上次提及、部分对白或另一条关系。遇到没有后续证据的分支会在预算内换人继续查找。
 - [BM25 全文检索](backend/bm25.py) 检索全部已读章节，结合问题关键词、同章对白和独立记录排序。索引仅驻留内存，进度前进时按需补扫，回退时按缩短的已读范围重建。规则问答和模型的 `search` 共用此路径，无需额外安装依赖。

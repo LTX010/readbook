@@ -18,8 +18,8 @@ class MemoryEdges(list):
         self.outcome = proof.outcome
 
 
-def event_edges(target, question, *, indexed):
-    proof = resolve(target, question, indexed=indexed)
+def event_edges(target, question, *, indexed, for_model=False):
+    proof = resolve(target, question, indexed=indexed, for_model=for_model)
     if (
         indexed
         and enabled()
@@ -30,13 +30,14 @@ def event_edges(target, question, *, indexed):
     ):
         # Multiple transfers may share a participant. Preserve individually
         # sourced facts even if a background language model missed a clause.
+        candidates = set() if for_model else None
         try:
-            related = actor_events(target.events, target.prefix, target.term)
+            related = actor_events(target.events, target.prefix, target.term, candidates=candidates)
         except InvalidEvent:
             related = []
             proof = Proof("error")
         if related is None:
-            proof = Proof("conflict")
+            proof = Proof("conflict", tuple(sorted(candidates or ())))
         elif related:
             target.calls.append("memory")
             facts = remembered_events(target.prefix, target.term, target.get_links)

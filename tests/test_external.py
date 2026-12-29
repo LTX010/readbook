@@ -74,6 +74,8 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
             edge = data["observations"][0]["links"][0]
             return reply({"tool": "relations", "source": edge["id"], "term": edge["object"]})
         if len(requests) == 4:
+            assert "alternatives" in system["content"] and "context" in system["content"]
+            assert data["origins"]["E2"] == [["E1"]]
             return reply({"support": [["E1"], ["E2"]]})
         assert data["support"] == [["E1"], ["E2"]]
         assert "INSUFFICIENT" in system["content"]
@@ -120,7 +122,9 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
         ("bad_id", "invalid_selection"),
     ],
 )
-def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failure, reason):
+def test_provider_errors_do_not_retry_forbidden_actions(
+    tmp_path, monkeypatch, caplog, failure, reason
+):
     enable(monkeypatch)
     calls = []
 
@@ -148,8 +152,12 @@ def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failur
     with TestClient(create_app(tmp_path, samples=False)) as c:
         path, body = prepare(c)
         result = c.post(path + "/ask", json=body).json()
-        assert result["engine"] == "rules" and result["fallback"] == reason
-        assert [i["text"] for i in result["items"]] == READ.splitlines()
+        if failure in {"bad_tool", "bad_id"}:
+            assert result["engine"] == "model" and result["fallback"] is None
+            assert result["status"] == "INSUFFICIENT" and not result["items"]
+        else:
+            assert result["engine"] == "rules" and result["fallback"] == reason
+            assert [i["text"] for i in result["items"]] == READ.splitlines()
         assert KEY not in str(result) and KEY not in caplog.text
         assert len(calls) == {"bad_id": 4, "bad_tool": 2}.get(failure, 1)
 
