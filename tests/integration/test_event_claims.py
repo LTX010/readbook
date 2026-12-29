@@ -19,6 +19,7 @@ from backend.reading_agent.memory.events import (
 from backend.reading_agent.runtime.state import Session
 from backend.storage import Store
 from backend.text import chunks
+from scripts.evidence_diagnostics import capture, reasons
 
 RESCUE = "青禾救下云枝。"
 LINK = "陆平的化名是青禾。"
@@ -66,6 +67,13 @@ class Selector:
         return {"support": [list(data["evidence"])]}
 
     async def reflect(self, data):
+        if any(step["outcome"] == "conflict" for step in data["observations"]):
+            if data["incomplete_context"]:
+                assert not data["can_select"]
+            else:
+                assert RESCUE in data["evidence"].values() and LINK in data["evidence"].values()
+                assert len(data["evidence"]) == 3
+            return {"status": "CONFLICT"}
         if not data.get("joint_candidates"):
             return {"status": "INSUFFICIENT"}
         return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
@@ -305,3 +313,87 @@ def test_a_quoted_action_cannot_be_linked_to_a_real_identity(store, suffix):
     for tool in (None, "memory", "search"):
         assert not ask(store, key, tool=tool)
     assert not list(store.events(store.visible(key, 1), "云枝"))
+
+
+@pytest.mark.parametrize("tool", ["memory", "search"])
+def test_invalid_event_stops_before_model_analysis(store, tool):
+    key = add(store, RESCUE + "\n" + LINK)
+    with store.db:
+        store.db.execute(
+            "UPDATE events SET kind='REPORTED' WHERE start=0 AND event_version=?", (EVENT_VERSION,)
+        )
+    agent = ReadingAgent(store, Selector(tool))
+    result = asyncio.run(agent.run(key, 1, None, WHO))
+    assert not result["fallback"] and result["engine"] == "model"
+    if tool == "memory":
+        assert not result["items"] and "analyze" not in result["tools"]
+    else:
+        # A fresh literal search is independently grounded and never reads the damaged row.
+        assert [q["text"] for q in result["items"]] == [RESCUE, LINK]
+
+
+def test_incomplete_memory_conflict_cannot_authorize_a_one_sided_answer(store, monkeypatch):
+    key = add(store, RESCUE + "\n" + LINK + "\n陆平否认青禾是自己的化名。")
+    # The first step reserves half of the quote budget for follow-ups.
+    monkeypatch.setattr("backend.reading_agent.guardrails.budget.MAX_QUOTES", 2)
+
+    class Partial(Selector):
+        async def reflect(self, data):
+            assert data["incomplete_context"] and not data["can_select"]
+            return {"status": "EVIDENCE", "items": [{"id": "E1", "kind": "QUOTE"}]}
+
+    result = asyncio.run(ReadingAgent(store, Partial("memory")).run(key, 1, None, WHO))
+    assert "reflect" in result["tools"] and not result["items"] and not result["fallback"]
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("overflow", [False, True])
+def test_replan_must_recover_all_conflict_passages(store, monkeypatch, selected, overflow):
+    monkeypatch.setenv("ENABLE_REVIEW_SEARCH", "1")
+    lines = [
+        "此前，钱雨把银铃交给韩宁。",
+        "上午九点，韩宁把银铃交给周山。",
+        "上午十点，周山把银铃交给陆平。",
+        "上午十一点，陆平把银铃交给林成。",
+        "下午两点，林成把银铃交给姚春。",
+    ]
+    if overflow:
+        lines.extend(
+            [
+                "姚春把银铃交给许林。",
+                "许林把银铃交给江山。",
+                "江山把银铃交给杨海。",
+                "杨海把银铃交给张明。",
+            ]
+        )
+    text = "\n".join(lines)
+    start = text.index("银铃")
+    selection = Span(start, start + 2) if selected else None
+    key = add(store, text)
+
+    class Recheck(Selector):
+        async def act(self, data):
+            return {"tool": "search" if data["observations"] else "memory"}
+
+        async def analyze(self, data):
+            return {"support": [["E5"] if "E5" in data["evidence"] else []]}
+
+        async def reflect(self, data):
+            if data["can_replan"]:
+                assert len(data["evidence"]) == 4 and data["incomplete_context"]
+                assert not data["can_select"]
+                return {"status": "REPLAN", "missing_goal": 1}
+            assert len(data["evidence"]) == (8 if overflow else 5)
+            assert data["incomplete_context"] is overflow
+            if overflow:
+                assert not data["can_select"]
+                return {"status": "INSUFFICIENT"}
+            assert data["can_select"]
+            return {"status": "EVIDENCE", "items": [{"id": "E5", "kind": "QUOTE"}]}
+
+    with capture() as trace:
+        out = asyncio.run(ReadingAgent(store, Recheck("memory")).run(key, 1, selection, LAST))
+    trace.finish(out)
+    assert ("incomplete_context" in reasons(trace, "mock", [], True, None)) is overflow
+    assert [s["tool"] for s in out["steps"]] == ["memory", "search"]
+    assert [q["text"] for q in out["items"]] == ([] if overflow else [lines[4]])

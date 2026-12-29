@@ -122,6 +122,9 @@ def test_local_and_model_paths_receive_distant_evidence_within_budget(tmp_path):
     selection = Span(a, a + 2)
 
     class Model(WorkflowStub):
+        async def analyze(self, payload):
+            return {"support": [[k for k, quote in payload["evidence"].items() if quote == fact]]}
+
         async def reflect(self, payload):
             pool = payload["evidence"]
             assert len(pool) <= 8 and sum(map(len, pool.values())) <= 2200

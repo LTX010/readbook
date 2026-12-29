@@ -74,6 +74,8 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
             edge = data["observations"][0]["links"][0]
             return reply({"tool": "relations", "source": edge["id"], "term": edge["object"]})
         if len(requests) == 4:
+            assert "alternatives" in system["content"] and "context" in system["content"]
+            assert data["origins"]["E2"] == [["E1"]]
             return reply({"support": [["E1"], ["E2"]]})
         assert data["support"] == [["E1"], ["E2"]]
         assert "INSUFFICIENT" in system["content"]
@@ -120,7 +122,9 @@ def test_foreground_only_and_multi_step(tmp_path, monkeypatch, caplog):
         ("bad_id", "invalid_selection"),
     ],
 )
-def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failure, reason):
+def test_provider_errors_do_not_retry_forbidden_actions(
+    tmp_path, monkeypatch, caplog, failure, reason
+):
     enable(monkeypatch)
     calls = []
 
@@ -148,10 +152,52 @@ def test_provider_errors_fall_back_locally(tmp_path, monkeypatch, caplog, failur
     with TestClient(create_app(tmp_path, samples=False)) as c:
         path, body = prepare(c)
         result = c.post(path + "/ask", json=body).json()
-        assert result["engine"] == "rules" and result["fallback"] == reason
-        assert [i["text"] for i in result["items"]] == READ.splitlines()
+        if failure in {"bad_tool", "bad_id"}:
+            assert result["engine"] == "model" and result["fallback"] is None
+            assert result["status"] == "INSUFFICIENT" and not result["items"]
+        else:
+            assert result["engine"] == "rules" and result["fallback"] == reason
+            assert [i["text"] for i in result["items"]] == READ.splitlines()
         assert KEY not in str(result) and KEY not in caplog.text
         assert len(calls) == {"bad_id": 4, "bad_tool": 2}.get(failure, 1)
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize(
+    "analysis,blocked",
+    [
+        ({"support": [["E9"]], "context": None}, True),
+        ({"support": [["E9"]], "explanation": "extra"}, True),
+        ({"support": [["E1"]], "alternatives": [[["E9"]]], "context": None}, True),
+        ({"support": None, "context": ["E9"]}, True),
+        ({"support": [["E1"]], "context": None}, False),
+    ],
+)
+def test_unregistered_id_takes_priority_over_format_error(
+    tmp_path, monkeypatch, direct, analysis, blocked
+):
+    enable(monkeypatch)
+    responses = iter([{"intent": "search", "goals": ["收信人"]}, {"tool": "relations"}, analysis])
+
+    async def handle(transport, request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        result = next(responses)
+        if result is analysis:
+            assert list(data["evidence"]) == ["E1"]
+        return reply(result)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    with TestClient(create_app(tmp_path, samples=False)) as client:
+        path, body = prepare(client)
+        if direct:
+            del body["selection"]
+        out = client.post(path + "/ask", json=body).json()
+    if blocked:
+        assert out["status"] == "INSUFFICIENT" and not out["items"]
+        assert out["engine"] == "model" and out["fallback"] is None
+    else:
+        assert out["engine"] == "rules" and out["fallback"] == "invalid_response"
+        assert out["status"] == "RAW_ONLY"
 
 
 def test_private_file_and_explicit_opt_in(tmp_path, monkeypatch):

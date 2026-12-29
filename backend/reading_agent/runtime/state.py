@@ -17,6 +17,7 @@ from ..evidence.pool import EvidencePool
 from ..guardrails.actions import authorize, resolve
 from ..guardrails.budget import MAX_CHARS, MAX_CITATIONS, MAX_QUOTES, MAX_STEPS, search_window
 from ..guardrails.scope import check_before_send
+from ..language import VERBS
 from ..llm.schemas import TaskPlan
 from ..observations import observer
 from ..tasks.question import followup, needs_third_lookup, route
@@ -31,6 +32,7 @@ class Session(EvidencePool):
         self.plan: TaskPlan | None = None
         self.replans = 0
         self.corrections_closed = False
+        self._conflicts: dict[str, set[tuple[int, int]]] = {}
         self.question = question
         self.cleaned_question = direct.clean(question)
         self.role = direct.role_query(self.cleaned_question)
@@ -81,6 +83,15 @@ class Session(EvidencePool):
         trace.record_review(event)
 
     @property
+    def incomplete_context(self):
+        # The per-step window can omit a passage that a later lookup registers.
+        # Check every affected anchor against the full pool, including overflow.
+        return any(
+            len(spans) < 2 or not spans.issubset(self.spans.values())
+            for spans in self._conflicts.values()
+        )
+
+    @property
     def remaining(self):
         if len(self.spans) >= MAX_QUOTES or self.chars >= MAX_CHARS:
             return 0
@@ -91,7 +102,14 @@ class Session(EvidencePool):
         return self.tools.prefix.text[a:b]
 
     def _context(self):
+        if not self.within_scope(self.spans.values(), self.scope.cursor):
+            raise Rejected("invalid_source")
         return {
+            "origins": {
+                eid: [list(o.dependencies) for o in self.visible_origins(eid, self.scope.cursor)]
+                for eid in self.spans
+            },
+            "incomplete_context": self.incomplete_context,
             "anchor": self.tools.term,
             "question": self.question,
             "remaining": self.remaining,
@@ -108,19 +126,18 @@ class Session(EvidencePool):
 
     def expand_selection(self, ids, groups: dict[str, EvidenceGroup]):
         # Expand only explicitly selected groups. Do not add missing evidence.
-        expanded = []
-        displayed = 0
-        for item in ids:
-            if item in groups:
-                group = groups[item]
-                expanded.extend(group.required_ids)
-                displayed += len(group.display_ids)
-            else:
-                expanded.append(item)
-                displayed += 1
-        if displayed > MAX_CITATIONS:
+        if any(item in groups for item in ids):
+            if len(ids) != 1:
+                raise Rejected("invalid_selection")
+            ids = groups[ids[0]].required_ids
+        spans = self.select(ids, limit=MAX_QUOTES)
+        chosen = set(ids)
+        if len(chosen) > MAX_CITATIONS and not any(
+            chosen <= set(group.required_ids) and len(group.display_ids) <= MAX_CITATIONS
+            for group in groups.values()
+        ):
             raise Rejected("invalid_selection")
-        return self.select(expanded, limit=MAX_QUOTES), set(expanded)
+        return spans, chosen
 
     def selection_payload(self):
         payload = self._context()
@@ -183,6 +200,7 @@ class Session(EvidencePool):
                 single=single,
                 plain=plain,
                 window=window,
+                for_model=self.plan is not None,
             )
         else:
             edges = []
@@ -190,6 +208,8 @@ class Session(EvidencePool):
         if proof is not None and proof.outcome != "not_applicable":
             self.event_proof = proof
         self.checkpoint()
+        if self.plan is not None and getattr(edges, "outcome", None) == "error":
+            raise Rejected("invalid_source")
         if target.prefix.scope != self.scope:
             raise Rejected("invalid_action")
         ids = self.register_evidence(
@@ -213,12 +233,27 @@ class Session(EvidencePool):
             step["outcome"] = outcome
         elif name == "memory" and not ids and not target.memory_ready():
             step["outcome"] = "not_ready"
-        if name in {"relations", "memory"}:
-            step["links"] = [
-                {**{k: edge[k] for k in ("subject", "predicate", "object")}, "id": ids[span]}
-                for edge in edges
-                if (span := (edge["start"], edge["end"])) in ids
-            ]
+        if self.plan is not None and outcome == "conflict":
+            self._conflicts.setdefault(target.term, set()).update(spans)
+        if name in {"relations", "memory"} and outcome != "conflict":
+            step["links"] = []
+            for edge in edges:
+                eid = ids.get((edge["start"], edge["end"]))
+                if not eid:
+                    continue
+                # Indexed event proofs have already been checked against their
+                # source. Ordinary relation rows must also be literal before send.
+                if self.plan is not None and proof is None:
+                    line = self.quote(eid)
+                    if edge.get("predicate") not in VERBS or any(
+                        not isinstance(edge.get(k), str) or not edge[k] or edge[k] not in line
+                        for k in ("subject", "object")
+                    ):
+                        raise Rejected("invalid_source")
+                step["links"].append(
+                    {"id": eid, **{k: edge[k] for k in ("subject", "predicate", "object")}}
+                )
+
         self.observations.append(step)
         if trace := observer.get():
             hits = tuple(

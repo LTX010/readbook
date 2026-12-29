@@ -98,7 +98,9 @@ def test_score_requirement_cannot_become_a_measurement(tmp_path, term, use_model
         store.progress(key, Change(revision=0, cursor=len(body), confirm=True))
 
         async def reflect(data):
-            assert not is_requirement
+            assert set(data["evidence"].values()) == set(lines)
+            if is_requirement:
+                return {"status": "INSUFFICIENT"}
             return {"status": "EVIDENCE", "items": [{"id": "G1", "kind": "QUOTE"}]}
 
         model = WorkflowStub(reflect=reflect) if use_model else None
@@ -197,7 +199,13 @@ def test_unproven_pairs_do_not_pass_as_joint_or_keyword_evidence(story, term, qu
         ids = data["evidence"]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
 
-    result = run(WorkflowStub(reflect=reflect))
+    async def analyze(data):
+        assert all(line in text for line in data["evidence"].values())
+        return {"support": [[]]}
+
+    model = WorkflowStub(reflect=reflect)
+    model.analyze = analyze
+    result = run(model)
     assert result["engine"] == "model" and result["status"] == "INSUFFICIENT"
 
 
@@ -215,14 +223,18 @@ def test_plain_search_preserves_followup_budget(story):
     assert session.remaining > 0
 
 
-def test_repeated_search_without_verified_group_stops_before_selection(story):
+def test_repeated_search_closes_corrections_and_allows_refusal(story):
     _, run = story("余青是裁缝。", "余青", "余青是什么人？")
     actions = iter([{"tool": "search"}, {"tool": "search", "term": "余青"}])
 
     async def act(payload):
         return next(actions)
 
-    out = run(WorkflowStub(act=act, steps=2))
+    async def refuse(data):
+        assert not data["can_replan"]
+        return {"status": "INSUFFICIENT"}
+
+    out = run(WorkflowStub(act=act, reflect=refuse, steps=2))
     assert out["engine"] == "model" and out["fallback"] is None
     assert len(out["steps"]) == 1
     assert out["tools"].count("search") == 1 and "select" not in out["tools"]

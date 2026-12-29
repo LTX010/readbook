@@ -30,11 +30,28 @@ def literal_subject(question, prefix):
     return ""
 
 
+def position_lookup(question, anchor):
+    """Only a literal occurrence lookup needs a position certified by that tool."""
+    if not anchor:
+        return None
+    # The subject may precede or follow the position phrase. Match only the
+    # literal anchor so a second question or a different subject stays intact.
+    subject = rf'[“「"]?{re.escape(anchor)}[”」"]?'
+    q = direct.clean(question)
+    tail = re.sub(rf"^{subject}", "", q, count=1).strip()
+    position = direct.POSITION_START.match(tail)
+    if not position:
+        return None
+    suffix = tail[position.end() :].strip()
+    if tail == q:
+        suffix = re.sub(rf"^[了的]?{subject}", "", suffix, count=1).strip()
+    if not re.fullmatch(r"[了的]?(?:是?在哪[里儿]?|在何处)?呢?", suffix):
+        return None
+    return "previous" if direct.PREVIOUS_MENTION.fullmatch(position[0]) else "first"
+
+
 def previous_lookup(question, anchor):
-    """Narrow the plan only for a standalone occurrence lookup."""
-    return bool(
-        anchor and direct.PREVIOUS_MENTION.fullmatch(direct.clean(question).removeprefix(anchor))
-    )
+    return position_lookup(question, anchor) == "previous"
 
 
 async def understand(session, model: AutonomousModel, guard: ScopeGuard):

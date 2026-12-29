@@ -135,9 +135,15 @@ def test_selection_is_not_extended_and_bad_plans_start_over(ask, mode):
         }[mode]
         return {"status": "EVIDENCE", "items": [{"id": i, "kind": "QUOTE"} for i in ids]}
 
-    result = ask(FIRST + GAP + SECOND, model=WorkflowStub(act=act, reflect=reflect, steps=3))
-    assert result["fallback"] == {"invalid": "invalid_action", "timeout": "timeout"}.get(mode)
-    if mode in {"first", "last"}:
+    async def analyze(data):
+        ids = {line: i for i, line in data["evidence"].items()}
+        return {"support": [[ids[FIRST]], [ids[SECOND]], [ids[SECOND]]]}
+
+    adapter = WorkflowStub(act=act, reflect=reflect, steps=3)
+    adapter.analyze = analyze
+    result = ask(FIRST + GAP + SECOND, model=adapter)
+    assert result["fallback"] == ("timeout" if mode == "timeout" else None)
+    if mode in {"first", "last", "invalid"}:
         assert result["status"] == "INSUFFICIENT"
     else:
         assert [item["text"] for item in result["items"]] == [FIRST, SECOND]

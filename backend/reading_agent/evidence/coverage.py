@@ -1,4 +1,4 @@
-"""Read-only review of all registered passages before any V2 citation decision."""
+"""Semantic review for offline answers and independent rule retries."""
 
 from ..contracts import EvidenceGroup, ReviewResult
 from ..guardrails.budget import MAX_CITATIONS

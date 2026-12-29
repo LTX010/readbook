@@ -75,6 +75,11 @@ REVIEW_CODES = {
     "no_new_evidence",
     "goal_support",
     "stop",
+    "incomplete_context",
+    "safety_block",
+    "invalid_action",
+    "invalid_selection",
+    "invalid_source",
 }
 
 
@@ -274,6 +279,9 @@ class RequestTrace:
         for key in ("remaining", "remaining_chars", "remaining_quotes", "eligible", "elapsed_ms"):
             if isinstance(event.get(key), (int, float)):
                 review[key] = event[key]
+        if review["code"] == "safety_block":
+            self._end_call()
+            self.attempts[-1]["failure"] = review["reason"]
         self.attempts[-1]["reviews"].append(review)
 
     def stage(self, name, spans):
@@ -384,6 +392,11 @@ def reasons(trace, requested, required, covered, rejected_at):
     if len(trace.attempts) > 1:
         yield "fallback"
     last = trace.attempts[-1]
+    if any(r["code"] == "safety_block" for r in last["reviews"]):
+        yield "safety_block"
+        return
+    if any(r["code"] == "incomplete_context" for r in last["reviews"]):
+        yield "incomplete_context"
     if any(c.get("decision") == "CONFLICT" for c in last["calls"]):
         yield "model_conflict"
     selected = last.get("selection")
@@ -399,6 +412,10 @@ def reasons(trace, requested, required, covered, rejected_at):
             yield "selection_incomplete"
     if rejected_at:
         yield "verification_rejected"
+    elif selected and selected["decision"] == "EVIDENCE" and trace.stages:
+        final = trace.stages[-1]["spans"]
+        if final and set(final) != set(required):
+            yield "model_citation_mismatch"
 
 
 class Diagnostics:

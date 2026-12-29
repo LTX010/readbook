@@ -274,22 +274,6 @@ def attributed_reply(text, start, term, sentence):
     )
 
 
-def linked_positions(session, quotes):
-    """A position lookup about a different person needs both ends of the link."""
-    linked = set()
-    for step in session.observations:
-        if not step["source"] or step["tool"] not in {"first", "previous"}:
-            continue
-        source = session.spans[step["source"]]
-        if source not in quotes or session.tools.term not in quotes[source]:
-            continue
-        for eid in step["ids"]:
-            target = session.spans[eid]
-            if target != source and target in quotes and step["term"] in quotes[target]:
-                linked.update((source, target))
-    return linked
-
-
 INTERROGATIVE = re.compile("谁|哪|什么|几|何时|何处|如何|怎么|多少|多久|是否|为何|为什么|有没有")
 OCCUPATION = re.compile("职业|职位|职务|岗位")
 ROLE_DESCRIPTION = re.compile(r"担任|任职|从事|出任|职业是|\w[师员匠工医长手]")
@@ -351,8 +335,8 @@ def covers_questions(session, quotes):
     return True
 
 
-def select_evidence(session, spans, *, model=False, direct=False):
-    """Only remove unsupported spans. Never expand a model selection."""
+def select_evidence(session, spans, *, direct=False):
+    """Select supported spans for an offline request."""
     term, question = session.tools.term, session.question
     text = session.tools.prefix.text
     quotes = {span: text[span[0] : span[1]] for span in spans}
@@ -375,24 +359,19 @@ def select_evidence(session, spans, *, model=False, direct=False):
             checks.append(lambda line: other[1] in line)
     focus = FILLERS.sub(" ", question.replace(term, " ") if term else question)
     words = set(re.findall(r"(?=(\w\w))", focus))
-    linked = set()
-    if model and not checks and re.search("出现|提到|提及|登场", question):
-        linked = linked_positions(session, quotes)
     dialogue = bool(re.search("说[了过]什么", question)) and not needs_explanation(question)
     eligible = []
     seen = set()
     for span, quote in quotes.items():
-        if quote in seen and span not in linked:
+        if quote in seen:
             continue
         seen.add(quote)
         # Test one statement at a time so a different event in the same paragraph
         # cannot provide the missing attribute. Preserve the original citation.
         scores = []
         for sentence in statements(quote, dialogue=dialogue):
-            if (
-                term not in sentence
-                and span not in linked
-                and not (creator and attributed_reply(text, span[0], term, sentence))
+            if term not in sentence and not (
+                creator and attributed_reply(text, span[0], term, sentence)
             ):
                 continue
             if not all(test(sentence) for test in checks):
@@ -403,7 +382,7 @@ def select_evidence(session, spans, *, model=False, direct=False):
             # and one common phrase, even if an attribute (e.g. a number) fits.
             if direct and term and len(words) >= 10 and score * 3 < len(words):
                 continue
-            if score or checks or span in linked or "发生了什么" in question:
+            if score or checks or "发生了什么" in question:
                 scores.append(score)
         if scores:
             eligible.append((max(scores), span))
@@ -412,7 +391,7 @@ def select_evidence(session, spans, *, model=False, direct=False):
     # A local search arrives in BM25 order. For single facts, break ties on
     # statement-level coverage by relevance instead of returning every tie.
     multi = re.search("哪些|分别|各自|所有|说[过了]什么|谁.*谁", question)
-    if not model and not creator and not multi:
+    if not creator and not multi:
         return [max(eligible, key=lambda item: item[0])[1]]
     eligible.sort(reverse=True)
-    return [span for score, span in eligible if model or creator or score == eligible[0][0]][:3]
+    return [span for score, span in eligible if creator or score == eligible[0][0]][:3]

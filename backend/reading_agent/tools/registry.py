@@ -9,10 +9,20 @@ from .events import event_edges
 READ_TOOLS = ("search", "person", "relations", "memory")
 
 
-def lookup(target, name, *, question, relation_question, single, plain, window: SearchWindow):
+def lookup(
+    target,
+    name,
+    *,
+    question,
+    relation_question,
+    single,
+    plain,
+    window: SearchWindow,
+    for_model=False,
+):
     edges = []
     if name in {"memory", "search"} and target.term:
-        result = event_edges(target, question, indexed=name == "memory")
+        result = event_edges(target, question, indexed=name == "memory", for_model=for_model)
         if result is not None:
             return [(e["start"], e["end"]) for e in result], result
     if plain and name == "search":

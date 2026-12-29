@@ -41,7 +41,7 @@ $env:LLM_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "API Key" 
 1. 打开 [健康检查](http://127.0.0.1:8765/api/health)。`external: true` 表示已加载配置。启动时不会发起付费试问，也不依赖 `GET /models`。健康检查不能验证额度、鉴权或模型权限。
 2. 在样书《雾港来信》中读到第一章末尾，待进度自动记录后，选中“陆桥”，在“问前文”里问“陆桥把信交给谁？”。首次、上次提及也可能触发模型调用。明确询问后文的请求在本机拦截。
 3. 查看回答下方的工具记录或 `POST /api/books/{id}/ask` 的返回。`engine=model` 且 `fallback=null` 表示模型完成了决策。证据不足时仍可能返回 `INSUFFICIENT`。
-4. `fallback=unavailable` 时检查地址、密钥、模型权限、限流和 JSON 模式支持。遇到 `invalid_response` 时核对模型是否返回规范的 JSON 对象。`timeout` 表示超时，排队、理解、动作、分析、反思和补查合计限时 12 秒。失败时重新在本机查询，不会切换至其他服务商。配置缺失或格式无效时，应用在启动阶段报错。
+4. `fallback=unavailable` 时检查地址、密钥、模型权限、限流和 JSON 模式支持。遇到 `invalid_response` 时核对模型是否返回规范的 JSON 对象。`timeout` 表示超时，排队、理解、动作、分析、反思和补查合计限时 12 秒。传输、超时或普通格式错误时最多重新在本机查询一次。越权动作、伪造编号和明确拒答均直接停止。不会切换至其他服务商。配置缺失或格式无效时，应用在启动阶段报错。
 
 ## 发送内容与费用
 

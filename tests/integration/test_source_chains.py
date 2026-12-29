@@ -115,6 +115,8 @@ class SingleChoice:
 
     async def reflect(self, payload):
         self.selects += 1
+        if self.eid is None:
+            return {"status": "INSUFFICIENT"}
         return {
             "status": "EVIDENCE",
             "items": [{"id": self.eid if self.selects == 1 else "G1", "kind": "QUOTE"}],
@@ -143,7 +145,7 @@ def test_most_recent_transfer_is_not_a_mention(tmp_path, monkeypatch, enabled, s
 
 
 def test_planner_must_keep_specific_item(tmp_path):
-    result = replay(tmp_path, TRANSFERS, LAST, SingleChoice("钥匙", "previous"))
+    result = replay(tmp_path, TRANSFERS, LAST, SingleChoice("钥匙", "previous", None))
     assert result["status"] == "INSUFFICIENT" and not result["items"] and not result["fallback"]
 
 
@@ -152,14 +154,14 @@ def test_short_item_lookup_excludes_unrelated_transfers(tmp_path):
     # selectable copper-key record and inventing it must abandon the attempt.
     model = SingleChoice("钥匙", "search", "E2")
     result = replay(tmp_path, TRANSFERS, LAST, model)
-    assert result["fallback"] == "invalid_selection" and result["engine"] == "rules"
-    assert [q["text"] for q in result["items"]] == [TRANSFERS.splitlines()[-1]]
+    assert not result["fallback"] and result["engine"] == "model"
+    assert result["status"] == "INSUFFICIENT" and not result["items"]
 
 
 @pytest.mark.parametrize("tool", ["search", "relations", "memory"])
 @pytest.mark.parametrize("extra", ["接手者是否签收？", "接手者住在哪个城市？"])
 def test_model_cannot_drop_second_part_of_question(tmp_path, tool, extra):
-    model = SingleChoice("周岚", tool)
+    model = SingleChoice("周岚", tool, None)
     result = replay(tmp_path, TRANSFERS.splitlines()[0], "周岚把银钥匙交给谁，" + extra, model)
     assert model.calls == 1 and not result["fallback"]
     assert result["status"] == "INSUFFICIENT" and not result["items"]
@@ -189,6 +191,11 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
             assert payload["anchor"] == "叶航"
             return await super().understand(payload)
 
+        async def analyze(self, payload):
+            by_line = {v: k for k, v in payload["evidence"].items()}
+            required = [by_line[first], by_line[last]] if last in by_line else []
+            return {"support": [required]}
+
         async def reflect(self, payload):
             self.selects += 1
             chosen = {first, distractor if omit else last}
@@ -207,7 +214,7 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
             model = Choice("", "search")
             result = asyncio.run(ReadingAgent(store, model).run(key, rev, sel, question))
             assert model.calls == 1 and not result["fallback"]
-            assert model.selects == int(cursor == len(text))
+            assert model.selects == 1
             expected = [first, last] if not omit and cursor == len(text) else []
             assert [item["text"] for item in result["items"]] == expected
 
@@ -221,9 +228,14 @@ def test_two_questions_need_both_facts_even_if_the_model_plans_one(tmp_path, sel
 def test_follow_up_still_needs_evidence_in_a_fresh_rules_session(tmp_path, sep, sel, fail, tail):
     text = "《信使》中的窗花来自松云镇的许家工坊。"
     q = "《信使》中的窗花来自哪家工坊" + sep + tail + "？"
-    model = SingleChoice("", "first") if fail else None
+
+    class Unavailable(SingleChoice):
+        async def act(self, payload):
+            raise TimeoutError
+
+    model = Unavailable("", "search") if fail else None
     result = replay(tmp_path, text, q, model=model, sel=sel)
-    assert result["fallback"] == ("invalid_action" if fail else None)
+    assert result["fallback"] == ("timeout" if fail else None)
     assert result["engine"] == "rules"
     assert result["status"] == "INSUFFICIENT" and result["items"] == []
 

@@ -19,28 +19,6 @@ def matches_relation(term, question, sub, pred, obj, quote):
     )
 
 
-def relation_evidence(session, spans):
-    """A model may select a search quote instead of using the relations tool."""
-    question = session.question
-    term = session.tools.term
-    text = session.tools.prefix.text
-    links = [
-        (edge["subject"], edge["predicate"], edge["object"], session.spans[edge["id"]])
-        for step in session.observations
-        if step["term"] == term
-        for edge in step.get("links", [])
-    ]
-    links.extend(
-        (sub, pred, obj, (a, b)) for sub, pred, obj, a, b in literal_links(text, spans, term)
-    )
-    valid = {
-        span
-        for sub, pred, obj, span in links
-        if matches_relation(term, question, sub, pred, obj, text[slice(*span)])
-    }
-    return [span for span in spans if span in valid]
-
-
 def _third_span(session, allowed, right, person, eid):
     clue = secondary_clue(right, person, session.quote(eid))
     if not clue:
@@ -184,7 +162,8 @@ def unbound_evidence(session, spans):
     return [span for span in spans if span in valid]
 
 
-def verify_selection(session, spans, *, engine, intent, direct):
+def verify_selection(session, spans, *, intent, direct):
+    """Offline evidence policy. Model selections have their own structural check."""
     tools = session.tools
     question = session.question
     # Without a reviewed group, a selected fact cannot certify an unsupported request.
@@ -195,12 +174,7 @@ def verify_selection(session, spans, *, engine, intent, direct):
     if spans and (
         intent == "search" or (intent in {"first", "previous"} and needs_explanation(question))
     ):
-        spans = select_evidence(session, spans, model=engine == "model", direct=direct)
-    if spans and engine == "model":
-        if intent == "chain":
-            spans = chain_evidence(session, spans)
-        elif intent == "relations":
-            spans = relation_evidence(session, spans)
+        spans = select_evidence(session, spans, direct=direct)
     if spans and not covers_questions(session, (tools.prefix.text[a:b] for a, b in spans)):
         return []
     return spans

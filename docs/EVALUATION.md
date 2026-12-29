@@ -124,6 +124,14 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 [矩阵检查](../scripts/release_matrix.py) 交叉验证 8 个主报告（两套题集 × 两个引擎 × 两个提问入口）、独立诊断与退出码，核对源码、依赖、题集、V2 工作流和模型指纹，按仓库标注重新计分。缺失分组、异常记录、缺少真实规划和选证、应拒误答或未达到设定门槛均会阻止发布。单次可比模型的全题集成绩、实际调用子集和端到端读者场景应分别报告。脚本对 V2 题集的两个模型入口分别检查总分至少 135/150、多跳至少 26/30。独立改写目标 85% 另行审核。
 
+### 模型证据判断与安全校验
+
+[#55](https://github.com/LTX010/readbook/issues/55) 使用 `workflow v6`。在合法非空的候选池上，模型先分析并声明完整证据，再反思并显式选证。[职责隔离测试](../tests/integration/test_model_evidence.py) 对照固定候选与真实检索，使用受控决策。结构校验通过只能说明原句真实可见、选择符合模型声明。语义质量须按冻结标注独立计分。
+
+诊断 `reasons` 中，`model_citation_mismatch` 标记模型实际展示区间与标注不一致，`model_abstained` 和 `model_conflict` 表示主动拒答与冲突，`safety_block` 表示越权或来源校验阻断，`incomplete_context` 表示冲突材料不全，`fallback` 仅表示另启规则会话。候选缺失和最终错引继续按 `outcome` 分类。安全阻断不计入成功模型调用子集。
+
+比赛机器上以 `315430c` 和候选版本各跑一套上述 8 组评测，固定模型、部署配置与开关，分别记录错拒、应拒误答、候选齐全时的错引、真实模型参与率、降级、调用数和 P95 延迟。核对新增退化及未读替换、回退和越界用例。本次真实模型效果待验收。
+
 ### 复核补查、重选和长期记忆
 
 先按上节运行两个题集。固定模型、权重、索引、采样和其他开关，按下列命令对 V2 题集交叉切换 `ENABLE_REVIEW_SEARCH` 和 `ENABLE_LOCAL_RESELECTION`。也可使用 `--no-review-search` 单独关闭补查，核验始终生效。只在同一入口和同一题集下切换一个机制。对比开启前后的题号、原有退化、调用次数和延迟，避免把全部触发计成净增益。
@@ -169,7 +177,7 @@ ENABLE_INFERENCE=1 python -m pytest -q -rs -s tests/integration/test_runtime_sgl
 ENABLE_INFERENCE=1 python scripts/eval_agent.py --scenario release --reports-dir "$run_dir" --output "$run_dir/release.json"
 ```
 
-[全流程](../scripts/release_scenarios.py) 使用独立临时 SQLite，验证真实后台抽取、双入口、旧版本 409、引文回查、队列未就绪、自动章节记录、进度回退、重启、重读和删除。已识别缺证的提前读点仍要真实规划，可在选证前停止。`--engine rules` 只用于无模型演练。`hold` 表示存在阻断，`await_maintainer` 表示自动检查完成后仍需审核。脚本不会修改默认配置或代替维护者作决定。外网隔离、真实服务中断恢复、长文、图像服务与资源记录另行核对。
+[全流程](../scripts/release_scenarios.py) 使用独立临时 SQLite，验证真实后台抽取、双入口、旧版本 409、引文回查、队列未就绪、自动章节记录、进度回退、重启、重读和删除。提前读点仍要真实规划，取得合法候选后由模型判断缺项。`--engine rules` 只用于无模型演练。`hold` 表示存在阻断，`await_maintainer` 表示自动检查完成后仍需审核。脚本不会修改默认配置或代替维护者作决定。外网隔离、真实服务中断恢复、长文、图像服务与资源记录另行核对。
 
 ## 开发验证和发布条件
 
@@ -184,7 +192,7 @@ ENABLE_INFERENCE=1 python scripts/eval_agent.py --scenario release --reports-dir
 [全流程评测](../scripts/eval_agent.py)在临时 SQLite 库中上传公开样例，更新进度，等待真实后台队列完成，检查旧版本返回 409，再分别向 `/ask` 直接提问和划选提问。它核对每条引文的书籍、版本、码点、行号和 `/source` 回查结果。只把问题、可选选区和进度版本交给应用。
 
 - [车站故事](../eval/generalization/station.json)覆盖早期读点、完整读点、改写、错误物品和回退。规则路径通过 10/10。[模拟 HTTP 服务](../tests/integration/test_agent_provider.py)验证 V2 的各阶段请求以及反思补查。
-- [可控模型](../tests/integration/test_autonomous.py)在 `seed-05` 的读点 268 取得赠种、帮助、职务三段原文。回退到 214 时仍执行三次动作，覆盖检查发现缺证，在分析和反思前停止。两个入口都验证了这两个读点。另用四种工具分别核对交接物品，检查冲突、重复、越界、进度变化和缺失目标。
+- [可控模型](../tests/integration/test_autonomous.py)在 `seed-05` 的读点 268 取得赠种、帮助、职务三段原文。回退到 214 时仍执行三次动作，分析声明最后一个目标缺证。即使反思只选前两段，服务端也会因目标支持不全而拒答。两个入口都验证了这两个读点。另用四种工具分别核对交接物品，检查冲突、重复、越界、进度变化和缺失目标。
 - [排队测试](../tests/integration/test_queued_scope.py)在模型等待中回退或删书。[后台测试](../tests/integration/test_reader_storage.py)验证只发送当前块、还原全书坐标和终止过期批次。以上测试与真实模型质量分开计算。
 
 本机先启动兼容 `/v1/models` 和 `/v1/chat/completions` 的 SGLang。以下 PowerShell 命令验证 V2 的两组跨章场景。脚本只使用本机模型，服务不可用、抽取未执行或未通过验收时返回非零退出码。

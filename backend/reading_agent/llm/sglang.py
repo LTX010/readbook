@@ -14,7 +14,7 @@ from ..memory.extract import valid_relation
 from ..observations import observer
 from .prompts.extract import EXTRACT
 from .provider import WorkflowModel
-from .schemas import Analysis, Links, Reflection, TaskPlan, output_schema
+from .schemas import Analysis, Links, Reflection, TaskPlan, output_schema, validate_response
 
 PROBE_INTERVAL = 10
 
@@ -95,7 +95,7 @@ class Model(WorkflowModel):
             if type(count) is int and count >= 0:
                 trace.usage(count)
         output = payload["choices"][0]["message"]["content"]
-        return schema.model_validate_json(output)
+        return validate_response(schema, output, data, from_json=True)
 
     async def foreground(self, schema, prompt, data, tokens):
         self.front += 1

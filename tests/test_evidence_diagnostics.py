@@ -131,7 +131,7 @@ def test_ready_model_skipped_by_future_route_is_not_a_refusal_or_a_miss(db, dire
 def test_complete_group_rejected_after_selection_keeps_rejection_stage(db, monkeypatch):
     story = scenario(db)
     monkeypatch.setattr(
-        "backend.reading_agent.runtime.orchestrator.verify_group", lambda session, spans: []
+        "backend.reading_agent.runtime.orchestrator.model_citations", lambda session, spans: []
     )
     result, row = asyncio.run(execute(db, story, Script(SEARCH, FINISH, choice=answer("G1"))))
     assert result["items"] == [] and result["fallback"] is None
@@ -148,7 +148,7 @@ def test_complete_group_rejected_after_selection_keeps_rejection_stage(db, monke
         (("E1", "E2"), None),
         (("E1",), "selection_incomplete"),
         ((), "model_abstained"),
-        (("invalid-private-model-output",), "fallback"),
+        (("invalid-private-model-output",), "safety_block"),
     ],
 )
 def test_model_input_and_response_identical_with_capture(db, ids, reason):
@@ -183,10 +183,10 @@ def test_model_input_and_response_identical_with_capture(db, ids, reason):
     elif reason == "selection_incomplete":
         assert not selection["groups_complete"]
         assert row["outcome"] == "final_evidence_mismatch"
-    elif reason == "fallback":
-        assert row["fallback"] == "invalid_selection"
+    elif reason == "safety_block":
+        assert row["fallback"] is None and not result["items"]
         assert selection["ids"] == [None]
-        assert row["outcome"] == "other_failure"
+        assert row["outcome"] == "final_evidence_mismatch"
 
 
 @pytest.mark.parametrize("ids", [("G1", "E1"), ("E1", "E1", "E2")])
@@ -196,12 +196,12 @@ def test_repeated_member_is_not_a_complete_group_even_after_expansion(db, ids):
     expected, _ = asyncio.run(execute(db, story, off, enabled=False))
     result, row = asyncio.run(execute(db, story, on))
     assert result == expected and off.received == on.received
-    assert result["fallback"] == "invalid_selection"
-    failed, retry = row["attempts"]
+    assert result["fallback"] is None and not result["items"]
+    (failed,) = row["attempts"]
     selection = failed["selection"]
     assert selection["expanded_ids"].count("E1") == 2
     assert not selection["groups_complete"]
-    assert not retry["selections"] and row["reasons"] == ["fallback"]
+    assert row["reasons"] == ["safety_block"]
 
 
 def test_reselection_conflict_supersedes_the_first_partial_selection(db, monkeypatch):
@@ -232,8 +232,8 @@ def test_unknown_failure_and_review_text_stay_out_of_diagnostics(db):
     story = scenario(db)
     model = Script(SEARCH, FINISH, choice=Rejected(private))
     result, row = asyncio.run(execute(db, story, model))
-    assert result["fallback"] == private  # Capture must not rewrite the agent result.
-    assert row["fallback"] == "unknown"
+    assert result["fallback"] is None and private not in str(result)
+    assert row["attempts"][0]["failure"] == "unknown"
     assert private not in str([row, summarize([row])])
     trace = RequestTrace()
     trace.begin("model")
@@ -415,7 +415,7 @@ def test_http_adapter_separates_queue_dispatch_and_mock_success(db, monkeypatch,
         assert totals["total_tokens"] == 52
 
 
-def test_out_of_bounds_candidate_still_reported_after_safe_fallback(db, monkeypatch):
+def test_out_of_bounds_candidate_reported_without_fallback(db, monkeypatch):
     from backend.reading_agent.tools.search import ReadingTools
 
     story = scenario(db)
@@ -431,12 +431,12 @@ def test_out_of_bounds_candidate_still_reported_after_safe_fallback(db, monkeypa
 
     monkeypatch.setattr(ReadingTools, "search", invalid_once)
     result, row = asyncio.run(execute(db, story, Script(SEARCH)))
-    assert result["fallback"] == "invalid_action"
-    bad, good = row["attempts"]
+    assert result["fallback"] is None and not result["items"]
+    (bad,) = row["attempts"]
     assert bad["candidate_out_of_bounds"] and bad["first_seen_steps"] == [None, None]
     assert bad["calls"][-1]["operation"] == "act"
     assert bad["calls"][-1]["validated"] and not bad["calls"][-1]["accepted"]
-    assert good["first_seen_steps"] == [1, 1] and not good["candidate_out_of_bounds"]
+    assert "safety_block" in row["reasons"]
     assert summarize([row])["unsafe_candidates"] == ["fixture"]
 
 
@@ -515,7 +515,7 @@ def test_transport_participation_requires_success_without_downgrade(db):
     totals = summarize(rows)
     assert totals["total"] == 4 and totals["passed"] == 2
     assert totals["model_dispatched"] == 3 and totals["model_completed"] == 2
-    assert totals["model_passed"] == 1 and totals["fallbacks"] == 1
+    assert totals["model_passed"] == 1 and totals["fallbacks"] == 0
     assert totals["calls"]["understand"]["network_success"] == 3
     assert totals["calls"]["reflect"]["network_success"] == 2
     assert summarize([rows[-1]])["calls"]["act"]["network_success"] == 0
@@ -680,6 +680,8 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
     if correction == "reselect":
         goals.append("找出去向")
         decisions.insert(0, answer("E1"))
+    else:
+        decisions.insert(0, {"status": "REPLAN", "missing_goal": 1, "source": "E1"})
 
     def run(enabled):
         adapter = SimpleNamespace(
@@ -692,7 +694,12 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
                     {"tool": "search", "source": "E1", "term": "许芒"},
                 ]
             ),
-            analyze=AsyncMock(return_value={"support": [["E1", "E2"]] * len(goals)}),
+            analyze=AsyncMock(
+                side_effect=lambda data: {
+                    "support": [list(data["evidence"]) if len(data["evidence"]) == 2 else []]
+                    * len(goals)
+                }
+            ),
             reflect=AsyncMock(side_effect=decisions),
         )
         result, row = asyncio.run(execute(db, story, adapter, enabled=enabled))
@@ -712,3 +719,26 @@ def test_v2_observes_one_correction_without_merging_attempts(db, monkeypatch, co
     assert attempt["selection"]["expanded_ids"] == ["E1", "E2"]
     assert summarize([row])[correction] == {"eligible": 1, "triggered": 1, "passed": 1}
     assert "许芒" not in str(row) and "找出" not in str(row)
+
+
+def test_wrong_semantics_with_authorized_quotes_are_scored_as_a_model_error(db):
+    # The mock deliberately confuses a threshold with an actual result. No local
+    # semantic override may hide that mistake from the independent grader.
+    lines = ["任安说九分才算及格。", "任安考了七分。"]
+    story = scenario(db, lines, "任安", "任安考了几分？", (1,))
+
+    class Mistaken(Script):
+        async def analyze(self, data):
+            assert set(data["evidence"].values()) == set(lines)
+            self.wrong = next(k for k, v in data["evidence"].items() if v == lines[0])
+            return {"support": [[self.wrong]]}
+
+        async def reflect(self, data):
+            return answer(self.wrong)
+
+    result, row = asyncio.run(execute(db, story, Mistaken(SEARCH)))
+    assert result["engine"] == "model" and result["items"][0]["text"] == lines[0]
+    assert row["outcome"] == "final_evidence_mismatch" and row["issues"]
+    assert "model_citation_mismatch" in row["reasons"]
+    assert "safety_block" not in row["reasons"]
+    assert not any(line in str(row) for line in lines)
