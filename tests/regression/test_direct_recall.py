@@ -243,7 +243,9 @@ def test_descriptor_does_not_supply_a_name(store, name):
 @pytest.mark.parametrize("name", ["周泽", "林一帆", "司马青云"])
 def test_descriptor_does_not_hide_a_named_person(store, name):
     definition = f"江平的老师是{name}。"
-    for answer in checked_answers(store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？"):
+    for answer in checked_answers(
+        store, "江平的老师是个好人。\n" + definition, "江平的老师是谁？", decision="last_in_book"
+    ):
         assert answer == [definition]
 
 
@@ -310,9 +312,9 @@ def test_repeated_identity_is_corroboration_and_keeps_followup_budget(store):
     definitions = ["江平的助手是张雨。", "张雨是江平的助手。"]
     fact = "张雨把密信交给了陆晨。"
     text = "\n第二章 航行\n".join(definitions * 5 + [fact])
-    for answer in checked_answers(store, text, "江平的助手是谁？"):
+    for answer in checked_answers(store, text, "江平的助手是谁？", decision="first"):
         assert len(answer) == 1 and answer[0] in definitions
-    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？"):
+    for answer in checked_answers(store, text, "江平的助手把密信交给了谁？", decision="pair"):
         assert len(answer) == 2 and answer[0] in definitions and answer[1] == fact
 
 
@@ -575,7 +577,8 @@ class ControlledReader:
 
     ready = True
 
-    def __init__(self, hops=(), *, tool="search", choice="members"):
+    def __init__(self, hops=(), *, tool="search", choice="members", hints=()):
+        self.hints = hints
         self.hops = hops
         self.tool = tool
         self.choice = choice
@@ -595,20 +598,36 @@ class ControlledReader:
         self.stages.append("act")
         self.payloads.append(data)
         assert sum(map(len, data["evidence"].values())) <= MAX_CHARS
+        extra = {"query_terms": [self.hints[data["goal"] - 1]]} if self.hints else {}
         if not data["observations"]:
-            return {"tool": self.tool}
+            return {"tool": self.tool, **extra}
         i = len(data["observations"]) - 1
         if i >= len(self.hops):
             return {"tool": "finish"}
         before, term = self.hops[i]
         source = next(k for k, v in data["evidence"].items() if v == before)
         assert source in data["observations"][-1]["ids"]
-        return {"tool": "search", "source": source, "term": term}
+        return {"tool": "search", "source": source, "term": term, **extra}
 
     async def analyze(self, data):
         self.stages.append("analyze")
         self.payloads.append(data)
-        ids = list(data["evidence"])
+        pool = data["evidence"]
+        ids = list(pool)
+        if self.hints:
+            # One explicit link per step. Neighbouring paragraphs, repeated
+            # questions and earlier observations are not additional answers.
+            support = []
+            for hint, step in zip(self.hints, data["observations"], strict=True):
+                matches = [i for i in step["ids"] if step["term"] in pool[i] and hint in pool[i]]
+                support.append(matches[:1])
+            return {"support": support}
+        if self.choice == "last_in_book":
+            ids = data["reading_order"][-1:]
+        elif self.choice == "first":
+            ids = ids[:1]
+        elif self.choice == "pair":
+            ids = ids[:2]
         # The scripted chain has one distinct fact per hop. An earlier
         # reading position can remove its last observation.
         if self.hops and len(ids) < len(data["goals"]):
@@ -641,6 +660,7 @@ def test_two_sourced_model_hops_and_independent_fallback(store, choice):
     model = ControlledReader(
         [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟" if choice != "bad_source" else "越权")],
         choice=choice,
+        hints=("领航员是", "助手", "借给"),
     )
     result = run(ReadingAgent(store, model), key, rev, Q)
     assert model.payloads[0]["anchor"] == "江平"
@@ -660,7 +680,9 @@ def test_direct_model_actions_use_only_the_read_prefix(store):
     traces = []
     for suffix in [GIVEN[-1], "航线发生了变化。"]:
         key, rev = open_book(store, prefix + suffix, len(prefix))
-        model = ControlledReader([(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")])
+        model = ControlledReader(
+            [(GIVEN[0], "舒彤"), (GIVEN[1], "杜娟")], hints=("领航员是", "助手", "借给")
+        )
         result = run(ReadingAgent(store, model), key, rev, Q)
         assert result["status"] == "INSUFFICIENT" and not result["fallback"]
         assert "顾琪" not in str(model.payloads)

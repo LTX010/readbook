@@ -50,6 +50,7 @@ def fixed(request, tmp_path, monkeypatch):
         monkeypatch.setattr(orchestrator, name, unexpected)
     monkeypatch.setenv("ENABLE_LOCAL_RESELECTION", "0")
     db = Store(tmp_path, "rules")
+    original = state.Session.execute
     with closing(db.db):
 
         def run(model, lines=(GIVE, HIDE, COMMAND), question=Q):
@@ -57,13 +58,17 @@ def fixed(request, tmp_path, monkeypatch):
             key = db.add("review.txt", (text + "\n" + UNREAD).encode())["id"]
             db.progress(key, Change(revision=0, cursor=len(text), confirm=True))
 
-            def search(session, target, window):
+            def execute(session, action, **kwargs):
+                model.session = session
+                return original(session, action, **kwargs)
+
+            def search(target, question, limit, budget, *, query_terms):
                 target.calls.append("search")
                 assert target.prefix.text == text
-                model.session = session
                 return [(text.index(line), text.index(line) + len(line)) for line in lines]
 
-            monkeypatch.setattr(state, "search_candidates", search)
+            monkeypatch.setattr(state.Session, "execute", execute)
+            monkeypatch.setattr("backend.reading_agent.tools.search.ReadingTools.search", search)
             selection = Span(0, 2) if request.param else None
             result = asyncio.run(ReadingAgent(db, model).run(key, 1, selection, question))
             assert result["engine"] == "model" and result["fallback"] is None
@@ -207,7 +212,10 @@ def test_cross_chapter_replan_with_real_retrieval_then_rewind(tmp_path, selected
         for rev, cursor in enumerate([len(text), text.index(HIDE)]):
             store.progress(key, Change(revision=rev, cursor=cursor, confirm=True))
             model = FollowRecipient(choose("G1"))
-            result = asyncio.run(ReadingAgent(store, model).run(key, rev + 1, sel, Q))
+            # Avoid a direct bigram match on “把它” so only the sourced lookup can
+            # reach the second chapter, even with single-clue model retrieval.
+            question = "赵青把铜铃交给了谁，接手者后来将它藏在哪里？"
+            result = asyncio.run(ReadingAgent(store, model).run(key, rev + 1, sel, question))
             assert result["tools"].count("replan") == 1 and result["fallback"] is None
             assert [step["source"] for step in result["steps"]] == ["", "E1"]
             assert UNREAD not in str(model.inputs)

@@ -742,3 +742,34 @@ def test_wrong_semantics_with_authorized_quotes_are_scored_as_a_model_error(db):
     assert "model_citation_mismatch" in row["reasons"]
     assert "safety_block" not in row["reasons"]
     assert not any(line in str(row) for line in lines)
+
+
+def test_rewrite_diagnostics_count_new_hits_without_recording_terms(db):
+    text = "宋山把银票收进鞋底。"
+    story = scenario(db, [text], "宋山", "隐匿物件的地点？", (0,))
+    scripts = [
+        Script(SEARCH, {**SEARCH, "query_terms": ["鞋底", "仅供召回"]}, choice=answer("E1"))
+        for _ in range(2)
+    ]
+    for model in scripts:
+        model.steps = 1  # The second action is a retry of the sole goal.
+    expected, _ = asyncio.run(execute(db, story, scripts[0], direct=True, enabled=False))
+    result, row = asyncio.run(execute(db, story, scripts[1], direct=True))
+    assert expected == result and scripts[0].received == scripts[1].received
+    assert result["status"] == "EVIDENCE" and row["outcome"] == "passed"
+    attempts = row["attempts"]
+    assert len(attempts) == 1 and row["first_seen_steps"] == [2]
+    assert [s["new_count"] for s in attempts[0]["steps"]] == [0, 1]
+    assert [s["rewritten"] for s in attempts[0]["steps"]] == [False, True]
+    stats = summarize([row])
+    assert stats["search"] == {
+        "actions": 2,
+        "rewritten": 1,
+        "empty": 1,
+        "new_candidates": 1,
+        "new_from_rewrites": 1,
+        "required_first_seen_on_rewrite": 1,
+    }
+    assert stats["replan"] == {"eligible": 1, "triggered": 1, "passed": 1}
+    assert "仅供召回" not in str((row, result, stats))
+    assert not any(word in str(row) for word in (text, "宋山", "隐匿物件", "鞋底"))

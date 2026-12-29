@@ -126,11 +126,29 @@ python scripts/release_matrix.py --reports-dir "$run_dir" > "$run_dir/matrix.jso
 
 ### 模型证据判断与安全校验
 
-[#55](https://github.com/LTX010/readbook/issues/55) 使用 `workflow v6`。在合法非空的候选池上，模型先分析并声明完整证据，再反思并显式选证。[职责隔离测试](../tests/integration/test_model_evidence.py) 对照固定候选与真实检索，使用受控决策。结构校验通过只能说明原句真实可见、选择符合模型声明。语义质量须按冻结标注独立计分。
+[#55](https://github.com/LTX010/readbook/issues/55) 在 `workflow v6` 引入模型选证。在合法非空的候选池上，模型先分析并声明完整证据，再反思并显式选证。[职责隔离测试](../tests/integration/test_model_evidence.py) 对照固定候选与真实检索，使用受控决策。结构校验通过只能说明原句真实可见、选择符合模型声明。语义质量须按冻结标注独立计分。
 
 诊断 `reasons` 中，`model_citation_mismatch` 标记模型实际展示区间与标注不一致，`model_abstained` 和 `model_conflict` 表示主动拒答与冲突，`safety_block` 表示越权或来源校验阻断，`incomplete_context` 表示冲突材料不全，`fallback` 仅表示另启规则会话。候选缺失和最终错引继续按 `outcome` 分类。安全阻断不计入成功模型调用子集。
 
 比赛机器上以 `315430c` 和候选版本各跑一套上述 8 组评测，固定模型、部署配置与开关，分别记录错拒、应拒误答、候选齐全时的错引、真实模型参与率、降级、调用数和 P95 延迟。核对新增退化及未读替换、回退和越界用例。本次真实模型效果待验收。
+
+### 模型自主检索与改写
+
+[#57](https://github.com/LTX010/readbook/issues/57) 使用 `workflow v7`。[检索回归](../tests/integration/test_model_recall.py) 在临时书库和真实已读索引上回放受控动作，覆盖两种入口、无锚点、原文追查、回退、重复动作、预算和故障。可在项目根目录执行以下检查。
+
+```bash
+ENABLE_INFERENCE=0 python -m pytest -q tests/integration/test_model_recall.py \
+  tests/integration/test_model_prefix.py tests/integration/test_model_evidence.py \
+  tests/test_external.py tests/test_evidence_diagnostics.py
+```
+
+四种铜铃交接写法在直接和划选入口共 8 次都能以首步 `search` 送达分析。在 400 个同名干扰句中，两种入口不带改写词时前 4 段都没有目标句，加入短词后均找回目标句，仍保留原问题的最高排名结果。这些用例验证检索行为，无法推算真实模型准确率。
+
+逐题诊断中，`attempts[].steps[]` 记录动作、来源、`rewritten`、`new_count` 和耗时。`first_seen_steps` 按标注区间记录首次命中步号。`reviews` 记录重复、预算不足、结束或补查无新增等停止原因。`reasons` 区分空候选和模型拒答，`outcome` 标明 `candidate_missing` 等评分结果。诊断不存检索词、问题或正文。
+
+`summary.search` 汇总所有尝试的查找次数、使用短词的次数、空结果和新增候选数。`new_from_rewrites` 统计带短词的步骤新登记的全部区间，`required_first_seen_on_rewrite` 只统计这些步骤首次命中的必要原句。两者都可能包含原问题的命中。要衡量净增益，须逐题对照同条件下的基线。
+
+**比赛机真实模型效果待验收。** 使用 #56 的 `c4c37a5` 和候选版本，固定模型、权重、采样、已读索引、开关和预算，分别在独立目录运行上文 8 组评测。按题集、引擎、入口分别报告可答题的完整召回率（`final_complete / answerable`）、`candidate_missing`、改写后首次命中的必要区间、最终答对率、应拒误答、降级、调用数、P95 延迟及新增退化题号。
 
 ### 复核补查、重选和长期记忆
 

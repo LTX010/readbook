@@ -51,7 +51,10 @@ def test_decoder_cannot_append_a_goal_to_the_person():
             ],
         }
     )
-    root, follow = schema["anyOf"]
+    root, search, follow = schema["anyOf"]
+    assert search["properties"]["term"]["enum"] == ["丁可"]
+    assert search["properties"]["tool"]["enum"] == ["search"]
+    assert "query_terms" not in follow["properties"]
     assert root["properties"]["tool"]["enum"] == ["finish"]
     assert follow["properties"]["source"]["enum"] == ["E1"]
     assert follow["properties"]["term"]["enum"] == ["丁可"]

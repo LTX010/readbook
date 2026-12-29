@@ -19,8 +19,33 @@ def lookup(
     plain,
     window: SearchWindow,
     for_model=False,
+    query_terms=(),
+    search_events=None,
 ):
     edges = []
+    if for_model and name == "search":
+        # Always consult the text index. An event proof may add literal sources
+        # but a miss (or a different verbal form) cannot veto the text hits.
+        hits = target.search(
+            question, window.lookup_slots, window.lookup_chars, query_terms=query_terms
+        )
+        if not target.term:
+            return hits, edges
+        # A session pins both the question and prefix. Rewriting a query cannot
+        # change the event proof, so do not rescan frequent names on every step.
+        if search_events is None:
+            search_events = {}
+        if target.term not in search_events:
+            search_events[target.term] = event_edges(
+                target, question, indexed=False, for_model=True
+            )
+        events = search_events[target.term]
+        if events is None:
+            return hits, edges
+        records = [(edge["start"], edge["end"]) for edge in events]
+        # Preserve the first result from each text ranking when merging event sources.
+        keep = 2 if query_terms else 1
+        return list(dict.fromkeys(hits[:keep] + records + hits[keep:])), events
     if name in {"memory", "search"} and target.term:
         result = event_edges(target, question, indexed=name == "memory", for_model=for_model)
         if result is not None:

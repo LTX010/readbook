@@ -166,7 +166,7 @@ class RequestTrace:
             }
         )
 
-    def step(self, tool, source, hits, remaining, outcome):
+    def step(self, tool, source, hits, remaining, outcome, rewritten=False):
         new = [span for eid, span, *_ in hits if eid not in self.pool]
         self.pool.update((eid, span) for eid, span, *_ in hits)
         self.steps.append(
@@ -180,6 +180,8 @@ class RequestTrace:
                 "dependencies": [deps for _, _, _, deps in hits],
                 "outcome": outcome or ("hit" if hits else "miss"),
                 "new_spans": new,
+                "new_count": len(new),
+                "rewritten": bool(rewritten),
                 "remaining": remaining,
                 "remaining_quotes": MAX_QUOTES - len(self.pool),
                 "remaining_chars": MAX_CHARS - sum(b - a for a, b in self.pool.values()),
@@ -690,6 +692,19 @@ def summarize(rows):
         if network_success(c)
     )
     times = sorted(r["ms"] for r in rows)
+    searches = [
+        step
+        for row in rows
+        for attempt in row["attempts"]
+        for step in attempt["steps"]
+        if step["tool"] == "search"
+    ]
+    rewrites = [step for step in searches if step.get("rewritten")]
+    required_on_rewrite = 0
+    for row in rows:
+        for attempt in row["attempts"]:
+            rewritten_steps = {s["step"] for s in attempt["steps"] if s.get("rewritten")}
+            required_on_rewrite += sum(n in rewritten_steps for n in attempt["first_seen_steps"])
     participants = [r for r in rows if r["model_completed"]]
     events = [r for r in rows if r["events"]]
     return {
@@ -701,6 +716,14 @@ def summarize(rows):
             r["case_id"] for r in rows if any(a["candidate_out_of_bounds"] for a in r["attempts"])
         ],
         "tool_counts": dict(Counter(tool for r in rows for tool in r["tools"])),
+        "search": {
+            "actions": len(searches),
+            "rewritten": len(rewrites),
+            "empty": sum(not s["ids"] for s in searches),
+            "new_candidates": sum(len(s["new_spans"]) for s in searches),
+            "new_from_rewrites": sum(len(s["new_spans"]) for s in rewrites),
+            "required_first_seen_on_rewrite": required_on_rewrite,
+        },
         "replan": corrections(rows, "replan", "missing_fact"),
         "reselect": corrections(rows, "reselect", "incomplete_selection"),
         "events": {

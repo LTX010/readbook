@@ -1,7 +1,8 @@
 """Shared types independent of provider transport and the execution loop."""
 
 from dataclasses import dataclass, field
-from typing import Literal, NotRequired, Protocol, TypedDict
+from typing import Annotated, Literal, NotRequired, Protocol, TypedDict
+from unicodedata import category, normalize
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -22,12 +23,32 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+MAX_SEARCH_TERM = 12
+SearchTerm = Annotated[str, Field(min_length=1, max_length=MAX_SEARCH_TERM)]
+
+
 class ToolAction(Strict):
     """A scoped, read-only action. Only the server can resolve a source to a position."""
 
     tool: Literal["search", "person", "relations", "memory", "finish", "first", "previous"]
     source: str = Field(default="", max_length=2)
     term: str = Field(default="", max_length=24)
+    query_terms: list[SearchTerm] = Field(default_factory=list, min_length=1, max_length=3)
+
+    @field_validator("query_terms")
+    @classmethod
+    def search_hints(cls, words, info):
+        # Only a literal from an existing source can grant a new anchor.
+        if info.data.get("tool") != "search":
+            raise ValueError("Only search accepts query_terms")
+        terms = {normalize("NFC", word.strip()) for word in words}
+        if any(
+            not 1 <= len(word) <= MAX_SEARCH_TERM
+            or any(ch.isspace() or category(ch).startswith("C") for ch in word)
+            for word in terms
+        ):
+            raise ValueError("Expected nonempty literal search terms")
+        return sorted(terms)
 
     @field_validator("source", "term", mode="before")
     @classmethod
@@ -45,6 +66,8 @@ class Observation(TypedDict):
     term: str
     source: str
     ids: list[str]
+    new_ids: NotRequired[list[str]]
+    rewritten: NotRequired[bool]
     links: NotRequired[list[dict[str, str]]]
     outcome: NotRequired[Literal["not_applicable", "miss", "hit", "conflict", "error", "not_ready"]]
 
@@ -152,7 +175,7 @@ class QuestionTools(Protocol):
 
     def focus(self, selection: Span) -> "QuestionTools": ...
 
-    def search(self, question, limit, budget) -> list[EvidenceSpan]: ...
+    def search(self, question, limit, budget, *, query_terms=None) -> list[EvidenceSpan]: ...
 
     def mentions(self, before=None) -> dict: ...
 
